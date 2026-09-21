@@ -1,5 +1,14 @@
 # Change log
 
+## 2026-09-21 — MobileCCI-inspired overview polish
+
+- `server.py` and new `static/overview.css`: reshaped the Home/Overview screen for iPad around the supplied MobileCCI reference: centered Overview header, current-flight summary card, Documents and Schedule cards, compact recent-flight rows, and a collapsed Flight planning section. The flight-detail page remains structurally intact.
+- Removed the exposed raw SVG text in Schedule pairing summaries by rendering the active indicator as a real DOM element. Renamed technical actions such as “Generate & Cache All Legs in Sequence” to “Prepare All Flights” while preserving their behavior.
+- Added support for `/schedule?tab=library` and `/schedule?tab=layers` links from the Overview cards.
+- Backup: `server.py` and `CHANGELOG.md` were backed up under `.backups/20260921T225621854293Z/`; a later pre-check snapshot of `server.py` is under `.backups/20260921T225737529408Z/`. The new stylesheet has no prior version.
+- Validation: embedded template JavaScript check passed (`JS OK`), the full local check suite passed, and `git diff --check` passed for the changed source. A local Flask preview server could not bind in the restricted execution environment, so visual browser inspection remains outstanding.
+- This is local, uncommitted work. It has not been deployed to Railway.
+
 ## 2026-09-21 — Railway deployment and archive version identity
 
 - User authorized pushing/deploying. GitHub rejected the saved credentials; Railway browser sign-in succeeded. Deployed a clean archive of `efb1595` directly to the existing `mobilefos` production service, without including unrelated working changes.

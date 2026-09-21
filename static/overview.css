@@ -1,0 +1,59 @@
+/* Overview follows the supplied mobileCCI cards; flight-detail styles stay local. */
+body.launcher {padding:0 16px calc(88px + env(safe-area-inset-bottom));}
+.launcher .home-header {position:relative;display:flex;align-items:center;justify-content:center;min-height:64px;padding-top:var(--status-bar, 0px);margin-bottom:16px;}
+.launcher .home-header h1 {font-size:20px;color:var(--value);margin:0;font-weight:600;}
+.launcher .home-brand {position:absolute;left:0;font-size:14px;font-weight:600;color:var(--label);}
+.launcher .home-layout {display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:32px;max-width:1180px;margin:0 auto;align-items:start;}
+.launcher .home-column {display:flex;flex-direction:column;gap:20px;min-width:0;}
+.launcher .home-card {background:var(--card);border:1px solid var(--border);border-radius:16px;overflow:hidden;box-shadow:0 1px 2px #00000008;}
+.launcher .home-card h2 {font-size:17px;font-weight:650;line-height:1.4;padding:16px 18px;margin:0;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.launcher .home-row,.launcher .home-card .home-tile {box-sizing:border-box;display:flex;align-items:center;gap:12px;padding:15px 18px;min-height:56px;width:100%;margin:0;border:0;border-bottom:1px solid var(--border);border-radius:0;background:transparent;box-shadow:none;color:var(--value);text-decoration:none;text-align:left;font:inherit;}
+.launcher .home-row:last-child,.launcher .home-card .home-tile:last-child {border-bottom:0;}
+.launcher .home-row:hover,.launcher .home-card .home-tile:hover {background:var(--bg);}
+.launcher .home-chevron {margin-left:auto;color:var(--label);font-size:24px;font-weight:400;line-height:1;}
+.launcher .home-card .home-tile::after {content:'›';margin-left:auto;color:var(--label);font-size:24px;font-weight:400;}
+.launcher .home-card .home-tile svg {width:20px;height:20px;color:var(--label);}
+.launcher .home-card .tile-title {font-size:15px;font-weight:500;}
+.launcher .home-card .tile-sub {font-size:12px;line-height:1.4;font-weight:400;}
+.launcher .home-flight-summary {padding:18px;border-bottom:1px solid var(--border);}
+.launcher .home-flight-meta {display:flex;justify-content:space-between;align-items:center;color:var(--label);font-size:12px;margin-bottom:20px;gap:12px;}
+.launcher .home-flight-pill {background:var(--blue-dark);color:#fff;border-radius:20px;padding:5px 12px;font-size:14px;font-weight:600;}
+.launcher .home-route {display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.launcher .home-route>div {display:flex;flex-direction:column;gap:5px;min-width:0;}
+.launcher .home-route>div:last-child {text-align:right;}
+.launcher .home-route strong {font-size:30px;line-height:1.1;overflow-wrap:anywhere;}
+.launcher .home-route span {font-size:17px;font-variant-numeric:tabular-nums;}
+.launcher .home-route .home-route-arrow {font-size:20px;color:var(--label);}
+.launcher .home-route small {color:var(--blue-dark);font-size:14px;}
+.launcher .home-flight-caption {color:var(--label);font-size:11px;margin-top:14px;}
+.launcher .home-empty {padding:18px;color:var(--label);font-size:14px;line-height:1.5;margin:0;}
+.launcher .trip-signin-banner {box-sizing:border-box;width:100%;max-width:none;background:var(--card);color:var(--value);border:1px solid var(--border);border-radius:16px;padding:16px 18px;margin:0;}
+.launcher .trip-signin-banner .tsb-title {color:var(--blue-dark);font-weight:600;}
+.launcher .trip-signin-banner .tsb-sub {color:var(--label);opacity:1;line-height:1.5;}
+.launcher #archive-list .arow {max-width:none;border:0;border-bottom:1px solid var(--border);border-radius:0;margin:0;padding:15px 18px;min-height:26px;}
+.launcher #archive-list .arow:last-child {border-bottom:0;}
+.launcher #archive-list .arow-link {font-size:14px;}
+.launcher #archive-list .empty {padding:16px 18px;margin:0;font-style:normal;font-size:14px;}
+.launcher .home-card .clear-all-link {float:none;margin:0;font-size:12px;font-weight:500;}
+.launcher .home-planning summary {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;font-size:17px;font-weight:600;cursor:pointer;list-style:none;}
+.launcher .home-planning summary::-webkit-details-marker {display:none;}
+.launcher .home-planning[open] summary {border-bottom:1px solid var(--border);}
+.launcher .home-planning[open] summary .home-chevron {transform:rotate(90deg);}
+.launcher .home-account {display:flex;align-items:center;justify-content:space-between;padding:0 4px;color:var(--label);font-size:13px;gap:16px;}
+.launcher .home-account button {background:none;color:var(--blue-dark);padding:10px 0;margin:0;font-size:13px;font-weight:500;}
+.launcher .sub-view:not(#home-view) {padding-top:calc(24px + var(--status-bar,0px));}
+.launcher .home-row:focus-visible,.launcher button:focus-visible,.launcher summary:focus-visible {outline:2px solid var(--blue);outline-offset:-3px;}
+/* Schedule actions retain the existing workflows without full-width color bars. */
+.trip-active-dot {display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);flex:none;}
+.trip-actions {display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:14px;background:var(--card);border-bottom:1px solid var(--border);}
+.trip-action-note {order:-1;flex:1 1 220px;color:var(--label);font-size:13px;line-height:1.5;}
+.trip-actions button,.trip-prepare button {width:auto;margin:0;border-radius:8px;padding:10px 16px;min-height:42px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;}
+.trip-actions .trip-action-primary {background:var(--blue-dark);color:#fff;border:1px solid var(--blue-dark);}
+.trip-actions .trip-action-secondary,.trip-prepare .trip-action-secondary {background:transparent;color:var(--blue-dark);border:1px solid var(--border);}
+.trip-prepare {padding:12px 14px;background:var(--card);border-bottom:1px solid var(--border);margin-bottom:14px;}
+@media(max-width:700px){
+  .launcher .home-layout {grid-template-columns:minmax(0,1fr);gap:20px;}
+  .launcher .home-header {min-height:58px;}
+  .launcher .home-brand {font-size:12px;}
+  .trip-action-note {flex-basis:100%;}
+}

@@ -4664,6 +4664,26 @@ def _trip_signin_banner():
     )
 
 
+def _home_flight_summary(leg):
+    """Home uses actual flight data; unknown values stay visibly blank."""
+    if not leg:
+        return '<p class="home-empty">No current flight. Select a trip in Schedule or open Flight planning.</p>'
+    def value(key):
+        return html.escape(str(leg.get(key) or "—"))
+    return (
+        '<div class="home-flight-summary">'
+        f'<div class="home-flight-meta"><span class="home-flight-pill">{value("flight_number")}</span>'
+        f'<span>{html.escape(str(leg.get("dep_date") or ""))}</span></div>'
+        '<div class="home-route">'
+        f'<div><strong>{value("origin")}</strong><span>{value("sched_out")}</span>'
+        f'<small>{html.escape(str(leg.get("dep_gate") or ""))}</small></div>'
+        '<span class="home-route-arrow" aria-hidden="true">→</span>'
+        f'<div><strong>{value("destination")}</strong><span>{value("sched_in")}</span>'
+        f'<small>{html.escape(str(leg.get("arr_gate") or ""))}</small></div>'
+        '</div><div class="home-flight-caption">Scheduled departure / arrival</div></div>'
+    )
+
+
 def render_launcher_html():
     archive_rows = _archive_rows()
     rows = "".join(
@@ -4672,20 +4692,21 @@ def render_launcher_html():
         f'<span>{html.escape(r.get("dep_date") or "")}</span></a>'
         f'<button class="arow-del" title="Delete this flight" onclick="deleteLeg({r["id"]})">{_TRASH_ICON_SVG}</button></div>'
         for r in archive_rows
-    ) or '<p class="empty">No legs generated yet.</p>'
+    ) or '<p class="empty">No recent flights.</p>'
     clear_flights_link = '<button class="clear-all-link" onclick="clearAllFlights()">Clear All</button>' if archive_rows else ''
 
     current_leg = _get_leg(current_user.current_leg_id) if current_user.current_leg_id else None
     if current_leg:
         desc = f'{current_leg.get("flight_number","")} {current_leg.get("origin","")}\u2192{current_leg.get("destination","")}'.strip()
         current_flight_button = _home_tile("current_flight", "Current Flight", desc, f'/fos/{current_leg["id"]}', True)
-        request_data_button = _home_tile("request_data", "Request New Data", f'Re-send {desc} to SimBrief', f'/fos/{current_leg["id"]}?view=release', True)
+        request_data_button = _home_tile("request_data", "Request Flight Plan", 'Open SimBrief dispatch', f'/fos/{current_leg["id"]}?view=release', True)
     else:
         current_flight_button = _home_tile("current_flight", "Current Flight", "No active flight yet", "", False)
-        request_data_button = _home_tile("request_data", "Request New Data", "No active flight yet", "", False)
+        request_data_button = _home_tile("request_data", "Request Flight Plan", "Select a flight first", "", False)
 
     return Template(LAUNCHER_TEMPLATE).safe_substitute(
         rows=rows, current_flight_button=current_flight_button, request_data_button=request_data_button,
+        home_flight_summary=_home_flight_summary(current_leg),
         username=html.escape(current_user.username), clear_flights_link=clear_flights_link,
         default_simbrief_user=_js_str(current_user.default_simbrief_user),
         current_leg_id=str(current_leg["id"]) if current_leg else "",
@@ -5181,7 +5202,7 @@ if (window.matchMedia) {
   .trip-signin-banner{max-width:640px;background:var(--blue);color:#fff;border-radius:10px;padding:14px 16px;margin:0 0 14px;cursor:pointer;}
   .trip-signin-banner .tsb-title{font-size:15px;font-weight:700;}
   .trip-signin-banner .tsb-sub{font-size:12.5px;opacity:.9;margin-top:3px;}
-</style></head><body>
+</style><link rel="stylesheet" href="/static/overview.css?v=1"></head><body class="launcher">
 <!-- Styled inline rather than via .ffd-banner: that class lives only in
      FOS_TEMPLATE's stylesheet, and this template has its own. -->
 <div id="doc-lock" hidden role="alertdialog" aria-labelledby="doc-lock-title-home">
@@ -5198,30 +5219,49 @@ if (window.matchMedia) {
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1 1.55V21a2 2 0 11-4 0v-.09A1.7 1.7 0 009 19.4a1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.7 1.7 0 004.6 15a1.7 1.7 0 00-1.55-1H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 9a1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06A1.7 1.7 0 009 4.6a1.7 1.7 0 001-1.55V3a2 2 0 114 0v.09a1.7 1.7 0 001 1.55 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06A1.7 1.7 0 0019.4 9a1.7 1.7 0 001.55 1H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.55 1z"/></svg>
 </button>
 <div id="home-view" class="sub-view active">
-  <h1>MobileCCI</h1>
-  $trip_signin_banner
-  <div class="home-tiles">
-    <button class="home-tile" onclick="showHomeView('load-sequence');showTab('manual');">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-      <div><div class="tile-title">Create a Flight</div><div class="tile-sub">Skip PBS — just origin, destination, and flight number</div></div>
-    </button>
-    <button class="home-tile" onclick="showHomeView('load-sequence');showTab('pbs');">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-      <div><div class="tile-title">Import or Restore a Trip</div><div class="tile-sub">Load a bid pack, or put back a trip you dropped</div></div>
-    </button>
-    <button class="home-tile" onclick="showHomeView('import-simbrief')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-      <div><div class="tile-title">Import from SimBrief</div><div class="tile-sub">Load whatever OFP is on your account right now</div></div>
-    </button>
-    $current_flight_button
-    $request_data_button
-  </div>
-
-  <h1 style="margin-top:28px;font-size:15px;">Recent Flights $clear_flights_link</h1>
-  <div id="archive-list">$rows</div>
-  <form method="POST" action="/logout" style="margin-top:28px;max-width:640px;">
-    <button type="submit" style="width:100%;background:var(--label);">Sign Out ($username)</button>
-  </form>
+  <header class="home-header topbar"><span class="home-brand">MobileCCI</span><h1>Overview</h1></header>
+  <main class="home-layout">
+    <div class="home-column">
+      <section class="home-card" aria-labelledby="current-flight-heading">
+        <h2 id="current-flight-heading">Current flight</h2>
+        $home_flight_summary
+        $current_flight_button
+      </section>
+      $trip_signin_banner
+      <section class="home-card" aria-labelledby="documents-heading">
+        <h2 id="documents-heading">Documents</h2>
+        <a class="home-row" href="/docs"><span>Company documents</span><span class="home-chevron" aria-hidden="true">›</span></a>
+      </section>
+    </div>
+    <div class="home-column">
+      <section class="home-card" aria-labelledby="schedule-heading">
+        <h2 id="schedule-heading">Schedule</h2>
+        <a class="home-row" href="/schedule"><span>My trip</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?tab=library"><span>Pairing library</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?tab=layers"><span>Bid layers</span><span class="home-chevron" aria-hidden="true">›</span></a>
+      </section>
+      <section class="home-card" aria-labelledby="recent-heading">
+        <h2 id="recent-heading">Recent flights $clear_flights_link</h2>
+        <div id="archive-list">$rows</div>
+      </section>
+      <details class="home-card home-planning">
+        <summary>Flight planning<span class="home-chevron" aria-hidden="true">›</span></summary>
+        <button class="home-tile" onclick="showHomeView('load-sequence');showTab('manual');">
+          <div><div class="tile-title">New flight</div><div class="tile-sub">Enter flight details</div></div>
+        </button>
+        <button class="home-tile" onclick="showHomeView('load-sequence');showTab('pbs');">
+          <div><div class="tile-title">Import or restore trip</div><div class="tile-sub">Load a pairing file</div></div>
+        </button>
+        <button class="home-tile" onclick="showHomeView('import-simbrief')">
+          <div><div class="tile-title">Import flight plan</div><div class="tile-sub">SimBrief</div></div>
+        </button>
+        $request_data_button
+      </details>
+      <form method="POST" action="/logout" class="home-account">
+        <span>$username</span><button type="submit">Sign out</button>
+      </form>
+    </div>
+  </main>
 </div>
 
 <div id="load-sequence-view" class="sub-view">
@@ -6259,6 +6299,7 @@ if (window.matchMedia) {
     .split-right{margin-left:0;margin-right:0;margin-top:2px;width:100%;}
   }
 </style>
+<link rel="stylesheet" href="/static/overview.css?v=1">
 </head>
 <body>
 <div id="date-slip-modal">
@@ -8790,10 +8831,16 @@ function renderPairing(seqData){
     totalLegs + ' leg' + (totalLegs === 1 ? '' : 's'),
     (seqData.positions || []).join('/'),
   ];
-  if(seqData.active) summaryBits.unshift(ACTIVE_DOT_SVG + ' ACTIVE');
+  if(seqData.active) summaryBits.unshift('ACTIVE');
   if(firstLeg && lastLeg) summaryBits.unshift(firstLeg.origin + ' → ' + lastLeg.destination);
   if(flightPrefix) summaryBits.unshift(flightPrefix);
   summary.textContent = summaryBits.filter(Boolean).join('  ·  ');
+  if(seqData.active){
+    const dot = document.createElement('span');
+    dot.className = 'trip-active-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    summary.prepend(dot);
+  }
   body.appendChild(summary);
 
   // Pick Up (trip check-in) and generating legs to SimBrief are
@@ -8802,24 +8849,24 @@ function renderPairing(seqData){
   // Generate & Cache is always available whether or not the trip has
   // been picked up yet.
   const pickupWrap = document.createElement('div');
-  pickupWrap.style.cssText = 'padding:11px 14px;background:var(--card);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;';
+  pickupWrap.className = 'trip-actions';
   const pickupBtn = document.createElement('button');
   // "Pick Up" alone is what pilots couldn't find when looking for where to
   // sign in to a trip — it's the company word for it, but nothing on screen
   // said "sign in". Both words now, and a line under the button saying what
   // tapping it actually does.
   const pickupNote = document.createElement('div');
-  pickupNote.style.cssText = 'font-size:12px;color:var(--label);line-height:1.35;';
+  pickupNote.className = 'trip-action-note';
   if(seqData.active){
     pickupBtn.textContent = 'Close Trip';
-    pickupBtn.style.cssText = 'margin:0;width:100%;background:var(--label);color:#fff;border:none;padding:10px;border-radius:5px;font-size:13.5px;font-weight:600;cursor:pointer;';
+    pickupBtn.className = 'trip-action-secondary';
     pickupBtn.onclick = () => closeTrip(seqData.seq);
-    pickupNote.textContent = 'Signed in to SEQ ' + seqData.seq + '. Closing it lets you sign in to a different trip.';
+    pickupNote.textContent = 'Signed in · SEQ ' + seqData.seq;
   } else {
-    pickupBtn.textContent = 'Sign In to Trip (Pick Up)';
-    pickupBtn.style.cssText = 'margin:0;width:100%;background:var(--blue);color:#fff;border:none;padding:12px;border-radius:5px;font-size:14.5px;font-weight:700;cursor:pointer;';
+    pickupBtn.textContent = 'Sign In to Trip';
+    pickupBtn.className = 'trip-action-primary';
     pickupBtn.onclick = () => pickUpTrip(seqData.seq);
-    pickupNote.textContent = 'Trip check-in — signs you in to SEQ ' + seqData.seq + ' and makes it your active trip.';
+    pickupNote.textContent = 'SEQ ' + seqData.seq + ' · Not signed in';
   }
   pickupWrap.appendChild(pickupBtn);
   pickupWrap.appendChild(pickupNote);
@@ -8829,17 +8876,17 @@ function renderPairing(seqData){
     // in Schedule to that trip's real /fos/<id> Overview.
     const goBtn = document.createElement('button');
     goBtn.textContent = 'Go to Flight';
-    goBtn.style.cssText = 'margin:0;width:100%;background:var(--green,#34c759);color:#fff;border:none;padding:10px;border-radius:5px;font-size:13.5px;font-weight:600;cursor:pointer;';
+    goBtn.className = 'trip-action-primary';
     goBtn.onclick = () => generatePairingLeg(seqData.seq, dutyDays[0].duty_day, 0, position);
     pickupWrap.appendChild(goBtn);
   }
   body.appendChild(pickupWrap);
 
   const cacheWrap = document.createElement('div');
-  cacheWrap.style.cssText = 'padding:11px 14px;background:var(--card);border-bottom:1px solid var(--border);';
+  cacheWrap.className = 'trip-prepare';
   const cacheBtn = document.createElement('button');
-  cacheBtn.textContent = 'Generate & Cache All Legs in Sequence';
-  cacheBtn.style.cssText = 'margin:0;width:100%;background:var(--card);color:var(--blue);border:1px solid var(--blue);padding:10px;border-radius:5px;font-size:13.5px;font-weight:600;cursor:pointer;';
+  cacheBtn.textContent = 'Prepare All Flights';
+  cacheBtn.className = 'trip-action-secondary';
   const cacheMsg = document.createElement('div');
   cacheMsg.style.cssText = 'margin-top:8px;font-size:12.5px;color:var(--label);';
   cacheBtn.onclick = () => cacheAllPairingLegs(seqData, position, cacheMsg);
@@ -9979,11 +10026,11 @@ async function cacheAllPairingLegs(seqData, position, msgEl){
         const data = await r.json();
         if(r.ok) ok++; else fails.push(`Day ${day.duty_day} leg ${i+1}: ${data.error}`);
       } catch(e) { fails.push(`Day ${day.duty_day} leg ${i+1}: ${e}`); }
-      msgEl.textContent = `Caching… ${ok}/${total} done`;
+      msgEl.textContent = `Preparing flights… ${ok}/${total}`;
       msgEl.style.color = '';
     }
   }
-  msgEl.textContent = `Cached ${ok} of ${total} legs.` + (fails.length ? ' Failures: ' + fails.join('; ') : '');
+  msgEl.textContent = `Prepared ${ok} of ${total} flights.` + (fails.length ? ' Could not prepare: ' + fails.join('; ') : '');
   msgEl.style.color = fails.length ? '#c0392b' : 'var(--blue-dark)';
 }
 
@@ -11346,6 +11393,10 @@ function renderWeather(stations){
     // gear links here as /schedule?view=settings) — only default to
     // Schedule itself when nothing was asked for.
     showView(view || 'pairing');
+    const scheduleTab = params.get('tab');
+    if((view === 'pairing' || !view) && ['mytrip','library','layers'].includes(scheduleTab)){
+      showScheduleTab(scheduleTab);
+    }
     return;
   }
   // Any view that actually exists, rather than a hand-kept list. Home's tab
