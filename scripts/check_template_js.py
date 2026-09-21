@@ -128,6 +128,10 @@ SCRIPT_RE = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S)
 
 
 def main():
+    # Importing server creates its schema; never run checks against a user's DB.
+    os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="fos-js-check-"), "test.db")
+    os.environ["SECRET_KEY"] = "template-check-only"
+    os.environ["FOS_ENV"] = "development"
     import server  # noqa: E402  (imported late so sys.path is set)
 
     ok = True

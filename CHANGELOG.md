@@ -1,0 +1,28 @@
+# Change log
+
+## 2026-09-21 — First stabilization pass and pairing search
+
+- `server.py`: pairing-library and bid-layer searches wait for a 700 ms pause, support immediate Enter, and wait for text composition. Preserve the existing search pane while fetching; discard outdated responses after new typing or pane navigation. Wire in security initialization and local-only login destinations; enable the direct-run debugger only in explicit development mode.
+- New `security.py` and `static/csrf.js`: require a configured production session secret, set HTTPS session/remember-cookie protections, inject session tokens into forms/pages, and validate tokens on mutations. Browser requests attach tokens only to the same origin. HTML is marked no-store.
+- New `auth_client.py`; updated `upload_docs.py` and `bulk_import_packs.py`: obtain the token and cookies before CLI login so uploads continue to work with request protection.
+- `tests/test_release_leak.py`: update generator doubles to the current arguments and stub the timestamp lookup. `tests/test_reimport_seq.py`: use the same token handshake as authenticated requests. Both use explicit development mode with isolated temporary databases.
+- New `tests/test_security.py`: checks rejected production defaults, cookie settings, redirects, missing/invalid/other-session CSRF tokens, valid requests, and cross-account flight/cache read, mutation and deletion rejection.
+- New `tests/pairing_search.cjs` and `tests/csrf_client.cjs`: exercise typing pause, Enter, composition, clearing, removed inputs, stale responses, navigation, header preservation and external-origin token isolation.
+- `scripts/check_template_js.py`: isolate its database before importing the app so validation cannot migrate or initialize the user's local database.
+- New `scripts/check_all.py` and `.github/workflows/checks.yml`: one local/CI command for Python regressions, template checks and JavaScript behavior checks.
+- New `scripts/backup_files.py`: timestamped local snapshots, private backup file permissions and rotation to the latest two prior snapshots per file. A newly edited file has only one prior snapshot until another revision exists.
+- New `README.md`: setup, required deployment configuration, upload client compatibility, validation, search behavior and backup/rollback procedures. Updated `IMPROVEMENTS.md` with completed and pending work.
+- Backups: initial existing-file snapshots at `.backups/20260921T222420695386Z/`; `server.py` also has a pre-search snapshot at `.backups/20260921T222600085925Z/server.py`. A pre-adjustment snapshot of new `security.py` is at `.backups/20260921T222706709063Z/security.py`. Other new files had no earlier versions. Backup contents are Git-ignored.
+- Validation: `.venv/bin/python scripts/check_all.py` passed all four Python test scripts, embedded JavaScript checks, standalone CSRF syntax and both JavaScript behavior suites. Scoped `git diff --check` passed for changed tracked source. Existing SQLAlchemy legacy-query warnings remain. No browser visual inspection, live upstream release generation, external upload, or hosted CI execution was performed.
+- Compatibility: production now requires `SECRET_KEY` and HTTPS; local HTTP requires `FOS_ENV=development`. Reload open pages after updating so they receive CSRF tokens. Cookie-authenticated external clients must obtain a token first. No deployment, schema migration or edits to existing user data were performed.
+- Rollback: select the initial snapshots for changed pre-existing files; preserve a copy of any desired older snapshot before another rotation. Back up the working versions before restoring, and remove the new runtime modules/workflow only after restoring their callers. Documentation records the rollback. The longer-term roadmap remains in `IMPROVEMENTS.md`.
+
+## 2026-09-21 — Working rules and improvement roadmap
+
+- Created `AGENTS.md` to persist the user's requirement to retain two prior backups and document every change.
+- Created `.backups/.gitignore` so future local backup contents are excluded from Git.
+- Created `IMPROVEMENTS.md` with prioritized proposals and the observed validation baseline.
+- Created this change log for future implementation and operating changes.
+- Backups: no previous versions exist for these newly created files. No existing application files were edited.
+- Validation: documentation checked against the inspected source and preceding test outputs; no application behavior changed. No new application tests were needed for these documentation additions.
+- Rollback: remove these newly created documentation files if this policy is superseded; preserve any future backup contents.

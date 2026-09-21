@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 import requests
+from auth_client import prepare_session
 
 FILENAME_RE = re.compile(r"^([A-Z]{3})([A-Z]{3})([A-Z0-9]+)([A-Z]{3})-(\d{2})-PBS\.txt$")
 
@@ -58,6 +59,7 @@ def main():
     password = getpass.getpass(f"Password for {args.username} on {base_url}: ")
 
     session = requests.Session()
+    prepare_session(session, base_url)
     login_resp = session.post(
         f"{base_url}/login",
         data={"username": args.username, "password": password},

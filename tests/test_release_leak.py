@@ -19,6 +19,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="fos-test-"), "test.db")
 os.environ.setdefault("SECRET_KEY", "test-only")
+os.environ["FOS_ENV"] = "development"
 
 import release_engine  # noqa: E402
 import server  # noqa: E402
@@ -37,7 +38,7 @@ def check(label, ok, detail=""):
 ACCOUNT_OFP = {"flight_number": "101", "origin": "KPHX", "destination": "KLAX"}
 
 
-def fake_generate_release_pdfs(user_id, gate="", arr_gate=""):
+def fake_generate_release_pdfs(user_id, gate="", arr_gate="", generation=0, ofp_format="masterlog", report_type="TPS"):
     return (b"%PDF-1.4 leg-A-release", b"%PDF-1.4 leg-A-wb", "AA101-KPHX-KLAX-RLS.pdf")
 
 
@@ -46,9 +47,13 @@ release_engine.import_error = lambda: None
 release_engine.generate_release_pdfs = fake_generate_release_pdfs
 release_engine.extract_named_pages = lambda b: {}
 simbrief_ofp.fetch_ofp_leg_fields = lambda user, timeout=15: dict(ACCOUNT_OFP)
+simbrief_ofp.fetch_ofp_generated_at = lambda user: "test-generation"
 server._ofp_fetch_cache.clear()
 
 client = server.app.test_client()
+client.get("/login")
+with client.session_transaction() as session:
+    client.environ_base["HTTP_X_CSRF_TOKEN"] = session["csrf_token"]
 client.post("/register", data={"username": "tester", "password": "password123"})
 
 with server.app.app_context():
@@ -105,7 +110,7 @@ check("Documents view (cached_only) serves leg A's own release",
 #    normally — the guard is an identity check, not a lockout.
 ACCOUNT_OFP.update({"flight_number": "202", "origin": "KLAX", "destination": "KSEA"})
 server._ofp_fetch_cache.clear()
-release_engine.generate_release_pdfs = lambda user_id, gate="", arr_gate="": (
+release_engine.generate_release_pdfs = lambda user_id, gate="", arr_gate="", generation=0, ofp_format="masterlog", report_type="TPS": (
     b"%PDF-1.4 leg-B-release", None, "AA202-KLAX-KSEA-RLS.pdf")
 r = client.post(f"/fos/{b_id}/release", json={"user_id": "tester"})
 body = r.get_json()

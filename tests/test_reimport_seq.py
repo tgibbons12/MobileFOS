@@ -18,6 +18,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="fos-test-"), "test.db")
 os.environ.setdefault("SECRET_KEY", "test-only")
+os.environ["FOS_ENV"] = "development"
 
 import server  # noqa: E402
 import simbrief_ofp  # noqa: E402
@@ -53,6 +54,9 @@ EDITED_OFP = {
 simbrief_ofp.fetch_ofp_leg_fields = lambda user, timeout=15: dict(EDITED_OFP)
 
 client = server.app.test_client()
+client.get("/login")
+with client.session_transaction() as session:
+    client.environ_base["HTTP_X_CSRF_TOKEN"] = session["csrf_token"]
 client.post("/register", data={"username": "tester", "password": "password123"})
 
 # The pilot's active PBS import — the pairing this leg came out of. This is

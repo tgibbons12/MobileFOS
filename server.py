@@ -45,6 +45,7 @@ from models import (
     Document, DocumentAck, Message,
 )
 import simbrief_ofp
+from security import init_security, safe_login_destination
 
 # ICAO -> IANA timezone name (e.g. "America/Phoenix"), used to convert a PBS
 # leg's bare local departure time to zulu before sending it to SimBrief — a
@@ -334,10 +335,7 @@ if _db_url.startswith("postgres://"):
     _db_url = _db_url.replace("postgres://", "postgresql://", 1)
 app.config["SQLALCHEMY_DATABASE_URI"] = _db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.secret_key = os.environ.get("SECRET_KEY")
-if not app.secret_key:
-    app.secret_key = "dev-insecure-secret-change-me"
-    LOG.warning("SECRET_KEY not set — using an insecure dev default. Set a real SECRET_KEY before deploying.")
+init_security(app)
 db.init_app(app)
 
 login_manager = LoginManager()
@@ -660,7 +658,7 @@ def login():
         user = User.query.filter_by(username=username).first()
         if user and user.check_password(password):
             login_user(user, remember=True)
-            return redirect(request.args.get("next") or url_for("index"))
+            return redirect(safe_login_destination(request.args.get("next")))
         error = "Wrong username or password."
     error_html = f'<div class="msg">{html.escape(error)}</div>' if error else ""
     return Response(Template(AUTH_TEMPLATE).safe_substitute(
@@ -9240,12 +9238,15 @@ function sequenceListRow(s, onClick){
   return row;
 }
 let _librarySearch = '';
+let _pairingSearchRevision = 0;
 async function libraryShowSequences(sort, q){
   sort = sort || '';
   if(q !== undefined) _librarySearch = q;
   const {opr, base, fleet} = _libraryPath;
   const body = document.getElementById('library-body');
-  showLoading(body);
+  const revision = ++_pairingSearchRevision;
+  if(q === undefined) showLoading(body);
+  const previousPane = body.firstChild;
   try {
     const params = [];
     if(sort) params.push('sort=' + encodeURIComponent(sort));
@@ -9253,6 +9254,7 @@ async function libraryShowSequences(sort, q){
     const r = await fetch('/pbs/packs/' + opr + '/' + base + '/' + fleet + '/sequences'
                           + (params.length ? ('?' + params.join('&')) : ''));
     const seqs = await r.json();
+    if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (seqs.error || 'Failed to load') + '</p>'; return; }
     body.innerHTML = '';
     body.appendChild(libraryCrumb());
@@ -9275,7 +9277,10 @@ async function libraryShowSequences(sort, q){
     const inp = pane.querySelector('.pairing-search input');
     // Typing re-fetches and rebuilds the pane, so put the caret back.
     if(inp && _librarySearch){ inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-  } catch(e) { body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>'; }
+  } catch(e) {
+    if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
+    body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>';
+  }
 }
 async function libraryShowSequenceDetail(seqNumber){
   const {opr, base, fleet} = _libraryPath;
@@ -9480,12 +9485,24 @@ function _pairingSearchControl(value, onChange){
   input.placeholder = 'Search station, AC code, LAX-JFK, SEQ, flight\u2026';
   input.setAttribute('aria-label', 'Search pairings');
   let t = null;
-  input.oninput = () => {
+  let composing = false;
+  const apply = () => {
     clearTimeout(t);
-    t = setTimeout(() => onChange(input.value.trim()), 300);
+    if(input.isConnected && !composing) onChange(input.value.trim());
   };
-  // Enter applies immediately rather than waiting out the debounce.
-  input.onkeydown = (e) => { if(e.key === 'Enter'){ clearTimeout(t); onChange(input.value.trim()); } };
+  const queue = () => {
+    clearTimeout(t);
+    // Invalidate an outstanding response as soon as typing resumes.
+    ++_pairingSearchRevision;
+    if(!composing) t = setTimeout(apply, 700);
+  };
+  input.oninput = queue;
+  input.oncompositionstart = () => { composing = true; queue(); };
+  input.oncompositionend = () => { composing = false; queue(); };
+  // Enter submits immediately; composing text must finish first.
+  input.onkeydown = (e) => {
+    if(e.key === 'Enter' && !e.isComposing && !composing){ e.preventDefault(); apply(); }
+  };
   wrap.appendChild(input);
   return wrap;
 }
@@ -9816,7 +9833,9 @@ async function layerShowPairings(layer, sort, q){
   sort = sort || '';
   if(q !== undefined) _layerSearch = q;
   const body = document.getElementById('layers-body');
-  showLoading(body);
+  const revision = ++_pairingSearchRevision;
+  if(q === undefined) showLoading(body);
+  const previousPane = body.firstChild;
   try {
     const params = [];
     if(sort) params.push('sort=' + encodeURIComponent(sort));
@@ -9824,6 +9843,7 @@ async function layerShowPairings(layer, sort, q){
     const r = await fetch('/pbs/layers/' + layer.id + '/pairings'
                           + (params.length ? ('?' + params.join('&')) : ''));
     const data = await r.json();
+    if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (data.error || 'Failed to load') + '</p>'; return; }
     body.innerHTML = '';
     body.appendChild(libraryBackLink('Back to Bid Layers', layerShowList));
@@ -9874,7 +9894,10 @@ async function layerShowPairings(layer, sort, q){
     body.appendChild(pane);
     const inp = pane.querySelector('.pairing-search input');
     if(inp && _layerSearch){ inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-  } catch(e) { body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>'; }
+  } catch(e) {
+    if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
+    body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>';
+  }
 }
 // Structurally parallel to libraryShowSequenceDetail — same detail route,
 // same Fly/Save buttons, same duty-day cards — just targeting layers-body
@@ -11343,4 +11366,4 @@ function renderWeather(stations){
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    app.run(debug=os.environ.get("FOS_ENV") == "development", port=5000)
