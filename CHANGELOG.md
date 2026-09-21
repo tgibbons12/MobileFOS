@@ -1,5 +1,14 @@
 # Change log
 
+## 2026-09-21 — Railway deployment and archive version identity
+
+- User authorized pushing/deploying. GitHub rejected the saved credentials; Railway browser sign-in succeeded. Deployed a clean archive of `efb1595` directly to the existing `mobilefos` production service, without including unrelated working changes.
+- Deployment `6622e8af-3e34-4e53-b644-322965f7e519` started successfully and `/health` returned `ok`, but its version was `dev`: direct uploads omit GitHub's commit environment metadata and the `.git` directory.
+- `server.py`, new `.gitattributes` and `.build-revision`: add an archive revision fallback, expanded automatically by `git archive`. No application workflow or database schema changes.
+- New `tests/test_build_version.py`: verify Railway metadata, local Git, archive fallback and missing/unexpanded archive revisions. `README.md` documents the direct-upload procedure.
+- Existing files backed up before this change under the timestamped `.backups/` directory; new files have no previous versions. The deployed prior version remains available in Railway deployment history.
+- Follow-up deployment and verification will be recorded in `DEPLOYMENT.md`. GitHub authentication remains unresolved; direct deployment does not push the local commits to GitHub.
+
 ## 2026-09-21 — First stabilization pass and pairing search
 
 - `server.py`: pairing-library and bid-layer searches wait for a 700 ms pause, support immediate Enter, and wait for text composition. Preserve the existing search pane while fetching; discard outdated responses after new typing or pane navigation. Wire in security initialization and local-only login destinations; enable the direct-run debugger only in explicit development mode.

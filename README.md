@@ -25,6 +25,8 @@ Open http://localhost:5000 and create an account. Local development defaults to 
 
 The existing Railway configuration starts Gunicorn. Production must use HTTPS: session and remember cookies are Secure, HttpOnly and SameSite=Lax. Before deploying this update, ensure `SECRET_KEY` is set and `FOS_ENV` is not `development`. This work does not deploy the application.
 
+For direct CLI deployments, upload a clean `git archive` of the desired commit. `.gitattributes` expands `.build-revision` to that archive's commit hash, preserving the displayed version without GitHub deployment metadata. Do not upload the working directory with unrelated local changes. Version resolution uses Railway's Git metadata first, local Git second, and the archive revision last. Check `/health` after deployment to verify the version actually running.
+
 HTML responses include a session-specific CSRF token and cannot be cached. Native forms carry a hidden token; the shared browser request helper adds it to same-origin mutations. Existing open pages should be reloaded after this update. External API clients using session cookies must first GET `/login`, retain its cookies, and send the returned `csrf-token` meta value as `X-CSRF-Token` with mutations. The bundled upload scripts do this automatically.
 
 ## Validation

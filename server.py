@@ -311,7 +311,8 @@ def _resolve_app_version():
     """Short git commit hash for whatever's actually running — Railway sets
     RAILWAY_GIT_COMMIT_SHA on every deploy automatically, so this updates
     itself with no manual bump. Falls back to asking git directly for local
-    dev, where that env var isn't set."""
+    dev, where that env var isn't set. Git archives carry the revision in
+    .build-revision so direct Railway uploads retain the same version."""
     sha = os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")
     if not sha:
         try:
@@ -321,6 +322,14 @@ def _resolve_app_version():
             ).decode().strip()
         except Exception:
             sha = ""
+    if not sha:
+        try:
+            with open(os.path.join(os.path.dirname(__file__), ".build-revision"), encoding="ascii") as f:
+                candidate = f.read().strip()
+            if re.fullmatch(r"[0-9a-f]{40,64}", candidate):
+                sha = candidate
+        except (OSError, UnicodeError):
+            pass
     return sha[:7] if sha else "dev"
 
 
