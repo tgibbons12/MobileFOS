@@ -590,19 +590,19 @@ AUTH_TEMPLATE = """<!DOCTYPE html><html><head><meta charset="UTF-8">
      can leave it with no colour at all, at which point it falls back to
      its own material and the status bar reads as frosted rather than a
      flat colour matching the app. -->
-<meta name="theme-color" id="theme-color-tag" content="#f5f5f7">
+<meta name="theme-color" id="theme-color-tag" content="#f2f2f7">
 <script>
 // theme-color has to follow the theme the app is ACTUALLY showing. The two
 // media-keyed tags above only track the OS, and this app has its own
 // Light/Auto/Dark override — so with the OS light and the app set to dark,
-// iOS painted the status strip #f5f5f7 over a black page, and vice versa.
+// iOS painted the light grouped background over a black page, and vice versa.
 // Resolving it here to a single tag removes that whole class of mismatch.
 function _syncThemeColor(){
   var t = localStorage.getItem('fos_theme');
   var dark = (t === 'dark') || (t !== 'light' &&
     window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   var m = document.getElementById('theme-color-tag');
-  if (m) m.setAttribute('content', dark ? '#000000' : '#f5f5f7');
+  if (m) m.setAttribute('content', dark ? '#000000' : '#f2f2f7');
 }
 _syncThemeColor();
 if (window.matchMedia) {
@@ -614,8 +614,8 @@ if (window.matchMedia) {
 <title>$title – MobileCCI</title>
 <style>
   :root{
-    --bg:#f5f5f7; --card:#fff; --border:#d2d2d7; --label:#6e6e73; --value:#1d1d1f;
-    --blue:#0071e3; --blue-dark:#0058a8; --red:#ff3b30; --inactive:#9aa1ab;
+    --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
+    --blue:#007aff; --blue-dark:#007aff; --red:#ff3b30; --inactive:#aeaeb2;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -626,10 +626,10 @@ if (window.matchMedia) {
             "Liberation Mono", "Courier New", monospace;
   }
   @media (prefers-color-scheme: dark){
-    :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#98989d; --value:#f5f5f7; --inactive:#636366; }
+    :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   }
-  :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#98989d; --value:#f5f5f7; --inactive:#636366; }
-  :root[data-theme="light"]{ --bg:#f5f5f7; --card:#fff; --border:#d2d2d7; --label:#6e6e73; --value:#1d1d1f; --inactive:#9aa1ab; }
+  :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
+  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
   html,body{overscroll-behavior:none;background:var(--bg);}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px;color:var(--value);}
   h1{font-size:18px;color:var(--blue-dark);margin:0 0 16px;}
@@ -2177,6 +2177,8 @@ def get_pbs_sequence(seq_number):
     operator_iata = (seq.get("_pack_opr") or _pbs_meta().get("operator") or "").upper()
     out = _decorate_sequence(seq, operator_iata)
     out["active"] = (seq_number == current_user.active_seq)
+    checkin = TripCheckIn.query.filter_by(user_id=current_user.id, seq=seq_number).order_by(TripCheckIn.id.desc()).first()
+    out["checked_in_at"] = checkin.signed_at if checkin and out["active"] else None
     return jsonify(out)
 
 
@@ -2269,12 +2271,26 @@ def pick_up_sequence(seq_number):
     if current_user.active_seq and current_user.active_seq != seq_number:
         return jsonify({"error": f"Close SEQ {current_user.active_seq} before picking up a new trip"}), 400
 
+    if current_user.active_seq == seq_number:
+        previous = TripCheckIn.query.filter_by(user_id=current_user.id, seq=seq_number).order_by(TripCheckIn.id.desc()).first()
+        return jsonify({"ok": True, "active_seq": seq_number, "signed_at": previous.signed_at if previous else None, "already_checked_in": True})
     signed_at = datetime.now(timezone.utc).isoformat()
     db.session.add(TripCheckIn(user_id=current_user.id, seq=seq_number, signed_at=signed_at))
     current_user.active_seq = seq_number
     db.session.commit()
     LOG.info(f"TRIP CHECK-IN seq={seq_number} user={current_user.id} at={signed_at}")
     return jsonify({"ok": True, "active_seq": seq_number, "signed_at": signed_at})
+
+
+@app.route("/network/search")
+def network_search():
+    from network_search import search_network
+    try:
+        return jsonify(search_network(request.args))
+    except ValueError:
+        return jsonify({"error": "Invalid page number"}), 400
+    except OSError:
+        return jsonify({"error": "The network timetable is currently unavailable"}), 503
 
 
 @app.route("/pbs/sequences/<seq_number>/close", methods=["POST"])
@@ -2949,8 +2965,8 @@ def recover_options(seq_number):
     kind = (body.get("kind") or "").strip() or "late_departure"
     if kind not in _DISRUPTION_LABELS:
         return jsonify({"error": f"unknown disruption type {kind!r}"}), 400
-    at_hhmm = re.sub(r"[^0-9]", "", str(body.get("at") or ""))[:4]
-    if len(at_hhmm) != 4:
+    at_hhmm = _recovery_clock(body.get("at"))
+    if not at_hhmm:
         return jsonify({"error": "a time in HHMM is required"}), 400
 
     days = seq.get("duty_days") or []
@@ -3145,6 +3161,53 @@ def _disruption_start(ap, days, day, leg, leg_index, kind, at_hhmm, station_hint
     }, prefix_steps, None
 
 
+def _recovery_clock(value):
+    raw = str(value or "").strip()
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):?[0-5][0-9]", raw):
+        return ""
+    return raw.replace(":", "")
+
+
+@app.route("/pbs/sequences/<seq_number>/disruptions", methods=["POST"])
+def report_disruption(seq_number):
+    """Record an event in this pilot's messages without replacing the trip."""
+    seq = next((s for s in _pbs_sequences() if s["seq"] == seq_number), None)
+    if not seq:
+        return jsonify(error="sequence not found"), 404
+    body = request.get_json(silent=True) or {}
+    try:
+        duty_day, leg_index = int(body.get("duty_day")), int(body.get("leg_index"))
+    except (ValueError, TypeError):
+        return jsonify(error="Select the affected flight"), 400
+    day = next((d for d in seq.get("duty_days", []) if d.get("duty_day") == duty_day), None)
+    if not day or not 0 <= leg_index < len(day.get("legs", [])):
+        return jsonify(error="Flight not found in this trip"), 404
+    kind, at = body.get("kind"), _recovery_clock(body.get("at"))
+    if kind not in _DISRUPTION_LABELS or not at:
+        return jsonify(error="Choose a disruption type and a valid time from 0000 to 2359"), 400
+    leg = day["legs"][leg_index]
+    station = (str(body.get("station") or "").strip().upper() if kind == "diverted"
+               else leg.get("destination") if kind == "late_arrival" else leg.get("origin"))
+    if not station or not re.fullmatch(r"[A-Z]{3,4}", station):
+        return jsonify(error="Enter a three- or four-letter arrival airport"), 400
+    if kind == "diverted":
+        if station == leg.get("destination"):
+            return jsonify(error="For arrival at the planned destination, choose Late Arrival"), 400
+        _, airports = pairing_engine.get_route_data()
+        if not airports.known(station):
+            return jsonify(error="Airport is not in this pairing network"), 400
+    record = {"flight_number": leg.get("flight_number"), "dep_date": day.get("date") or ""}
+    key = f"recover:{seq_number}:{duty_day}:{leg_index}:{kind}:{at}:{station}:reported"
+    message = (f"{_msg_prefix(record)} [DISRUPTION] SEQ {seq_number}\n"
+               f"TYPE   {_DISRUPTION_LABELS[kind]}\n"
+               f"LEG    {leg.get('origin', '')}-{leg.get('destination', '')}  DAY {duty_day}\n"
+               f"TIME   {at} LOCAL AT {station}\n"
+               "STATUS REPORTED — REASSIGNMENT NOT YET ACCEPTED")
+    created = _add_message(current_user.id, "disruption", message, key, record=record)
+    return jsonify(reported=True, already_reported=created is None,
+                   unacknowledged=_unacked_message_count())
+
+
 @app.route("/pbs/sequences/<seq_number>/recover-step", methods=["POST"])
 def recover_step(seq_number):
     """One step of building the repair by hand.
@@ -3177,8 +3240,8 @@ def recover_step(seq_number):
     kind = (body.get("kind") or "").strip() or "late_departure"
     if kind not in _DISRUPTION_LABELS:
         return jsonify({"error": f"unknown disruption type {kind!r}"}), 400
-    at_hhmm = re.sub(r"[^0-9]", "", str(body.get("at") or ""))[:4]
-    if len(at_hhmm) != 4:
+    at_hhmm = _recovery_clock(body.get("at"))
+    if not at_hhmm:
         return jsonify({"error": "a time in HHMM is required"}), 400
 
     days = seq.get("duty_days") or []
@@ -3381,8 +3444,8 @@ def recover_accept(seq_number):
     kind = (body.get("kind") or "").strip() or "late_departure"
     if kind not in _DISRUPTION_LABELS:
         return jsonify({"error": f"unknown disruption type {kind!r}"}), 400
-    at_hhmm = re.sub(r"[^0-9]", "", str(body.get("at") or ""))[:4]
-    if len(at_hhmm) != 4:
+    at_hhmm = _recovery_clock(body.get("at"))
+    if not at_hhmm:
         return jsonify({"error": "a time in HHMM is required"}), 400
 
     days = seq.get("duty_days") or []
@@ -3469,7 +3532,7 @@ def recover_accept(seq_number):
     # the disruption itself so reporting a *different* disruption on the
     # same leg still speaks up, while a double-tap on Accept does not.
     record = {"flight_number": leg.get("flight_number"), "dep_date": day.get("date") or ""}
-    key = f"recover:{seq_number}:{duty_day}:{leg_index}:{kind}:{at_hhmm}"
+    key = f"recover:{seq_number}:{duty_day}:{leg_index}:{kind}:{at_hhmm}:{at_station}"
     originated = leg_index > 0 or duty_day > (days[0].get("duty_day") if days else 1)
     position = (seq["positions"][0] if seq.get("positions") else "")
     _add_message(current_user.id, "disruption",
@@ -5046,19 +5109,19 @@ LAUNCHER_TEMPLATE = """<!DOCTYPE html><html><head><meta charset="UTF-8">
      can leave it with no colour at all, at which point it falls back to
      its own material and the status bar reads as frosted rather than a
      flat colour matching the app. -->
-<meta name="theme-color" id="theme-color-tag" content="#f5f5f7">
+<meta name="theme-color" id="theme-color-tag" content="#f2f2f7">
 <script>
 // theme-color has to follow the theme the app is ACTUALLY showing. The two
 // media-keyed tags above only track the OS, and this app has its own
 // Light/Auto/Dark override — so with the OS light and the app set to dark,
-// iOS painted the status strip #f5f5f7 over a black page, and vice versa.
+// iOS painted the light grouped background over a black page, and vice versa.
 // Resolving it here to a single tag removes that whole class of mismatch.
 function _syncThemeColor(){
   var t = localStorage.getItem('fos_theme');
   var dark = (t === 'dark') || (t !== 'light' &&
     window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   var m = document.getElementById('theme-color-tag');
-  if (m) m.setAttribute('content', dark ? '#000000' : '#f5f5f7');
+  if (m) m.setAttribute('content', dark ? '#000000' : '#f2f2f7');
 }
 _syncThemeColor();
 if (window.matchMedia) {
@@ -5115,8 +5178,8 @@ if (window.matchMedia) {
 <title>MobileCCI</title>
 <style>
   :root{
-    --bg:#f5f5f7; --card:#fff; --border:#d2d2d7; --label:#6e6e73; --value:#1d1d1f;
-    --blue:#0071e3; --blue-dark:#0058a8; --red:#ff3b30; --green:#34c759; --inactive:#9aa1ab;
+    --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
+    --blue:#007aff; --blue-dark:#007aff; --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -5127,10 +5190,10 @@ if (window.matchMedia) {
             "Liberation Mono", "Courier New", monospace;
   }
   @media (prefers-color-scheme: dark){
-    :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#98989d; --value:#f5f5f7; --inactive:#636366; }
+    :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   }
-  :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#98989d; --value:#f5f5f7; --inactive:#636366; }
-  :root[data-theme="light"]{ --bg:#f5f5f7; --card:#fff; --border:#d2d2d7; --label:#6e6e73; --value:#1d1d1f; --inactive:#9aa1ab; }
+  :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
+  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
   html,body{height:100%;overscroll-behavior:none;background:var(--bg);}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px 24px calc(88px + env(safe-area-inset-bottom));color:var(--value);padding-left:calc(24px + env(safe-area-inset-left));padding-right:calc(24px + env(safe-area-inset-right));}
   .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
@@ -5202,7 +5265,7 @@ if (window.matchMedia) {
   .trip-signin-banner{max-width:640px;background:var(--blue);color:#fff;border-radius:10px;padding:14px 16px;margin:0 0 14px;cursor:pointer;}
   .trip-signin-banner .tsb-title{font-size:15px;font-weight:700;}
   .trip-signin-banner .tsb-sub{font-size:12.5px;opacity:.9;margin-top:3px;}
-</style><link rel="stylesheet" href="/static/overview.css?v=1"></head><body class="launcher">
+</style><link rel="stylesheet" href="/static/overview.css?v=3"></head><body class="launcher">
 <!-- Styled inline rather than via .ffd-banner: that class lives only in
      FOS_TEMPLATE's stylesheet, and this template has its own. -->
 <div id="doc-lock" hidden role="alertdialog" aria-labelledby="doc-lock-title-home">
@@ -5239,6 +5302,7 @@ if (window.matchMedia) {
         <a class="home-row" href="/schedule"><span>My trip</span><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="home-row" href="/schedule?tab=library"><span>Pairing library</span><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="home-row" href="/schedule?tab=layers"><span>Bid layers</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?tab=network"><span>Network search</span><span class="home-chevron" aria-hidden="true">›</span></a>
       </section>
       <section class="home-card" aria-labelledby="recent-heading">
         <h2 id="recent-heading">Recent flights $clear_flights_link</h2>
@@ -5751,19 +5815,19 @@ FOS_TEMPLATE = """<!DOCTYPE html>
      can leave it with no colour at all, at which point it falls back to
      its own material and the status bar reads as frosted rather than a
      flat colour matching the app. -->
-<meta name="theme-color" id="theme-color-tag" content="#f5f5f7">
+<meta name="theme-color" id="theme-color-tag" content="#f2f2f7">
 <script>
 // theme-color has to follow the theme the app is ACTUALLY showing. The two
 // media-keyed tags above only track the OS, and this app has its own
 // Light/Auto/Dark override — so with the OS light and the app set to dark,
-// iOS painted the status strip #f5f5f7 over a black page, and vice versa.
+// iOS painted the light grouped background over a black page, and vice versa.
 // Resolving it here to a single tag removes that whole class of mismatch.
 function _syncThemeColor(){
   var t = localStorage.getItem('fos_theme');
   var dark = (t === 'dark') || (t !== 'light' &&
     window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   var m = document.getElementById('theme-color-tag');
-  if (m) m.setAttribute('content', dark ? '#000000' : '#f5f5f7');
+  if (m) m.setAttribute('content', dark ? '#000000' : '#f2f2f7');
 }
 _syncThemeColor();
 if (window.matchMedia) {
@@ -5821,9 +5885,9 @@ if (window.matchMedia) {
 <title>Flight $flight_designator \u2013 MobileCCI</title>
 <style>
   :root{
-    --navy:#1d1d1f; --blue:#0071e3; --blue-dark:#0058a8;
-    --bg:#f5f5f7; --card:#fff; --border:#d2d2d7; --label:#6e6e73; --value:#1d1d1f;
-    --red:#ff3b30; --green:#34c759; --inactive:#9aa1ab; --radius:10px;
+    --navy:#1c1c1e; --blue:#007aff; --blue-dark:#007aff;
+    --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
+    --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2; --radius:10px;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -5839,11 +5903,10 @@ if (window.matchMedia) {
   }
   @media (prefers-color-scheme: dark){
     :root{
-      /* Blue/red/green stay exactly as-is by request — only the neutrals
-         (surfaces, borders, text) switch for dark mode. */
+      /* Use Apple's brighter semantic tint on dark surfaces. */
       --navy:#2c2c2e;
-      --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#98989d; --value:#f5f5f7;
-      --inactive:#636366;
+      --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff;
+      --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff;
     }
     /* PDF pages are rendered bitmaps (real document ink), not styled
        content — inverting is a deliberate reading-comfort choice here,
@@ -5853,10 +5916,10 @@ if (window.matchMedia) {
     .pdf-page{filter:invert(1) hue-rotate(180deg);}
   }
   :root[data-theme="dark"]{
-    --navy:#2c2c2e; --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#98989d; --value:#f5f5f7; --inactive:#636366;
+    --navy:#2c2c2e; --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff;
   }
   :root[data-theme="light"]{
-    --navy:#1d1d1f; --bg:#f5f5f7; --card:#fff; --border:#d2d2d7; --label:#6e6e73; --value:#1d1d1f; --inactive:#9aa1ab;
+    --navy:#1c1c1e; --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff;
   }
   :root[data-theme="dark"] .pdf-page{filter:invert(1) hue-rotate(180deg);}
   :root[data-theme="light"] .pdf-page{filter:none;}
@@ -6010,7 +6073,7 @@ if (window.matchMedia) {
   .doc-row .desc{font-size:15px;color:var(--label);margin-top:2px;}
   .doc-row .actions{display:flex;align-items:center;gap:26px;flex:0 0 auto;}
   .doc-row .actions svg{width:19px;height:19px;color:var(--label);cursor:pointer;padding:7px;margin:-7px;box-sizing:content-box;}
-  .doc-row .check{color:var(--inactive,#9aa1ab);cursor:pointer;}
+  .doc-row .check{color:var(--inactive,#aeaeb2);cursor:pointer;}
   .ffd-banner{background:var(--red);color:#fff;font-size:13px;font-weight:600;line-height:1.4;padding:11px 17px;}
   /* The doc-ack banner sits ABOVE .topbar in the document and used to be
      static, so it scrolled away and came back — which reads as the header
@@ -6299,7 +6362,8 @@ if (window.matchMedia) {
     .split-right{margin-left:0;margin-right:0;margin-top:2px;width:100%;}
   }
 </style>
-<link rel="stylesheet" href="/static/overview.css?v=1">
+<link rel="stylesheet" href="/static/overview.css?v=3">
+<script src="/static/network.js?v=1" defer></script>
 </head>
 <body>
 <div id="date-slip-modal">
@@ -6638,6 +6702,7 @@ if (window.matchMedia) {
         <button class="tab-btn active" id="tab-mytrip-btn" onclick="showScheduleTab('mytrip')">My Trip</button>
         <button class="tab-btn" id="tab-library-btn" onclick="showScheduleTab('library')">Pairing Library</button>
         <button class="tab-btn" id="tab-layers-btn" onclick="showScheduleTab('layers')">Bid Layers</button>
+        <button class="tab-btn" id="tab-network-btn" onclick="showScheduleTab('network')">Network</button>
       </div>
       <div id="tab-mytrip" class="tab-panel active">
         <div id="pairing-body"></div>
@@ -6649,6 +6714,7 @@ if (window.matchMedia) {
       <div id="tab-layers" class="tab-panel">
         <div id="layers-body"></div>
       </div>
+      <div id="tab-network" class="tab-panel"><div id="network-body"></div></div>
     </section>
     <section id="recovery-view" class="view">
       <div class="topbar">
@@ -8546,6 +8612,9 @@ const CHEVRON_DOWN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 const TRASH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>';
 let _libraryLoaded = false;
 function showScheduleTab(tab){
+  document.getElementById('tab-network').classList.toggle('active', tab==='network');
+  document.getElementById('tab-network-btn').classList.toggle('active', tab==='network');
+  if(tab === 'network') initNetworkSearch();
   document.getElementById('tab-mytrip').classList.toggle('active', tab==='mytrip');
   document.getElementById('tab-library').classList.toggle('active', tab==='library');
   document.getElementById('tab-layers').classList.toggle('active', tab==='layers');
@@ -8861,12 +8930,23 @@ function renderPairing(seqData){
     pickupBtn.textContent = 'Close Trip';
     pickupBtn.className = 'trip-action-secondary';
     pickupBtn.onclick = () => closeTrip(seqData.seq);
-    pickupNote.textContent = 'Signed in · SEQ ' + seqData.seq;
+    pickupNote.textContent = 'Checked in · SEQ ' + seqData.seq + (seqData.checked_in_at ? ' · ' + new Date(seqData.checked_in_at).toLocaleString() : '');
   } else {
-    pickupBtn.textContent = 'Sign In to Trip';
+    pickupBtn.textContent = 'Check In to Trip';
     pickupBtn.className = 'trip-action-primary';
-    pickupBtn.onclick = () => pickUpTrip(seqData.seq);
-    pickupNote.textContent = 'SEQ ' + seqData.seq + ' · Not signed in';
+    pickupBtn.onclick = async () => {
+      pickupBtn.disabled = true;
+      pickupBtn.textContent = 'Checking in…';
+      try { await pickUpTrip(seqData.seq); }
+      finally { pickupBtn.disabled = false; pickupBtn.textContent = 'Check In to Trip'; }
+    };
+    pickupNote.textContent = 'SEQ ' + seqData.seq + ' · Not checked in. Check-in activates this trip; fit-for-duty is completed separately for each flight.';
+    const checkSummary = document.createElement('div');
+    checkSummary.className = 'trip-check-summary';
+    checkSummary.textContent = 'SEQ ' + seqData.seq + ' · ' + tripDays + ' days · ' + totalLegs + ' flights'
+      + (firstLeg ? ' · First flight ' + firstLeg.flight_number + ' ' + firstLeg.origin + ' → ' + firstLeg.destination
+        + ' · Report ' + (dutyDays[0].report_local || dutyDays[0].report || 'See duty day below') : '');
+    pickupWrap.appendChild(checkSummary);
   }
   pickupWrap.appendChild(pickupBtn);
   pickupWrap.appendChild(pickupNote);
@@ -10128,6 +10208,43 @@ async function resolveLegEdit(seq, action){
 // ---------------------------------------------------------------------
 let _recSeq = null, _recDay = null, _recLegIndex = null, _recKind = 'late_departure';
 let _recAt = '', _recStation = '';
+const recoveryDrafts = new Map();
+let recoveryRevision = 0, recoveryAccepting = false;
+
+function recoveryDraft(){
+  const key = [_recSeq.seq, _recDay, _recLegIndex].join(':');
+  if(!recoveryDrafts.has(key)) recoveryDrafts.set(key, {at:'', station:''});
+  return recoveryDrafts.get(key);
+}
+function invalidateRecovery(){
+  ++recoveryRevision;
+  _recStep = null;
+  _recPicks = [];
+  const results = document.getElementById('rec-results');
+  if(results) results.replaceChildren();
+}
+function recoveryStation(){
+  const leg = _recLeg();
+  if(!leg) return '';
+  return _recKind === 'diverted' ? recoveryDraft().station.trim().toUpperCase()
+    : _recKind === 'late_arrival' ? leg.destination : leg.origin;
+}
+function recoveryPayload(){
+  const draft = recoveryDraft();
+  const raw = draft.at.trim();
+  if(!/^(?:[01][0-9]|2[0-3]):?[0-5][0-9]$/.test(raw)){
+    showToast('Enter a valid local time, 0000–2359 or HH:MM'); return null;
+  }
+  const station = recoveryStation();
+  if(!/^[A-Z]{3,4}$/.test(station || '')){
+    showToast('Enter the arrival airport, for example DFW'); return null;
+  }
+  if(_recKind === 'diverted' && station === _recLeg().destination){
+    showToast('Choose Late Arrival for the planned destination'); return null;
+  }
+  return {duty_day:_recDay, leg_index:_recLegIndex, kind:_recKind,
+          at:raw.replace(':',''), station};
+}
 
 const _REC_KINDS = [
   ['late_departure', 'Late Departure', 'Still at the gate, going later'],
@@ -10137,6 +10254,7 @@ const _REC_KINDS = [
 ];
 
 function openRecovery(seqData, day, legIndex, leg){
+  invalidateRecovery();
   _recSeq = seqData;
   _recDay = day ? day.duty_day : null;
   _recLegIndex = (legIndex === null || legIndex === undefined) ? null : legIndex;
@@ -10146,6 +10264,8 @@ function openRecovery(seqData, day, legIndex, leg){
 }
 
 function closeRecovery(){
+  if(recoveryAccepting) return;
+  invalidateRecovery();
   if(_recSeq) myTripShowDetail(_recSeq.seq, true);
   else showView('pairing');
 }
@@ -10157,8 +10277,16 @@ function _recLeg(){
 }
 
 function renderRecovery(){
+  invalidateRecovery();
   const body = document.getElementById('recovery-body');
   body.innerHTML = '';
+  const context = document.createElement('aside');
+  context.className = 'recovery-context';
+  const form = document.createElement('div');
+  form.className = 'recovery-form';
+  form.id = 'recovery-form';
+  body.appendChild(context);
+  body.appendChild(form);
 
   // Step 1 — which leg. Skipped when a long-press already said.
   const legPanel = document.createElement('div');
@@ -10169,10 +10297,12 @@ function renderRecovery(){
   legPanel.appendChild(legHdr);
   (_recSeq.duty_days || []).forEach(day => {
     (day.legs || []).forEach((leg, i) => {
-      const row = document.createElement('div');
+      const row = document.createElement('button');
+      row.type = 'button';
       row.className = 'doc-row';
       row.style.cursor = 'pointer';
       const chosen = day.duty_day === _recDay && i === _recLegIndex;
+      row.setAttribute('aria-pressed', String(chosen));
       if(chosen) row.style.background = 'var(--bg)';
       const left = document.createElement('div');
       const code = document.createElement('div');
@@ -10196,9 +10326,18 @@ function renderRecovery(){
       legPanel.appendChild(row);
     });
   });
-  body.appendChild(legPanel);
+  context.appendChild(legPanel);
 
   if(_recDay === null || _recLegIndex === null) return;
+
+  const draft = recoveryDraft();
+  const day = (_recSeq.duty_days || []).find(d => d.duty_day === _recDay);
+  const contextNote = document.createElement('p');
+  contextNote.className = 'recovery-context-note';
+  contextNote.textContent = 'SEQ ' + _recSeq.seq + ' · Day ' + _recDay
+    + (day.date ? ' · ' + day.date : ' · Published pairing day')
+    + '. Enter the clock time at the affected airport. Saved reports appear in Messages; your trip changes only when you accept a reassignment.';
+  context.appendChild(contextNote);
 
   // Step 2 — what happened, and when.
   const what = document.createElement('div');
@@ -10208,10 +10347,12 @@ function renderRecovery(){
   whatHdr.textContent = 'What Happened';
   what.appendChild(whatHdr);
   _REC_KINDS.forEach(([v, label, hint]) => {
-    const row = document.createElement('div');
+    const row = document.createElement('button');
+    row.type = 'button';
     row.className = 'doc-row';
     row.style.cursor = 'pointer';
     if(v === _recKind) row.style.background = 'var(--bg)';
+    row.setAttribute('aria-pressed', String(v === _recKind));
     const left = document.createElement('div');
     const c = document.createElement('div'); c.className = 'code'; c.textContent = label;
     const d = document.createElement('div'); d.className = 'desc'; d.textContent = hint;
@@ -10223,45 +10364,87 @@ function renderRecovery(){
 
   const timeWrap = document.createElement('div');
   timeWrap.style.cssText = 'padding:12px 14px;';
-  const lbl = document.createElement('div');
+  const lbl = document.createElement('label');
+  lbl.htmlFor = 'rec-at';
   lbl.style.cssText = 'font-size:12.5px;color:var(--label);margin-bottom:6px;';
   lbl.textContent = {
-    late_departure: 'New departure time (HHMM local)',
-    late_arrival:   'Actual arrival time (HHMM local)',
-    diverted:       'Actual arrival time (HHMM local)',
-    cancelled:      'Available from (HHMM local)',
-  }[_recKind];
+    late_departure: 'New departure time',
+    late_arrival:   'Actual arrival time',
+    diverted:       'Actual arrival time',
+    cancelled:      'Available from',
+  }[_recKind] + ' · local at ' + (recoveryStation() || 'diversion airport');
   const input = document.createElement('input');
   input.type = 'text'; input.id = 'rec-at'; input.inputMode = 'numeric';
-  input.maxLength = 4; input.placeholder = '1445';
+  input.maxLength = 5; input.placeholder = 'HHMM or HH:MM';
+  input.value = draft.at;
+  input.oninput = () => { draft.at = input.value; invalidateRecovery(); };
   input.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;font-size:15px;'
     + 'font-family:var(--mono);border:1px solid var(--border);border-radius:7px;'
     + 'background:var(--bg);color:var(--value);';
   timeWrap.appendChild(lbl); timeWrap.appendChild(input);
 
   if(_recKind === 'diverted'){
-    const sl = document.createElement('div');
+    const sl = document.createElement('label');
+    sl.htmlFor = 'rec-station';
     sl.style.cssText = 'font-size:12.5px;color:var(--label);margin:12px 0 6px;';
     sl.textContent = 'Where you actually landed';
     const si = document.createElement('input');
     si.type = 'text'; si.id = 'rec-station'; si.maxLength = 4; si.placeholder = 'DFW';
+    si.value = draft.station;
+    si.oninput = () => {
+      draft.station = si.value.toUpperCase();
+      lbl.textContent = 'Actual arrival time · local at ' + (draft.station || 'diversion airport');
+      invalidateRecovery();
+    };
     si.style.cssText = input.style.cssText + 'text-transform:uppercase;';
     timeWrap.appendChild(sl); timeWrap.appendChild(si);
   }
 
+  const report = document.createElement('button');
+  report.type = 'button'; report.className = 'docs-btn';
+  report.textContent = 'Save Disruption Report';
+  report.onclick = () => saveDisruptionReport(report);
+  timeWrap.appendChild(report);
+  const status = document.createElement('p');
+  status.id = 'rec-report-status'; status.setAttribute('role','status');
+  status.textContent = draft.reported ? 'A report for this flight is saved in Messages.' : '';
+  timeWrap.appendChild(status);
   const go = document.createElement('button');
   go.type = 'button';
   go.className = 'docs-btn';
   go.style.cssText = 'margin-top:12px;border-radius:7px;';
-  go.textContent = 'Find Options';
+  go.textContent = 'Preview Recovery Options';
   go.onclick = submitRecovery;
   timeWrap.appendChild(go);
   what.appendChild(timeWrap);
-  body.appendChild(what);
+  form.appendChild(what);
 
   const results = document.createElement('div');
   results.id = 'rec-results';
-  body.appendChild(results);
+  results.setAttribute('aria-live','polite');
+  form.appendChild(results);
+}
+
+async function saveDisruptionReport(button){
+  const payload = recoveryPayload();
+  if(!payload) return;
+  const revision = recoveryRevision, draft = recoveryDraft();
+  const seq = _recSeq.seq;
+  const status = document.getElementById('rec-report-status');
+  button.disabled = true;
+  status.textContent = 'Saving report…';
+  try {
+    const response = await fetch('/pbs/sequences/' + encodeURIComponent(seq) + '/disruptions', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+    });
+    const data = await readJson(response);
+    if(!response.ok) throw new Error(data.error || 'Could not save the report');
+    draft.reported = true;
+    paintMessageBadge(data.unacknowledged || 0);
+    if(revision === recoveryRevision) status.textContent = 'Report saved in Messages. Reassignment not yet accepted.';
+  } catch(error){
+    if(revision === recoveryRevision) status.textContent = error.message;
+  } finally { button.disabled = false; }
 }
 
 // A response that isn't JSON is the failure mode this app keeps hitting —
@@ -10291,15 +10474,17 @@ let _recPicks = [];
 let _recStep = null;
 
 async function submitRecovery(){
-  const at = (document.getElementById('rec-at').value || '').replace(/[^0-9]/g, '');
-  if(at.length !== 4){ showToast('Enter a time as HHMM'); return; }
-  _recAt = at;
-  _recStation = (document.getElementById('rec-station') || {}).value || '';
+  const payload = recoveryPayload();
+  if(!payload) return;
+  _recAt = payload.at;
+  _recStation = payload.station;
   _recPicks = [];
   await loadRecoveryStep();
 }
 
 async function loadRecoveryStep(){
+  const revision = ++recoveryRevision;
+  _recStep = null;
   const results = document.getElementById('rec-results');
   results.innerHTML = '';
   showLoading(results);
@@ -10310,11 +10495,12 @@ async function loadRecoveryStep(){
                             at: _recAt, station: _recStation, picks: _recPicks}),
     });
     const data = await readJson(r);
-    if(!r.ok){ results.innerHTML = '<p class="placeholder-note">' + (data.error || 'Could not read your options') + '</p>'; return; }
+    if(revision !== recoveryRevision) return;
+    if(!r.ok){ results.textContent = data.error || 'Could not read your options'; return; }
     _recStep = data;
     renderRecoveryStep(data);
   } catch(e){
-    results.innerHTML = '<p class="placeholder-note">' + e.message + '</p>';
+    if(revision === recoveryRevision) results.textContent = e.message;
   }
 }
 
@@ -10362,6 +10548,46 @@ function _recPanel(title, hint){
   return panel;
 }
 
+function recoveryReview(d){
+  const panel = _recPanel('Review Reassignment', 'Published flights and the replacement flying you selected. Earlier completed flying is retained.');
+  const comparison = document.createElement('div');
+  comparison.className = 'recovery-comparison';
+  const published = [];
+  (_recSeq.duty_days || []).forEach(day => {
+    (day.legs || []).forEach((leg, i) => {
+      if(day.duty_day > _recDay || (day.duty_day === _recDay && i >= _recLegIndex)){
+        published.push({...leg, day:day.duty_day});
+      }
+    });
+  });
+  for(const [title, legs] of [['Published from affected flight', published], ['Proposed replacement flying', d.trail]]){
+    const column = document.createElement('div');
+    const heading = document.createElement('h3'); heading.textContent = title; column.appendChild(heading);
+    legs.forEach(leg => {
+      const line = document.createElement('p');
+      line.textContent = 'Day ' + leg.day + ' · ' + (leg.flight_number || '—') + ' ' + leg.origin + '–' + leg.destination
+        + ' · ' + (leg.dep_local || '—') + '–' + (leg.arr_local || '—')
+        + (leg.after_rest ? ' · After rest' : '');
+      column.appendChild(line);
+    });
+    comparison.appendChild(column);
+  }
+  panel.appendChild(comparison);
+  const originalDays = Math.max(...(_recSeq.duty_days || []).map(day => day.duty_day));
+  const extra = Math.max(0, d.day_number - originalDays);
+  const impact = document.createElement('p'); impact.className = 'recovery-context-note';
+  impact.textContent = 'Return to ' + d.domicile + ' · Day ' + d.day_number
+    + (extra ? ' · Trip extended by ' + extra + (extra === 1 ? ' day' : ' days') : ' · No additional trip days')
+    + '. Review the flights and rest periods before accepting.';
+  panel.appendChild(impact);
+  const label = document.createElement('label'); label.className = 'recovery-confirm';
+  const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.id = 'rec-reviewed';
+  checkbox.onchange = () => { document.getElementById('rec-accept-btn').disabled = !checkbox.checked; };
+  label.appendChild(checkbox); label.appendChild(document.createTextNode('I have reviewed the revised itinerary'));
+  panel.appendChild(label);
+  return panel;
+}
+
 function renderRecoveryStep(d){
   const results = document.getElementById('rec-results');
   results.innerHTML = '';
@@ -10376,7 +10602,7 @@ function renderRecoveryStep(d){
 
   // What has been built so far, and a way back out of it.
   if(d.trail.length){
-    const built = _recPanel('Your Repair So Far', '');
+    const built = _recPanel('Proposed Flying', 'These selections are a preview until you accept the reassignment.');
     d.trail.forEach(t => {
       const row = document.createElement('div');
       row.className = 'doc-row';
@@ -10407,6 +10633,7 @@ function renderRecoveryStep(d){
 
   // Home. Offered the moment it is true, never forced.
   if(d.at_home){
+    results.appendChild(recoveryReview(d));
     const done = _recPanel('Back at ' + d.domicile,
                            'Your repair ends here. Accept it, or keep going.');
     const wrap = document.createElement('div');
@@ -10415,7 +10642,8 @@ function renderRecoveryStep(d){
     btn.type = 'button';
     btn.className = 'docs-btn';
     btn.id = 'rec-accept-btn';
-    btn.textContent = 'Accept This Trip';
+    btn.textContent = 'Accept Reassignment';
+    btn.disabled = true;
     btn.onclick = acceptRecoverySteps;
     wrap.appendChild(btn);
     const note = document.createElement('div');
@@ -10431,11 +10659,11 @@ function renderRecoveryStep(d){
   // the direct flight home is only right if you did not want the flying.
   if(d.route_home && d.route_home.length){
     const onTime = d.route_home.filter(o => o.extra_days === 0).length;
-    const panel = _recPanel('Back to ' + d.domicile,
+    const panel = _recPanel('Return to Base · ' + d.domicile,
       onTime ? (onTime + (onTime === 1 ? ' way' : ' ways') + ' home by day '
                 + d.route_home[0].original_days + ', the trip\u2019s own last day')
              : ('Nothing gets home by day ' + d.route_home[0].original_days
-                + ' \u2014 these cost a day'));
+                + ' · Additional trip days shown below'));
     d.route_home.forEach(opt => {
       const row = document.createElement('div');
       row.className = 'doc-row';
@@ -10453,7 +10681,6 @@ function renderRecoveryStep(d){
         : ('home day ' + opt.ends_day + ' \u2014 +' + opt.extra_days
            + (opt.extra_days === 1 ? ' day' : ' days')));
       desc.textContent = bits.join('  \u00b7  ');
-      if(opt.extra_days > 0) desc.style.color = 'var(--red)';
       left.appendChild(code); left.appendChild(desc);
       row.appendChild(left);
       panel.appendChild(row);
@@ -10487,7 +10714,7 @@ function renderRecoveryStep(d){
       btn.type = 'button';
       btn.className = 'docs-btn';
       btn.style.marginTop = '10px';
-      btn.textContent = 'Take This Routing';
+      btn.textContent = 'Preview This Routing';
       btn.onclick = () => { _recPicks = opt.picks.slice(); loadRecoveryStep(); };
       wrap.appendChild(btn);
       detail.appendChild(wrap);
@@ -10509,7 +10736,7 @@ function renderRecoveryStep(d){
   // same flight, later" is work the app can do.
   if(d.cascade){
     const c = d.cascade;
-    const panel = _recPanel('Delay the Rest of Today',
+    const panel = _recPanel('Continue Planned Flying',
       'Every remaining leg at its next legal slot \u2014 same flights, later');
     c.legs.forEach(l => {
       const row = document.createElement('div');
@@ -10549,7 +10776,7 @@ function renderRecoveryStep(d){
   // The leg the pairing gave you, answered first and on its own terms.
   const pl = d.options.planned;
   if(pl){
-    const panel = _recPanel('Your Next Planned Leg', '');
+    const panel = _recPanel('Next Planned Flight', '');
     if(pl.as_planned.legal){
       panel.appendChild(_recOptionRow(pl.as_planned, 'fly it',
         () => pickRecoveryStep(pl.index, pl.as_planned.after_rest)));
@@ -10605,7 +10832,11 @@ function pickRecoveryStep(index, afterRest){
 }
 
 async function acceptRecoverySteps(){
-  if(!_recStep || !_recPicks.length) return;
+  if(recoveryAccepting || !_recStep || !_recStep.at_home || !_recPicks.length
+     || !document.getElementById('rec-reviewed')?.checked) return;
+  recoveryAccepting = true;
+  const form = document.getElementById('recovery-body');
+  form.inert = true;
   const btn = document.getElementById('rec-accept-btn');
   const note = document.getElementById('rec-accept-note');
   btn.disabled = true;
@@ -10626,12 +10857,18 @@ async function acceptRecoverySteps(){
     paintMessageBadge(d.unacknowledged || 0);
     _recSeq = d.sequence || _recSeq;
     _recPicks = [];
-    setTimeout(closeRecovery, 1400);
+    recoveryAccepting = false;
+    form.inert = false;
+    const acceptedRevision = recoveryRevision;
+    setTimeout(() => { if(recoveryRevision === acceptedRevision) closeRecovery(); }, 1400);
   } catch(e){
     btn.disabled = false;
-    btn.textContent = 'Accept This Trip';
+    btn.textContent = 'Accept Reassignment';
     note.style.color = 'var(--red)';
     note.textContent = e.message;
+  } finally {
+    recoveryAccepting = false;
+    form.inert = false;
   }
 }
 
@@ -11394,6 +11631,9 @@ function renderWeather(stations){
     // Schedule itself when nothing was asked for.
     showView(view || 'pairing');
     const scheduleTab = params.get('tab');
+    if((view === 'pairing' || !view) && scheduleTab === 'network'){
+      document.addEventListener('DOMContentLoaded', () => showScheduleTab('network'), {once:true});
+    }
     if((view === 'pairing' || !view) && ['mytrip','library','layers'].includes(scheduleTab)){
       showScheduleTab(scheduleTab);
     }

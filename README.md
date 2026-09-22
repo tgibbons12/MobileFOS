@@ -39,7 +39,17 @@ Runs Python regression scripts, template JavaScript checks and behavioral JavaSc
 
 ## Pairing search
 
+Schedule → Network searches both directions of the published route CSV across all operators and fleets. Filter by exact airport code, flight number, operator or fleet; text filters wait 700 ms after typing, while Search submits immediately. Results are paged in groups of 100. Times are published local timetable values, not live status or date-specific availability.
+
+Trip check-in now shows a first-flight summary before activation and the recorded check-in timestamp afterward. Repeating check-in for the active sequence returns the existing record. Close the current trip before checking into another; per-flight fit-for-duty remains separate. This does not add calendar-date or crew-position selection.
+
 Library and bid-layer searches wait for 700 ms without typing before submitting. Enter submits immediately. Existing results and the input remain visible while the request runs, and responses from older searches are discarded if typing resumes. Text composition also finishes before the timer starts.
+
+## Disruption reports
+
+In Schedule → My Trip → Report a Disruption, select the affected flight and event. Enter the local clock time at the displayed airport; diversions also require a known diversion airport. Save Disruption Report records the event in your own Messages without changing the pairing. Repeated identical reports are deduplicated.
+
+Preview Recovery Options builds a proposed route. Review the planned and replacement flying before selecting Accept Reassignment. Editing the event invalidates previous results. Input drafts survive switching flights within the current page, but are not retained after a reload. Recovery uses the existing published pairing-day model and route network; reports do not contact an airline or external crew scheduling service.
 
 ## Backups and change records
 

@@ -9,6 +9,7 @@ checks = [
 ] + [
     [sys.executable, "scripts/check_template_js.py"],
     ["node", "--check", "static/csrf.js"],
+    ["node", "--check", "static/network.js"],
     ["node", "tests/pairing_search.cjs"],
     ["node", "tests/csrf_client.cjs"],
 ]
