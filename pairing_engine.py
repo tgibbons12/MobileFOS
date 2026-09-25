@@ -41,7 +41,7 @@ DEFAULT_OPR = "NAC"
 # ── RULES — mirror the Pairing Prefs sheet ──────────────────────────────────
 class Rules:
     MIN_TURN = 0.45  # 27 min, domestic
-    MIN_TURN_INTL = 0.90  # 54 min, arrival INTO the US from a foreign station
+    MIN_TURN_INTL = 0.95  # 57 min: nominal 60 with the builder's 3 min tolerance
     MAX_SIT = 3.0
     MAX_SIT_INTL = 4.5
     MIN_REST = 10.0  # release -> report, NOT arrival -> departure
@@ -115,18 +115,22 @@ def table_b(report_hbt, segments):
     return [11, 11, 10, 10, 9, 9, 9][i]
 
 
-def mct_after_arrival(ap, frm, at):
-    """Customs is cleared on ARRIVAL INTO THE US — not at a foreign turn station."""
+def mct_after_arrival(ap, frm, at, *, operational=False, regional=False):
+    """Minimum connection after an arrival.
+
+    Pairing construction retains its deliberate three-minute scheduling
+    tolerance (27/57 minutes).  Operational CCI recovery uses the published
+    minima (30/60).  A regional international arrival keeps the regional
+    30-minute MCT; the longer value is for mainline arriving into the US.
+    """
     o, d = ap.cc(frm), ap.cc(at)
-    if not o or not d:
-        return Rules.MIN_TURN
-    if d not in US_DOM:
-        return Rules.MIN_TURN  # not landing US-side
-    if o in US_DOM:
-        return Rules.MIN_TURN  # domestic leg
-    if o in PRECLEAR:
-        return Rules.MIN_TURN  # cleared before departure
-    return Rules.MIN_TURN_INTL
+    us_arrival = d in {"US", "PR", "VI", "GU", "AS", "MP"}
+    foreign_origin = o not in {"US", "PR", "VI", "GU", "AS", "MP"}
+    long_international = bool(o and d and us_arrival and foreign_origin
+                              and o not in PRECLEAR and not regional)
+    if operational:
+        return 1.0 if long_international else 0.5
+    return Rules.MIN_TURN_INTL if long_international else Rules.MIN_TURN
 
 
 def max_sit_at(ap, stn):
@@ -513,16 +517,16 @@ def shape_ok(lpd):
 
 
 # ── route-network cache ──────────────────────────────────────────────────────
-_ROUTE_CACHE = {}  # (year, month) -> (legs, ap)
+_ROUTE_CACHE = {}  # (year, month, fleet, operator) -> (legs, ap)
 
 
-def get_route_data(dt=None):
+def get_route_data(dt=None, fleet=DEFAULT_FLEET, opr=DEFAULT_OPR):
     """Loads + caches the checked-in route network + airport table, keyed by
-    (year, month) since Airports' DST offsets are month-dependent. Never
+    (year, month, fleet, operator); airport offsets are month-dependent. Never
     re-parses the CSV per request — Search/load_legs_csv are only invoked
     here, once per process per calendar month."""
     dt = dt or datetime.now(timezone.utc)
-    key = (dt.year, dt.month)
+    key = (dt.year, dt.month, fleet, opr)
     if key not in _ROUTE_CACHE:
         ap = Airports(AIRPORTS_JSON_PATH, datetime(dt.year, dt.month, 15, 12))
         with open(ROUTE_CSV_PATH, newline="", encoding="utf-8") as f:
@@ -532,7 +536,7 @@ def get_route_data(dt=None):
                 row[COL["FLEET"]].strip().upper()
                 for row in reader if len(row) > COL["FLEET"] and row[COL["FLEET"]]
             }
-        fleets = expand_fleets(DEFAULT_FLEET, all_fleets)
-        legs = load_legs_csv(ROUTE_CSV_PATH, ap, fleets, opr=DEFAULT_OPR)
+        fleets = expand_fleets(fleet, all_fleets)
+        legs = load_legs_csv(ROUTE_CSV_PATH, ap, fleets, opr=opr)
         _ROUTE_CACHE[key] = (legs, ap)
     return _ROUTE_CACHE[key]

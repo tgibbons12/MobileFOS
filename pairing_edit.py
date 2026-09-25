@@ -28,6 +28,10 @@ sequence, just scoped to one day.
 from __future__ import annotations
 
 import copy
+import heapq
+import itertools
+import math
+import time
 
 import pairing_engine
 import pbs_build
@@ -277,6 +281,37 @@ def _next_dep_after(leg, earliest_utc):
     return dep
 
 
+CCI_DELAY_HOURS = 0.25
+
+
+def _regional_equipment(value):
+    """Known regional/smaller equipment codes used by imported PBS packs."""
+    code = str(value or "").strip().upper()
+    return (code.startswith(("E14", "E17", "Q4", "DH8"))
+            or code in {"E4X", "EMJ", "ERD", "E70", "E7L", "E7S", "E7W", "DH4"})
+
+
+def _operational_mct(ap, state):
+    """CCI uses the published MCT, not the pairing builder's 3-minute fudge."""
+    return mct_after_arrival(
+        ap, state.get("last_origin") or state["station"], state["station"],
+        operational=True, regional=_regional_equipment(state.get("last_equipment")),
+    )
+
+
+def _planned_departure_with_cci_delay(leg, avail, earliest):
+    """Apply only the delay needed for MCT, within CCI's 15-minute authority."""
+    dep = leg["dep"]
+    while dep + CCI_DELAY_HOURS < avail:
+        dep += 24
+    if dep >= earliest:
+        return dep, 0
+    if dep + CCI_DELAY_HOURS >= earliest:
+        needed = max(1, int(math.ceil((earliest - dep) * 60 - 1e-7)))
+        return dep + needed / 60.0, needed
+    return _next_dep_after(leg, earliest), 0
+
+
 def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
     """Everything that can legally be flown next from where the crew is
     standing, and what each choice would cost. Nothing is ranked and
@@ -305,7 +340,7 @@ def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
     rep = float(state["duty_report_utc"])
     hbt = float(state.get("hbt") or ap.off(stn))
 
-    same_day_earliest = avail + (mct_after_arrival(ap, stn, stn) if dlegs else 0.0)
+    same_day_earliest = avail + (_operational_mct(ap, state) if dlegs else 0.0)
     rest_earliest = avail + Rules.DEBRIEF + Rules.MIN_REST + Rules.BRIEF
 
     # Nothing flown in this duty period yet means the crew has not
@@ -318,7 +353,7 @@ def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
     # departure later in the day as an over-long sit.
     not_reported = dlegs <= 0
 
-    def _price(leg, dep, after_rest):
+    def _price(leg, dep, after_rest, cci_delay_minutes=0):
         """What this leg would cost, or why it cannot be flown."""
         if after_rest or not_reported:
             new_rep = dep - Rules.BRIEF
@@ -331,7 +366,11 @@ def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
         fdp_cap = table_b(new_rep + hbt, nlegs)
         fdp_used = (arr + Rules.DEBRIEF) - new_rep
         why = None
-        if not after_rest and not not_reported and nlegs > Rules.MAX_LEGS_DAY:
+        if after_rest and (dep - Rules.BRIEF) - (avail + Rules.DEBRIEF) > Rules.MAX_REST:
+            why = "rest exceeds the recovery limit"
+        elif not after_rest and not_reported and dep - avail > Rules.MAX_SAME_DAY_WAIT:
+            why = "departure is beyond the same-day availability window"
+        elif not after_rest and not not_reported and nlegs > Rules.MAX_LEGS_DAY:
             why = f"{nlegs} legs, the day allows {Rules.MAX_LEGS_DAY}"
         elif (not after_rest and not not_reported
               and dep - avail > max_sit_at(ap, stn)):
@@ -350,6 +389,7 @@ def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
             "legs_today": nlegs, "block_today": round(nblk, 2),
             "fdp_used": round(fdp_used, 2), "fdp_cap": round(fdp_cap, 2),
             "duty_report_utc": round(new_rep, 4),
+            "cci_delay_minutes": int(cci_delay_minutes or 0),
             "legal": why is None, "why_not": why,
         }
 
@@ -376,8 +416,26 @@ def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
         idx, leg = min(pool, key=lambda il: _next_dep_after(il[1], same_day_earliest),
                        default=(None, None))
         if leg is not None:
+            # Once a delay has been explicitly authorized from Schedule, use
+            # that time as the planned occurrence. The published network clock
+            # remains untouched; this override applies only to this sequence's
+            # planned flight and prevents recovery from rolling it to tomorrow.
+            authorized = planned.get("est_out") or planned.get("authorized_dep_local")
+            if authorized:
+                try:
+                    local_dep = _hhmm_to_dec(authorized)
+                    authorized_utc = local_dep - ap.off(leg["o"])
+                    authorized_utc += round((avail - authorized_utc) / 24) * 24
+                    while authorized_utc < avail:
+                        authorized_utc += 24
+                    leg = dict(leg, dep=authorized_utc,
+                               arr=authorized_utc + leg["blk"])
+                except (TypeError, ValueError):
+                    pass
             substituted = None if leg["f"] == fn else fn
-            as_planned = _price(leg, _next_dep_after(leg, same_day_earliest), False)
+            planned_dep, cci_delay = _planned_departure_with_cci_delay(
+                leg, avail, same_day_earliest)
+            as_planned = _price(leg, planned_dep, False, cci_delay)
             delayed = None
             if not as_planned["legal"]:
                 d_rest = _price(leg, _next_dep_after(leg, rest_earliest), True)
@@ -389,10 +447,9 @@ def step_options(ap, legs, state, planned=None, limit=40, exclude=()):
     for i, leg in enumerate(legs):
         if leg["o"] != stn:
             continue
-        if (str(leg["f"]).strip(), leg["o"], leg["d"]) in excluded:
-            continue
+        cancelled_today = (str(leg["f"]).strip(), leg["o"], leg["d"]) in excluded
         same = _price(leg, _next_dep_after(leg, same_day_earliest), False)
-        if same["legal"]:
+        if same["legal"] and not cancelled_today:
             out["same_day"].append(dict(same, index=i))
         rest = _price(leg, _next_dep_after(leg, rest_earliest), True)
         if rest["legal"]:
@@ -414,7 +471,7 @@ def _dec_to_hhmm(t):
     return f"{h % 24:02d}{m:02d}"
 
 
-def replay_picks(ap, legs, start, picks):
+def replay_picks(ap, legs, start, picks, exclude=()):
     """Walk the legs the pilot picked, in order, from where the disruption
     left them. Each pick says whether it was taken from the same-day list
     or the after-rest one, so this can never place a leg differently from
@@ -431,26 +488,62 @@ def replay_picks(ap, legs, start, picks):
     block_flown = float(start.get("block_flown") or 0.0)
     report_utc = float(start["report_utc"])
     day_number = int(start["day_number"])
+    last_origin = start.get("last_origin")
+    last_equipment = start.get("last_equipment")
 
     steps, rests = [], []
     for pick in picks:
         idx, after_rest = pick["index"], bool(pick.get("after_rest"))
+        cci_delay = int(pick.get("cci_delay_minutes") or 0)
+        if not 0 <= cci_delay <= round(CCI_DELAY_HOURS * 60):
+            return [], [], None, "CCI delay must be between zero and 15 minutes"
         if idx < 0 or idx >= len(legs):
             return [], [], None, "unknown leg in picks"
         net = legs[idx]
         if net["o"] != station:
             return [], [], None, f"{net['f']} leaves {net['o']}, but you are at {station}"
+        allowed = step_options(ap, legs, {
+            "station": station, "avail": avail, "dlegs_today": legs_flown,
+            "dblk_today": block_flown, "duty_report_utc": report_utc,
+            "hbt": start["hbt"], "last_origin": last_origin,
+            "last_equipment": last_equipment,
+        }, limit=None, exclude=exclude if day_number == start["day_number"] else ())
+        offered_option = None
+        if cci_delay and not after_rest:
+            planned = {"origin": net["o"], "destination": net["d"],
+                       "flight_number": net["f"]}
+            planned_options = step_options(ap, legs, {
+                "station": station, "avail": avail, "dlegs_today": legs_flown,
+                "dblk_today": block_flown, "duty_report_utc": report_utc,
+                "hbt": start["hbt"], "last_origin": last_origin,
+                "last_equipment": last_equipment,
+            }, planned=planned, limit=0,
+                exclude=exclude if day_number == start["day_number"] else ())
+            candidate = (planned_options.get("planned") or {}).get("as_planned")
+            if (candidate and candidate.get("legal")
+                    and candidate.get("cci_delay_minutes") == cci_delay):
+                offered_option = candidate
+        else:
+            offered = allowed["after_rest" if after_rest else "same_day"]
+            offered_option = next((o for o in offered if o["index"] == idx), None)
+        if offered_option is None:
+            return [], [], None, "selected flight is no longer a legal recovery option"
         if after_rest:
             earliest = avail + Rules.DEBRIEF + Rules.MIN_REST + Rules.BRIEF
         else:
-            earliest = avail + (mct_after_arrival(ap, station, station) if legs_flown else 0.0)
-        dep = _next_dep_after(net, earliest)
+            earliest = avail + (_operational_mct(ap, {
+                "station": station, "last_origin": last_origin,
+                "last_equipment": last_equipment,
+            }) if legs_flown else 0.0)
+        dep = float(offered_option["dep_utc"]) if cci_delay else _next_dep_after(net, earliest)
         arr = dep + net["blk"]
         if after_rest:
             rests.append(round((dep - Rules.BRIEF) - (avail + Rules.DEBRIEF), 2))
             day_number += 1
             report_utc, legs_flown, block_flown = dep - Rules.BRIEF, 1, net["blk"]
         else:
+            if not legs_flown:
+                report_utc = dep - Rules.BRIEF
             legs_flown += 1
             block_flown += net["blk"]
         steps.append(dict(
@@ -459,12 +552,15 @@ def replay_picks(ap, legs, start, picks):
                       fleet=net.get("fleet", ""), ac=net.get("ac", "")),
             dep=dep, arr=arr,
         ))
+        last_origin = net["o"]
+        last_equipment = net.get("ac") or net.get("fleet")
         station, avail = net["d"], arr
 
     return steps, rests, {
         "station": station, "avail": avail, "legs_flown": legs_flown,
         "block_flown": block_flown, "report_utc": report_utc,
-        "day_number": day_number, "hbt": ap.off(station),
+        "day_number": day_number, "hbt": start["hbt"],
+        "last_origin": last_origin, "last_equipment": last_equipment,
     }, None
 
 
@@ -528,6 +624,8 @@ def cascade_delay(ap, legs, start, planned_legs, picks_so_far=None, exclude=()):
             "station": state["station"], "avail": state["avail"],
             "dlegs_today": state["legs_flown"], "dblk_today": state["block_flown"],
             "duty_report_utc": state["report_utc"], "hbt": state["hbt"],
+            "last_origin": state.get("last_origin"),
+            "last_equipment": state.get("last_equipment"),
         }, planned=pl, limit=0, exclude=exclude)
         chosen = None
         if opts["planned"]:
@@ -539,152 +637,112 @@ def cascade_delay(ap, legs, start, planned_legs, picks_so_far=None, exclude=()):
             why = (opts["planned"] and opts["planned"]["as_planned"].get("why_not")) or "no such flight in the network"
             stopped = f"{pl.get('flight_number') or 'the next leg'} cannot be delayed into anything legal ({why})"
             break
-        picks.append({"index": opts["planned"]["index"], "after_rest": chosen["after_rest"]})
+        picks.append({"index": opts["planned"]["index"], "after_rest": chosen["after_rest"],
+                      "cci_delay_minutes": chosen.get("cci_delay_minutes", 0)})
         placed.append(dict(chosen, instead_of=opts["planned"].get("substituted_for")))
 
     return picks, placed, stopped
 
 
-def route_home(seq, dom, ap, legs, duty_day, leg_index, at_station, at_hhmm,
-               drop_disrupted=False, exclude_idx=(), max_extra=2, limit=5):
-    """A finished way back to domicile, as one option.
+def route_home(seq, dom, ap, legs, start, exclude=(), max_extra=2, limit=8,
+               budget=2.0, max_expansions=4000):
+    """Search individual legal departures, preserving explicit rest choices.
 
-    The step picker answers "what can I fly next"; this answers the
-    question a stranded crew actually asks first — how do I get home, and
-    does it still fit the trip I was given. The search targets `dom` and
-    is asked for the pairing's OWN length first: cancel on day 5 of 5 and
-    it must get home today; cancel on day 4 of 5 and it has day 5 to do it
-    in. Only if that fails does it widen a day at a time, so the answer
-    can say what it cost.
-
-    Returns a list of options, best first, or []. Each carries `picks` in
-    the step picker's own currency, so taking one loads it as a set of
-    picks the pilot can still edit or undo, rather than a separate kind of
-    answer.
+    Best-first expansion compares arrival times across branches rather than
+    exhausting one detour. The bounded search is advisory, not exhaustive.
+    Every result is replayed by the same validator used for acceptance.
     """
-    days = seq.get("duty_days") or []
-    original_days = days[-1]["duty_day"] if days else duty_day
-    excluded = set(exclude_idx)
-
-    for extra in range(max_extra + 1):
-        try:
-            cands, _violations = recover_from_disruption(
-                seq, dom, ap, legs, duty_day, leg_index, at_station, at_hhmm,
-                max_extra_days=extra, drop_disrupted=drop_disrupted,
-            )
-        except (ValueError, KeyError):
-            return None
-        # A cancelled flight cannot be part of the way home either.
-        cands = [c for c in cands if not (excluded & set(c["chain"]))]
-        if not cands:
-            continue
-
-        # recover_from_disruption ranks by block-per-day, which is the right
-        # measure when building a pairing for value and the wrong one for
-        # getting home — it put a SBA turn and a DFW turn ahead of the
-        # flight to domicile. Rank for the question being asked, and hand
-        # back a SPREAD rather than one answer: the direct flight home is
-        # only the right choice if you did not want the flying. AUS-RDU,
-        # AUS-SAN-RDU and AUS-FLL-LGA-RDU can all get you home on the same
-        # day, and which of those you want is not the app's call.
-        def _walk(c):
-            st, _ = pairing_engine.walk_from(
-                legs, ap, c["chain"], c["resume_station"], c["resume_utc"],
-                c["day_number"], c["dlegs_today"], c["dblk_today"],
-                c["duty_report_utc"])
-            return st
-
-        # Thousands of chains can come back, so only a sample gets walked —
-        # but the sample has to span the choice, not one end of it. Taking
-        # the highest-block chains alone dropped the direct flight home
-        # before it was ever considered: MIA-RDU never appeared because it
-        # is the least flying, which is exactly why someone might want it.
-        # So: the fullest routings, the shortest ones, and the ones that
-        # land soonest.
-        _pool, _seen_id = [], set()
-        # The fourth key is the one that finds the routing most people
-        # actually want: the FULLEST day that still gets home today. A
-        # single duty period cannot exceed MAX_DUTY_BLOCK, so chains above
-        # that are certain to need another day and only crowd the sample —
-        # ranking what remains by block surfaces MIA-AUS-SAN-RDU instead of
-        # only MIA-RDU and a set of two-day options.
-        _one_day = [c for c in cands if c["block"] <= Rules.MAX_DUTY_BLOCK]
-        for _key, _src in ((lambda c: (c["total_days"], -c["block"]), cands),
-                           (lambda c: (c["total_days"], len(c["chain"]), c["block"]), cands),
-                           (lambda c: (c["total_days"], c["resume_utc"], len(c["chain"])), cands),
-                           (lambda c: -c["block"], _one_day)):
-            for c in sorted(_src, key=_key)[:50]:
-                _cid = id(c)
-                if _cid not in _seen_id:
-                    _seen_id.add(_cid)
-                    _pool.append(c)
-        walked = []
-        for c in _pool:
-            st = _walk(c)
-            if st:
-                walked.append((c, st))
-        if not walked:
-            continue
-
-        def _shape(c, st):
-            ndays = len({x["day"] for x in st})
-            return {
-                "cand": c, "steps": st, "ndays": ndays,
-                "home_utc": st[-1]["arr"],
-                "block": c["block"], "nlegs": len(c["chain"]),
-                "routing": tuple([c["resume_station"]] + [legs[i]["d"] for i in c["chain"]]),
-            }
-
-        shapes = [_shape(c, st) for c, st in walked]
-        # One entry per distinct routing — the same string of stations at a
-        # different time is not a different choice to make.
-        by_routing = {}
-        for sh in shapes:
-            k = sh["routing"]
-            if k not in by_routing or sh["home_utc"] < by_routing[k]["home_utc"]:
-                by_routing[k] = sh
-        uniq = list(by_routing.values())
-
-        # Home soonest, then home earliest in the day. Ranking by MOST
-        # block instead offered AUS-MIA-PHX-RDU and AUS-YVR-LAX-RDU —
-        # transcontinental detours that happen to log hours — ahead of the
-        # AUS-DEN-RDU and AUS-BWI-RDU the pack itself is full of. Someone
-        # who wants the flying can take a longer one from further down the
-        # list; nobody wants to be shown only the wandering ones.
-        quickest = min(uniq, key=lambda x: (x["ndays"], x["home_utc"], x["nlegs"]))
-        soonest = sorted(uniq, key=lambda x: (x["ndays"], x["home_utc"], x["nlegs"]))
-        # A couple of fuller days, for whoever would rather fly than sit,
-        # but only ones that get home no later than the quickest does.
-        fullest = sorted([x for x in uniq if x["ndays"] == quickest["ndays"]],
-                         key=lambda x: (-x["block"], x["home_utc"]))
-        chosen, seen = [], set()
-        for sh in [quickest] + soonest[:3] + fullest + soonest:
-            if sh["routing"] in seen:
+    original_days = max(d["duty_day"] for d in seq["duty_days"])
+    last_day = original_days + max_extra
+    serial = itertools.count()
+    queue = [(start["day_number"], start["avail"], 0, next(serial),
+              dict(start), [], frozenset([start["station"]]))]
+    deadline = time.monotonic() + budget
+    routes = {}
+    expanded = 0
+    # Keep several ways into a station, including different duty resources
+    # and first connections, so a single early arrival cannot hide variety.
+    seen = set()
+    while queue and expanded < max_expansions and time.monotonic() < deadline:
+        _, _, _, _, state, picks, visited = heapq.heappop(queue)
+        if picks and state["station"] == dom:
+            steps, _, end, error = replay_picks(ap, legs, start, picks, exclude=exclude)
+            if error:
                 continue
-            seen.add(sh["routing"])
-            chosen.append(sh)
-            if len(chosen) >= limit:
+            routing = tuple([start["station"]] + [st["leg"]["d"] for st in steps])
+            rank = (end["day_number"], end["avail"], len(picks))
+            if routing not in routes or rank < routes[routing][0]:
+                routes[routing] = (rank, {
+                    "steps": steps, "picks": picks,
+                    "block": round(sum(st["leg"]["blk"] for st in steps), 1),
+                    "legs_count": len(picks),
+                    "extra_days": max(0, end["day_number"] - original_days),
+                    "ends_day": end["day_number"], "original_days": original_days,
+                })
+            if len(routes) >= 100:
                 break
-
-        out = []
-        for sh in chosen:
-            c, st = sh["cand"], sh["steps"]
-            picks, prev_day = [], c["day_number"]
-            for idx, step in zip(c["chain"], st):
-                picks.append({"index": idx, "after_rest": step["day"] != prev_day})
-                prev_day = step["day"]
-            # What it costs is the day it really ends on, not the day budget
-            # the search was given — those differ, and quoting the budget
-            # claimed a day's delay for a routing that got home on time.
-            ends_day = duty_day + sh["ndays"] - 1
-            out.append({
-                "chain": c["chain"], "steps": st, "picks": picks,
-                "block": round(sh["block"], 1), "legs_count": sh["nlegs"],
-                "extra_days": max(0, ends_day - original_days),
-                "ends_day": ends_day, "original_days": original_days,
-            })
-        return out
-    return []
+            continue
+        expanded += 1
+        key = (state["station"], round(state["avail"], 4), state["day_number"],
+               state["legs_flown"], round(state["block_flown"], 4),
+               round(state["report_utc"], 4), visited,
+               legs[picks[0]["index"]]["d"] if picks else None)
+        if key in seen:
+            continue
+        seen.add(key)
+        options = step_options(ap, legs, {
+            "station": state["station"], "avail": state["avail"],
+            "dlegs_today": state["legs_flown"], "dblk_today": state["block_flown"],
+            "duty_report_utc": state["report_utc"], "hbt": start["hbt"],
+            "last_origin": state.get("last_origin"),
+            "last_equipment": state.get("last_equipment"),
+        }, limit=None, exclude=exclude if state["day_number"] == start["day_number"] else ())
+        for option in options["same_day"] + options["after_rest"]:
+            day = state["day_number"] + int(option["after_rest"])
+            destination = option["destination"]
+            if day > last_day or (destination in visited and destination != dom):
+                continue
+            if len(picks) >= 8:
+                continue
+            net = legs[option["index"]]
+            after_rest = option["after_rest"]
+            earliest = state["avail"] + (Rules.DEBRIEF + Rules.MIN_REST + Rules.BRIEF if after_rest
+                       else _operational_mct(ap, state) if state["legs_flown"] else 0)
+            dep = _next_dep_after(net, earliest)
+            fresh = after_rest or not state["legs_flown"]
+            next_state = {
+                "station": destination, "avail": dep + net["blk"],
+                "legs_flown": 1 if fresh else state["legs_flown"] + 1,
+                "block_flown": net["blk"] if fresh else state["block_flown"] + net["blk"],
+                "report_utc": dep - Rules.BRIEF if fresh else state["report_utc"], "day_number": day,
+                "hbt": start["hbt"], "last_origin": net["o"],
+                "last_equipment": net.get("ac") or net.get("fleet"),
+            }
+            following = picks + [{"index": option["index"], "after_rest": option["after_rest"]}]
+            heapq.heappush(queue, (day, next_state["avail"], len(following), next(serial),
+                                  next_state, following, visited | {destination}))
+        if len(queue) > 20000:
+            queue = heapq.nsmallest(10000, queue)
+            heapq.heapify(queue)
+    ranked = [item[1] for item in sorted(routes.values(), key=lambda item: item[0])]
+    if ranked:
+        fewest_extra = min(r["extra_days"] for r in ranked)
+        ranked = [r for r in ranked if r["extra_days"] == fewest_extra]
+    # Earliest home first, then a simpler alternative and different first
+    # connections before filling the remaining slots in arrival order.
+    chosen = ranked[:1]
+    if ranked:
+        simplest = min(ranked, key=lambda r: (r["extra_days"], r["legs_count"], r["steps"][-1]["arr"]))
+        if simplest not in chosen:
+            chosen.append(simplest)
+    first_stops = {r["steps"][0]["leg"]["d"] for r in chosen}
+    for route in ranked:
+        stop = route["steps"][0]["leg"]["d"]
+        if stop not in first_stops:
+            chosen.append(route)
+            first_stops.add(stop)
+    chosen.extend(r for r in ranked if r not in chosen)
+    return chosen[:limit]
 
 
 def anchor_available(ap, disrupted_leg, kept_legs, available_local):

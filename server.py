@@ -33,8 +33,10 @@ from flask import Flask, request, jsonify, Response, redirect, url_for
 from flask_login import LoginManager, current_user, login_user, logout_user
 from string import Template
 import aeroapi
+import delay_codes
 import pairing_edit
 import pairing_engine
+import turn_times
 import pbs_build
 import pbs_format
 import pbs_parser
@@ -335,13 +337,15 @@ def _resolve_app_version():
 
 APP_VERSION = _resolve_app_version()
 
-# Railway's Postgres plugin injects DATABASE_URL as "postgres://", which
-# SQLAlchemy 1.4+/psycopg2 reject — they want "postgresql://". Falls back to
-# a local SQLite file when DATABASE_URL isn't set at all, so local dev never
-# needs a real Postgres instance running.
+# Railway may inject DATABASE_URL as either "postgres://" or "postgresql://".
+# Select psycopg2 explicitly: SQLAlchemy 2.1 changed the driver used by a bare
+# PostgreSQL URL to psycopg 3, while this app deliberately ships psycopg2.
+# Falls back to local SQLite when DATABASE_URL is absent.
 _db_url = os.environ.get("DATABASE_URL", "sqlite:///fos.db")
 if _db_url.startswith("postgres://"):
-    _db_url = _db_url.replace("postgres://", "postgresql://", 1)
+    _db_url = _db_url.replace("postgres://", "postgresql+psycopg2://", 1)
+elif _db_url.startswith("postgresql://"):
+    _db_url = _db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 app.config["SQLALCHEMY_DATABASE_URI"] = _db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 init_security(app)
@@ -733,7 +737,10 @@ DEFAULT_LEG = {
     "aircraft_name": "", "fin": "", "engines": "", "selcal": "", "seat_capacity": "",
     "oew": "", "max_zfw": "", "max_tow_struct": "", "max_ldw": "",
     "bookmarked_docs": [],
-    "status": "", "customer_load": "", "position": "", "crew": [],
+    "status": "", "flight_status": "", "delay_code": "", "delay_code_alpha": "",
+    "delay_reason": "", "delay_minutes": 0, "delay_authorized_at": "",
+    "delay_authorized_by": "", "delay_history": [],
+    "customer_load": "", "position": "", "crew": [],
     "flight_time": "", "odl_time": "", "duty_time": "", "ground_time": "", "mot": "",
     "tz_diff": "", "hotel_details": "", "limo_details": "",
     "signed_in": False, "fit_for_duty": False,
@@ -808,7 +815,7 @@ def _dates_match(a, b):
     return abs((da - db_).days) <= 1
 
 
-def _find(flight_number, dep_date, origin=None, destination=None, seq=None):
+def _find(flight_number, dep_date, origin=None, destination=None, seq=None, duty_day=None):
     """The ORM row (not a plain dict) — only consumer is _store_leg, which
     needs to mutate/insert it. Exact flight_number+dep_date is the fast
     path; when that misses, fall back to flight_number+city pair with a
@@ -834,8 +841,10 @@ def _find(flight_number, dep_date, origin=None, destination=None, seq=None):
     if not flight_number:
         return None
     query = Leg.query.filter_by(user_id=current_user.id, flight_number=flight_number)
+    def same_day(row):
+        return duty_day is None or row.data.get("pbs_duty_day") in (None, duty_day)
     exact = query.filter_by(dep_date=dep_date).first()
-    if exact and (not seq or not exact.data.get("seq") or exact.data.get("seq") == seq):
+    if exact and same_day(exact) and (not seq or not exact.data.get("seq") or exact.data.get("seq") == seq):
         return exact
     if not origin or not destination:
         return None
@@ -851,6 +860,7 @@ def _find(flight_number, dep_date, origin=None, destination=None, seq=None):
         if _airport_icao(row.data.get("origin", "")) == origin_icao \
                 and _airport_icao(row.data.get("destination", "")) == dest_icao \
                 and _dates_match(row.dep_date, dep_date) \
+                and same_day(row) \
                 and (not seq or not row.data.get("seq") or row.data.get("seq") == seq):
             return row
     return None
@@ -874,6 +884,7 @@ def _save_leg(row, data):
     data = dict(data)
     data.pop("id", None)
     row.data = data
+    _refresh_turn_estimates(data.get("seq"))
     db.session.commit()
     return {**row.data, "id": row.id}
 
@@ -903,6 +914,21 @@ def _seq_pack_meta(seq):
         meta["base"] = seq.get("_pack_base") or meta.get("base")
         meta["fleet"] = seq.get("_pack_fleet") or meta.get("fleet")
     return meta
+
+
+def _recovery_route_data(seq):
+    """The bid qualification survives recovery, even an all-domestic repair."""
+    meta = _seq_pack_meta(seq)
+    fleet = (seq.get("_pack_fleet") or meta.get("fleet") or "320/D").upper()
+    opr = (seq.get("_pack_opr") or meta.get("operator") or "NAC").upper()
+    # Library filenames use compact keys such as 320I/737D, while the
+    # route-network CSV uses the qualified form 320/I/737/D.
+    if "/" not in fleet and len(fleet) >= 2 and fleet[-1] in "DI":
+        fleet = fleet[:-1] + "/" + fleet[-1]
+    base, _, qualification = fleet.partition("/")
+    if base in {"320", "737"}:
+        fleet = base + "/D" + ("," + base + "/I" if qualification == "I" else "")
+    return pairing_engine.get_route_data(fleet=fleet, opr=opr)
 
 
 def _pairing_baseline_for_leg(leg):
@@ -994,7 +1020,7 @@ def _store_leg(leg):
     """Shared by /generate and the PBS import path: dedupe-or-insert + archive."""
     leg = {**DEFAULT_LEG, **leg}
     leg.pop("id", None)
-    existing = _find(leg.get("flight_number"), leg.get("dep_date"), leg.get("origin"), leg.get("destination"), leg.get("seq"))
+    existing = _find(leg.get("flight_number"), leg.get("dep_date"), leg.get("origin"), leg.get("destination"), leg.get("seq"), leg.get("pbs_duty_day"))
     if existing:
         # Merge, don't overwrite: neither a PBS re-import nor a SimBrief
         # regenerate carries every field the other source does (PBS has
@@ -1060,6 +1086,7 @@ def _store_leg(leg):
         db.session.add(row)
         db.session.flush()  # populate row.id before we use it below
     current_user.current_leg_id = row.id
+    _refresh_turn_estimates(row.data.get("seq"))
     db.session.commit()
     return {**row.data, "id": row.id}
 
@@ -1112,6 +1139,7 @@ def generate():
                 "aero_suggestion",
                 "bookmarked_docs", "signed_in", "fit_for_duty",
                 "pairing_sched_out", "pairing_sched_in",
+                "pbs_duty_day", "pbs_leg_index", "ffd_first_signed_at",
             ):
                 if src_row.data.get(key) and not leg.get(key):
                     leg[key] = src_row.data[key]
@@ -1157,6 +1185,12 @@ def import_pbs():
         db.session.add(row)
     row.meta = meta
     row.sequences = sequences
+    # A full PBS import replaces the active pool. If the previously selected
+    # trip is absent from the new file, clear the pointer so My Trip cannot
+    # continue rendering a pairing that the import just removed.
+    imported_numbers = {s["seq"] for s in sequences}
+    if current_user.active_seq and current_user.active_seq not in imported_numbers:
+        current_user.active_seq = None
     db.session.commit()
     return jsonify({
         "meta": meta,
@@ -2176,31 +2210,213 @@ def get_pbs_sequence(seq_number):
     # sequences from different packs/operators sit in that pool together.
     operator_iata = (seq.get("_pack_opr") or _pbs_meta().get("operator") or "").upper()
     out = _decorate_sequence(seq, operator_iata)
+    projections = _refresh_turn_estimates(seq_number)
+    db.session.commit()
+    out = copy.deepcopy(out)
+    for day in out.get("duty_days") or []:
+        for index, leg in enumerate(day.get("legs") or []):
+            estimate = projections.get((day["duty_day"], index))
+            if estimate:
+                leg.update(estimate)
     out["active"] = (seq_number == current_user.active_seq)
     checkin = TripCheckIn.query.filter_by(user_id=current_user.id, seq=seq_number).order_by(TripCheckIn.id.desc()).first()
     out["checked_in_at"] = checkin.signed_at if checkin and out["active"] else None
     return jsonify(out)
 
 
+def _refresh_turn_estimates(seq_number):
+    """Recompute from independent estimates; never compound our own delay."""
+    seq = next((s for s in _pbs_sequences() if s.get("seq") == seq_number), None) if seq_number else None
+    if not seq:
+        return {}
+    from zoneinfo import ZoneInfo
+    groups = _mot_rows_for_sequence(seq)
+    all_current, all_rows = {}, {}
+    for day in seq.get("duty_days") or []:
+        current, rows = {}, {}
+        for index, leg in enumerate(day.get("legs") or []):
+            group = groups.get((day["duty_day"], index), [])
+            if not group:
+                continue
+            row = group[-1]
+            data = dict(row.data)
+            previous = data.get("auto_turn") or {}
+            for key in ("est_out", "est_in"):
+                if previous and data.get(key) == previous.get(key):
+                    data[key] = previous.get("base_" + key, "")
+            completed = data.get("completed_flight") or {}
+            actual = _ffd_instant(completed.get("in"))
+            tz = (_AIRPORT_TZ.get(_airport_icao(leg.get("destination", ""))) or {}).get("tz")
+            if actual and tz:
+                data["actual_arrival_local"] = actual.astimezone(ZoneInfo(tz)).strftime("%H%M")
+                # Despite their legacy names, dep_z/arr_z contain HOME-BASE
+                # clocks (DLCL/DHBT, ALCL/AHBT), not UTC. Build scheduled
+                # instants from station-local clocks and airport timezones.
+                dep_local = turn_times.minutes(leg.get("dep_local"))
+                arr_local = turn_times.minutes(leg.get("arr_local"))
+                origin_tz = (_AIRPORT_TZ.get(_airport_icao(leg.get("origin", ""))) or {}).get("tz")
+                actual_out = _ffd_instant(completed.get("out"))
+                if dep_local is not None and arr_local is not None and actual_out and origin_tz:
+                    baseline = actual_out.astimezone(ZoneInfo(origin_tz)).replace(hour=0, minute=0, second=0, microsecond=0)
+                    planned_out = (baseline + timedelta(minutes=dep_local)).astimezone(timezone.utc)
+                    try:
+                        scheduled_date = datetime.strptime(data.get("dep_date") or "", "%m/%d/%y").date()
+                        baseline += timedelta(days=(scheduled_date-planned_out.date()).days)
+                    except ValueError:
+                        if planned_out - actual_out > timedelta(hours=12):
+                            baseline -= timedelta(days=1)
+                    planned_out = (baseline + timedelta(minutes=dep_local)).astimezone(timezone.utc)
+                    arrival_date = planned_out.astimezone(ZoneInfo(tz)).replace(hour=0, minute=0, second=0, microsecond=0)
+                    planned_in = (arrival_date + timedelta(minutes=arr_local)).astimezone(timezone.utc)
+                    if planned_in < planned_out:
+                        planned_in = (arrival_date + timedelta(days=1, minutes=arr_local)).astimezone(timezone.utc)
+                    data["actual_departure_delay"] = round((actual_out-planned_out).total_seconds()/60)
+                    data["actual_arrival_delay"] = round((actual-planned_in).total_seconds()/60)
+            current[index], rows[index] = data, row
+        all_current[day["duty_day"]], all_rows[day["duty_day"]] = current, rows
+    projections = turn_times.project_sequence(seq.get("duty_days") or [], all_current,
+        rest_minutes=round(pairing_engine.Rules.MIN_REST*60),
+        brief_minutes=round(pairing_engine.Rules.BRIEF*60),
+        debrief_minutes=round(pairing_engine.Rules.DEBRIEF*60))
+    for (day_number, index), estimate in projections.items():
+        current, rows = all_current[day_number], all_rows[day_number]
+        row = rows.get(index)
+        if row is None or current[index].get("completed_flight"):
+            continue
+        data = dict(row.data)
+        previous = data.get("auto_turn")
+        if estimate["turn_delay_minutes"]:
+            data["auto_turn"] = {**estimate, "base_est_out": current[index].get("est_out", ""),
+                                 "base_est_in": current[index].get("est_in", "")}
+            data.update({key: estimate[key] for key in ("est_out", "est_in")})
+        elif previous:
+            data.pop("auto_turn", None)
+            data.update({key: current[index].get(key, "") for key in ("est_out", "est_in")})
+        if data != row.data:
+            row.data = data
+            cached = ReleaseCache.query.filter_by(leg_id=row.id).first()
+            if cached:
+                db.session.delete(cached)
+    return projections
+
+
+def _ffd_instant(value):
+    """Only timezone-aware recorded signatures can anchor a duty day."""
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _day_ffd_start(day, rows):
+    saved = _ffd_instant(day.get("ffd_started_at"))
+    if saved:
+        return saved
+    # Legacy records have no day anchor: use the earliest surviving FFD
+    # signature, never an eFlight Plan signature or a boolean toggle.
+    stamps = [_ffd_instant((r.data or {}).get("ffd_first_signed_at")
+                           or (r.data or {}).get("ffd_signed_at")) for r in rows if r]
+    return min((s for s in stamps if s), default=None)
+
+
+def _mot_rows_for_sequence(seq):
+    by_day_leg = {}
+    for row in Leg.query.filter_by(user_id=current_user.id).order_by(Leg.id).all():
+        if (row.data or {}).get("seq") == seq["seq"]:
+            day, index = _duty_day_for_leg(seq, row)
+            if day is not None:
+                by_day_leg.setdefault((day, index), []).append(row)
+    return by_day_leg
+
+
 def _day_report_override(day, row_for_leg):
-    """The report time this day is really working to, given what its first
-    leg is currently planned for.
+    """First FFD anchors this day's report in the first departure timezone.
 
     `row_for_leg(leg)` hands back the generated Leg row for a pairing leg,
     or None. The first leg's own sched_out (SimBrief's current plan) is
-    compared against the pairing's published departure; FFD anywhere in
-    the day means the crew has already reported and the clock is fixed.
+    compared against the pairing's published departure only before FFD.
+    A recorded signature always wins over a changed flight plan.
     Returns an HHMM string, or None when the published report stands."""
     legs = day.get("legs") or []
     if not legs:
         return None
     rows = [row_for_leg(l) for l in legs]
+    started = _day_ffd_start(day, rows)
+    if started:
+        from zoneinfo import ZoneInfo
+        tz_name = (_AIRPORT_TZ.get(_airport_icao(legs[0].get("origin", ""))) or {}).get("tz")
+        if tz_name:
+            return started.astimezone(ZoneInfo(tz_name)).strftime("%H%M")
+        # Never shift a signed day's report to a later departure when the
+        # airport timezone is unavailable.
+        return None
     duty_started = any(bool(r and (r.data or {}).get("fit_for_duty")) for r in rows)
     first = rows[0]
-    actual = re.sub(r"[^0-9]", "", ((first.data or {}).get("sched_out") or "")) if first else ""
+    first_data = (first.data or {}) if first else {}
+    actual = re.sub(r"[^0-9]", "", (first_data.get("est_out") if first_data.get("auto_turn") else first_data.get("sched_out")) or "")
     if len(actual) < 4:
         return None
     return pbs_parser.shifted_report_for_day(day, actual[:4], duty_started)
+
+
+def _flight_time_scorecard(rows, now=None):
+    """Recorded operating block only; intersect flights with rolling windows."""
+    now = now or datetime.now(timezone.utc)
+    flights, seen = [], set()
+    for row in rows:
+        record = (row.data or {}).get("completed_flight") or {}
+        start, end = _ffd_instant(record.get("out")), _ffd_instant(record.get("in"))
+        if not start or not end or end <= start or end > now:
+            continue
+        key = (row.flight_number, _airport_icao(record.get("origin", "")),
+               _airport_icao(record.get("destination", "")), start, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        flights.append((start, end))
+    windows = []
+    for days, limit in ((7, None), (28, 6000), (365, 60000)):
+        # Annual period uses UTC calendar days, including today.
+        cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=364)
+                  if days == 365 else now - timedelta(days=days))
+        used = round(sum(max(0, (end - max(start, cutoff)).total_seconds())
+                         for start, end in flights) / 60)
+        windows.append(dict(days=days, used_minutes=used, limit_minutes=limit,
+                            available_minutes=max(0, limit-used) if limit is not None else None,
+                            exceeded_minutes=max(0, used-limit) if limit is not None else 0))
+    return dict(windows=windows, completed_legs=len(flights), as_of=now.isoformat())
+
+
+@app.route("/fos/<int:leg_id>/completion", methods=["GET", "POST", "DELETE"])
+def completed_flight(leg_id):
+    row = _get_leg_row(leg_id)
+    if not row:
+        return jsonify(error="not found"), 404
+    data = dict(row.data)
+    if request.method == "DELETE":
+        data.pop("completed_flight", None)
+        data.pop("actual_times", None)
+        _save_leg(row, data)
+    elif request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        start, end = _ffd_instant(body.get("out")), _ffd_instant(body.get("in"))
+        now = datetime.now(timezone.utc)
+        if not start or start > now or (body.get("in") and not end) or (end and (end <= start or end > now)):
+            return jsonify(error="Check the Zulu dates and times. OUT cannot be in the future; IN must follow OUT and cannot be in the future."), 400
+        data["actual_times"] = dict(out=start.isoformat(), **{"in": end.isoformat() if end else ""})
+        if end:
+            data["completed_flight"] = dict(out=start.isoformat(), **{"in": end.isoformat()},
+                                      origin=data.get("origin", ""), destination=data.get("destination", ""))
+        else:
+            data.pop("completed_flight", None)
+        _save_leg(row, data)
+    projections = _refresh_turn_estimates(data.get("seq"))
+    db.session.commit()
+    return jsonify(completion=data.get("actual_times") or data.get("completed_flight"),
+                   adjusted_legs=[dict(duty_day=key[0], leg_index=key[1], **value)
+                                  for key, value in projections.items() if value["turn_delay_minutes"]],
+                   scorecard=_flight_time_scorecard(Leg.query.filter_by(user_id=current_user.id).all()))
 
 
 @app.route("/pbs/sequences/<seq_number>/mot-log")
@@ -2215,31 +2431,24 @@ def sequence_mot_log(seq_number):
     # Same identity key _duty_day_for_leg() already matches a flown Leg
     # row against its origin sequence with, just built the other way
     # around here (bulk keyed lookup instead of one at a time).
-    rows_by_key = {}
-    for row in Leg.query.filter_by(user_id=current_user.id).all():
-        if row.data.get("seq") != seq_number:
-            continue
-        key = (
-            (row.data.get("flight_number") or "").strip(),
-            _airport_icao(row.data.get("origin", "")),
-            _airport_icao(row.data.get("destination", "")),
-        )
-        rows_by_key[key] = row
-
-    def _row_for(leg):
-        return rows_by_key.get((
-            leg.get("flight_number", ""),
-            _airport_icao(leg.get("origin", "")),
-            _airport_icao(leg.get("destination", "")),
-        ))
+    rows_by_key = _mot_rows_for_sequence(seq)
 
     legs_out = []
     for day in seq.get("duty_days") or []:
+        day = dict(day)
+        day_rows = [r for (dn, _), group in rows_by_key.items() if dn == day["duty_day"] for r in group]
+        started = _day_ffd_start(day, day_rows)
+        if started:
+            day["ffd_started_at"] = started.isoformat()
+        def _row_for(leg):
+            index = next(i for i, candidate in enumerate(day["legs"]) if candidate is leg)
+            group = rows_by_key.get((day["duty_day"], index), [])
+            return group[-1] if group else None
         # A first leg planned later than published moves report, and the
         # whole day's MOT with it — but only while the day has not started.
         shifted = _day_report_override(day, _row_for)
         fdp_end = pbs_parser.fdp_end_for_day(day, report_override=shifted)
-        fdp_remaining = _fdp_remaining_display(fdp_end, (day.get("legs") or [{}])[0].get("origin", ""))
+        fdp_remaining = _fdp_remaining_display(fdp_end, (day.get("legs") or [{}])[0].get("origin", ""), started, shifted)
         for i, leg in enumerate(day.get("legs") or []):
             row = _row_for(leg)
             mot = pbs_parser.mot_for_leg(day, i, report_override=shifted)
@@ -2253,6 +2462,7 @@ def sequence_mot_log(seq_number):
                 "signed_by": (row.data.get("ffd_signed_by") if row else "") or "",
                 "fit_for_duty": bool(row.data.get("fit_for_duty")) if row else False,
                 "report_shifted_to": shifted or "",
+                "duty_started_at": started.isoformat() if started else "",
             })
     return jsonify({"seq": seq_number, "legs": legs_out})
 
@@ -2456,10 +2666,19 @@ def generate_from_pbs(seq_number):
         meta["base"] = seq.get("_pack_base") or meta.get("base")
         meta["fleet"] = seq.get("_pack_fleet") or meta.get("fleet")
     fos_leg = pbs_parser.pbs_leg_to_fos_leg(meta, seq, day, leg, position)
+    fos_leg["pbs_duty_day"] = duty_day
+    fos_leg["pbs_leg_index"] = leg_index
+    # Operational status belongs to this published sequence leg and must
+    # survive generation into the standalone flight record.
+    for key in ("status", "flight_status", "est_out", "est_out_z", "est_in",
+                "delay_minutes", "delay_code", "delay_code_alpha", "delay_reason",
+                "delay_authorized_at", "delay_authorized_by", "delay_history"):
+        if key in leg:
+            fos_leg[key] = copy.deepcopy(leg[key])
 
     existing = _find(
         fos_leg.get("flight_number"), fos_leg.get("dep_date"),
-        fos_leg.get("origin"), fos_leg.get("destination"), fos_leg.get("seq"),
+        fos_leg.get("origin"), fos_leg.get("destination"), fos_leg.get("seq"), duty_day,
     )
 
     # Before touching anything, check whether the pilot's CURRENT SimBrief
@@ -2497,6 +2716,8 @@ def generate_from_pbs(seq_number):
         # switching to a sibling pill and back (or re-running "Generate &
         # Cache All Legs") silently reverted an already-redispatched leg
         # to its original pre-delay schedule.
+        existing.data = {**existing.data, "pbs_duty_day": duty_day, "pbs_leg_index": leg_index}
+        _refresh_turn_estimates(seq_number)
         current_user.current_leg_id = existing.id
         db.session.commit()
         return jsonify({"fos_url": f"/fos/{existing.id}", "id": existing.id})
@@ -2686,6 +2907,154 @@ def resolve_leg_edit(seq_number):
     return jsonify(staged["sequence"] if action == "confirm" else {"ok": True})
 
 
+def _delay_minutes_between(start_hhmm, end_hhmm):
+    """Forward clock minutes from start to end, allowing a midnight delay."""
+    start = round(pairing_edit._hhmm_to_dec(start_hhmm) * 60)
+    end = round(pairing_edit._hhmm_to_dec(end_hhmm) * 60)
+    return int((end - start) % (24 * 60))
+
+
+def _delay_zulu(hhmm, station, airports):
+    return pairing_edit._dec_to_hhmm(
+        pairing_edit._hhmm_to_dec(hhmm) - airports.off(station))
+
+
+def _recommended_crew_delay(day, leg_index, leg, airports):
+    """Smallest delay needed to make the inbound-crew MCT, capped at 15."""
+    if leg_index <= 0:
+        return 0
+    previous = (day.get("legs") or [])[leg_index - 1]
+    if previous.get("destination") != leg.get("origin"):
+        return 0
+    arrival = _recovery_clock(previous.get("est_in") or previous.get("arr_local"))
+    departure = _recovery_clock(leg.get("est_out") or leg.get("dep_local"))
+    if not arrival or not departure:
+        return 0
+    gap = _delay_minutes_between(arrival, departure)
+    mct = round(pairing_engine.mct_after_arrival(
+        airports, previous.get("origin") or previous.get("destination"),
+        previous.get("destination"), operational=True,
+        regional=pairing_edit._regional_equipment(previous.get("equipment")),
+    ) * 60)
+    needed = max(0, mct - gap)
+    return needed if needed <= 15 else 0
+
+
+@app.route("/pbs/sequences/<seq_number>/legs/<int:duty_day>/<int:leg_index>/delay", methods=["POST"])
+def delay_sequence_leg(seq_number, duty_day, leg_index):
+    """Preview, then permanently authorize, a schedule-originated delay."""
+    pbs_row = _pbs_row()
+    seq = next((s for s in (pbs_row.sequences if pbs_row else [])
+                if s.get("seq") == seq_number), None)
+    if not seq:
+        return jsonify(error="sequence not found"), 404
+    day = next((d for d in (seq.get("duty_days") or [])
+                if d.get("duty_day") == duty_day), None)
+    if not day or not 0 <= leg_index < len(day.get("legs") or []):
+        return jsonify(error="flight not found in this trip"), 404
+
+    body = request.get_json(silent=True) or {}
+    leg = day["legs"][leg_index]
+    code = str(body.get("delay_code") or "").strip().zfill(2)
+    code_info = delay_codes.BY_CODE.get(code)
+    if not code_info:
+        return jsonify(error="Choose a valid IATA delay code"), 400
+    details = " ".join(str(body.get("details") or "").split())
+    if len(details) > 240:
+        return jsonify(error="Delay details must be 240 characters or fewer"), 400
+
+    _network, airports = _recovery_route_data(seq)
+    old_local = _recovery_clock(leg.get("est_out") or leg.get("dep_local"))
+    published_local = _recovery_clock(leg.get("dep_local"))
+    if not old_local or not published_local:
+        return jsonify(error="This flight has no valid published departure time"), 400
+    proposed_local = _recovery_clock(body.get("new_departure"))
+    recommended = _recommended_crew_delay(day, leg_index, leg, airports)
+    if not proposed_local and recommended:
+        proposed_local = pairing_edit._dec_to_hhmm(
+            pairing_edit._hhmm_to_dec(old_local) + recommended / 60.0)
+    if not proposed_local:
+        return jsonify(error="Enter the new local departure time"), 400
+
+    incremental = _delay_minutes_between(old_local, proposed_local)
+    total_delay = _delay_minutes_between(published_local, proposed_local)
+    if incremental <= 0:
+        return jsonify(error="The new departure must be later than the current departure"), 400
+    if incremental > 12 * 60:
+        return jsonify(error="The delay must be less than 12 hours"), 400
+
+    old_z = _delay_zulu(old_local, leg["origin"], airports)
+    new_z = _delay_zulu(proposed_local, leg["origin"], airports)
+    arrival_base = _recovery_clock(leg.get("est_in") or leg.get("arr_local"))
+    new_arrival = (pairing_edit._dec_to_hhmm(
+        pairing_edit._hhmm_to_dec(arrival_base) + incremental / 60.0)
+        if arrival_base else "")
+    reason = code_info["label"] + (f" — {details}" if details else "")
+    authorization_text = (
+        f"Authorize delay of {old_local} to {proposed_local} L / "
+        f"{old_z} to {new_z} Z due to {code_info['code']} "
+        f"{code_info['alpha']} — {reason}?"
+    )
+    preview = {
+        "flight_number": leg.get("flight_number"),
+        "old_dep_local": old_local, "new_dep_local": proposed_local,
+        "old_dep_z": old_z, "new_dep_z": new_z,
+        "new_arr_local": new_arrival, "delay_minutes": total_delay,
+        "incremental_delay_minutes": incremental,
+        "recommended_delay_minutes": recommended,
+        "delay_code": code_info["code"], "delay_code_alpha": code_info["alpha"],
+        "delay_reason": reason, "authorization_text": authorization_text,
+    }
+    if not body.get("confirm"):
+        return jsonify(preview)
+
+    authorized_at = datetime.now(timezone.utc).isoformat()
+    event = {
+        **preview,
+        "authorized_at": authorized_at,
+        "authorized_by": current_user.username,
+    }
+    new_sequences = copy.deepcopy(pbs_row.sequences or [])
+    saved_seq = next(s for s in new_sequences if s.get("seq") == seq_number)
+    saved_day = next(d for d in saved_seq.get("duty_days") or []
+                     if d.get("duty_day") == duty_day)
+    saved_leg = saved_day["legs"][leg_index]
+    history = list(saved_leg.get("delay_history") or [])
+    history.append(event)
+    saved_leg.update({
+        "status": "Delayed", "flight_status": "Delayed",
+        "est_out": proposed_local, "est_out_z": new_z,
+        "est_in": new_arrival, "delay_minutes": total_delay,
+        "delay_code": code_info["code"], "delay_code_alpha": code_info["alpha"],
+        "delay_reason": reason, "delay_authorized_at": authorized_at,
+        "delay_authorized_by": current_user.username, "delay_history": history,
+    })
+    pbs_row.sequences = new_sequences
+
+    generated = _find(
+        leg.get("flight_number"), day.get("date") or "",
+        leg.get("origin"), leg.get("destination"), seq_number, duty_day)
+    if generated:
+        generated_history = list(generated.data.get("delay_history") or [])
+        generated_history.append(event)
+        generated.data = {**generated.data,
+            "status": "Delayed", "flight_status": "Delayed",
+            "est_out": proposed_local, "est_out_z": new_z,
+            "est_in": new_arrival, "delay_minutes": total_delay,
+            "delay_code": code_info["code"], "delay_code_alpha": code_info["alpha"],
+            "delay_reason": reason, "delay_authorized_at": authorized_at,
+            "delay_authorized_by": current_user.username,
+            "delay_history": generated_history,
+        }
+        ReleaseCache.query.filter_by(leg_id=generated.id).delete()
+
+    _refresh_turn_estimates(seq_number)
+    db.session.commit()
+    return jsonify({**preview, "saved": True, "flight_status": "Delayed",
+                    "delay_authorized_at": authorized_at,
+                    "delay_authorized_by": current_user.username})
+
+
 @app.route("/fos/<int:leg_id>")
 def view_fos(leg_id):
     record = _get_leg(leg_id)
@@ -2697,7 +3066,9 @@ def view_fos(leg_id):
     # Viewing a leg (not just generating one) makes it "current" too —
     # matches the old fos_last_leg-on-every-page-load localStorage behavior.
     current_user.current_leg_id = leg_id
+    _refresh_turn_estimates(record.get("seq"))
     db.session.commit()
+    record = _get_leg(leg_id)
     return Response(render_fos_html(record), mimetype="text/html")
 
 
@@ -2804,6 +3175,8 @@ def _duty_day_for_leg(seq, leg_row):
     origin_icao = _airport_icao(leg_row.data.get("origin", ""))
     dest_icao = _airport_icao(leg_row.data.get("destination", ""))
     for day in seq.get("duty_days") or []:
+        if leg_row.data.get("pbs_duty_day") is not None and day["duty_day"] != leg_row.data["pbs_duty_day"]:
+            continue
         for i, leg in enumerate(day.get("legs") or []):
             if (
                 leg.get("flight_number") == flight_number
@@ -2995,7 +3368,7 @@ def recover_options(seq_number):
             break
     originated = leg_index > 0 or duty_day > (days[0].get("duty_day") if days else 1)
 
-    legs_net, ap = pairing_engine.get_route_data()
+    legs_net, ap = _recovery_route_data(seq)
 
     # Where the crew is and from when, which is all the engine needs. A late
     # departure or a cancellation leaves them at the leg's ORIGIN; a late
@@ -3142,7 +3515,7 @@ def _disruption_start(ap, days, day, leg, leg_index, kind, at_hhmm, station_hint
         report_utc = (pairing_edit._hhmm_to_dec(first["dep_local"])
                       - ap.off(first["origin"]) - pairing_engine.Rules.BRIEF)
     else:
-        report_utc = avail - pairing_engine.Rules.BRIEF
+        report_utc = (dep_utc if disrupted_step else avail) - pairing_engine.Rules.BRIEF
 
     prefix_steps = [dict(
         day=day["duty_day"],
@@ -3154,10 +3527,15 @@ def _disruption_start(ap, days, day, leg, leg_index, kind, at_hhmm, station_hint
     if disrupted_step:
         prefix_steps.append(disrupted_step)
 
+    last_flown = (dict(origin=leg.get("origin"), equipment=leg.get("equipment"))
+                  if disrupted_step else kept[-1] if kept else {})
+
     return {
         "station": station, "avail": avail, "legs_flown": legs_flown,
         "block_flown": block_flown, "report_utc": report_utc,
-        "day_number": day["duty_day"], "hbt": ap.off(station),
+        "day_number": day["duty_day"], "hbt": ap.off(days[0]["legs"][0]["origin"]),
+        "last_origin": last_flown.get("origin"),
+        "last_equipment": last_flown.get("equipment"),
     }, prefix_steps, None
 
 
@@ -3233,7 +3611,8 @@ def recover_step(seq_number):
         # a leg can be legal only after a rest, and guessing "same day"
         # because its clock time is earlier would rebuild a different trip
         # from the one the pilot chose.
-        picks = [{"index": int(p["index"]), "after_rest": bool(p.get("after_rest"))}
+        picks = [{"index": int(p["index"]), "after_rest": bool(p.get("after_rest")),
+                  "cci_delay_minutes": int(p.get("cci_delay_minutes") or 0)}
                  for p in (body.get("picks") or [])]
     except (TypeError, ValueError, KeyError):
         return jsonify({"error": "duty_day, leg_index and picks are required"}), 400
@@ -3254,7 +3633,7 @@ def recover_step(seq_number):
     leg = day_legs[leg_index]
     dom = days[0]["legs"][0]["origin"] if days and days[0].get("legs") else ""
 
-    legs_net, ap = pairing_engine.get_route_data()
+    legs_net, ap = _recovery_route_data(seq)
     drop = kind in ("late_departure", "cancelled")
 
     startstate, _prefix, err = _disruption_start(
@@ -3263,7 +3642,9 @@ def recover_step(seq_number):
     if err:
         return jsonify({"error": err}), 400
 
-    steps, _rests, endstate, err = pairing_edit.replay_picks(ap, legs_net, startstate, picks)
+    cancelled = ((str(leg.get("flight_number") or "").strip(), leg["origin"], leg["destination"]),) if kind == "cancelled" else ()
+    steps, _rests, endstate, err = pairing_edit.replay_picks(
+        ap, legs_net, startstate, picks, exclude=cancelled)
     if err:
         return jsonify({"error": err}), 400
     station = endstate["station"]
@@ -3277,7 +3658,7 @@ def recover_step(seq_number):
     # day left with no flying at all simply ceases to exist once the repair
     # is rendered — so a preview that counted it would be one ahead of the
     # trip the pilot gets.
-    _seen = sorted({st["day"] for st in steps})
+    _seen = sorted({st["day"] for st in steps} | ({duty_day} if startstate["legs_flown"] else set()))
     _label = {d: duty_day + i for i, d in enumerate(_seen)}
     trail = [{
         "index": p["index"], "flight_number": st["leg"]["f"],
@@ -3285,6 +3666,7 @@ def recover_step(seq_number):
         "dep_local": pairing_edit._dec_to_hhmm(st["dep"] + ap.off(st["leg"]["o"])),
         "arr_local": pairing_edit._dec_to_hhmm(st["arr"] + ap.off(st["leg"]["d"])),
         "day": _label[st["day"]], "after_rest": bool(p.get("after_rest")),
+        "cci_delay_minutes": int(p.get("cci_delay_minutes") or 0),
     } for p, st in zip(picks, steps)]
 
     # The leg the pairing said to fly next, if the original trip still has
@@ -3333,35 +3715,31 @@ def recover_step(seq_number):
                 "legs": [{"flight_number": o["flight_number"], "origin": o["origin"],
                           "destination": o["destination"], "dep_local": o["dep_local"],
                           "arr_local": o["arr_local"], "after_rest": o["after_rest"],
+                          "cci_delay_minutes": o.get("cci_delay_minutes", 0),
                           "instead_of": o.get("instead_of")}
                          for o in placed],
                 "covers": len(placed), "of": len(rest_of_day),
                 "stopped_because": stopped,
             }
 
-    # The first question a stranded crew asks: how do I get home, and does
-    # it still fit the trip. Offered for the two disruptions that genuinely
-    # break the plan — a cancellation and a diversion — where a late
-    # departure or arrival is usually answered by delaying the day.
+    # Compare complete recoveries for every disruption, alongside the
+    # existing planned-flight and manual next-leg choices.
     route = None
-    if not picks and kind in ("cancelled", "diverted"):
-        _ex = [i for i, l in enumerate(legs_net)
-               if cancelled_key and (str(l["f"]).strip(), l["o"], l["d"]) == cancelled_key]
+    if not picks:
         try:
             rh = pairing_edit.route_home(
-                seq, dom, ap, legs_net, duty_day, leg_index,
-                startstate["station"], at_hhmm,
-                drop_disrupted=drop, exclude_idx=_ex, limit=5)
+                seq, dom, ap, legs_net, startstate, exclude=cancelled, limit=8)
         except Exception as e:
             LOG.warning(f"route_home failed for {seq_number} d{duty_day}: {e}")
             rh = []
         route = []
         for opt in (rh or []):
-            _lbl = {i: duty_day + n for n, i in enumerate(sorted({st["day"] for st in opt["steps"]}))}
+            _lbl = {i: duty_day + n for n, i in enumerate(sorted(
+                {st["day"] for st in opt["steps"]} | ({duty_day} if startstate["legs_flown"] else set())))}
             route.append({
                 "picks": opt["picks"],
-                "extra_days": opt["extra_days"],
-                "ends_day": opt["ends_day"],
+                "extra_days": max(0, _lbl[opt["steps"][-1]["day"]] - opt["original_days"]),
+                "ends_day": _lbl[opt["steps"][-1]["day"]],
                 "original_days": opt["original_days"],
                 "block": opt["block"],
                 "legs_count": opt["legs_count"],
@@ -3377,7 +3755,9 @@ def recover_step(seq_number):
 
     state = {"station": station, "avail": avail, "dlegs_today": legs_flown,
              "dblk_today": block_flown, "duty_report_utc": report_utc,
-             "day_number": day_number, "hbt": endstate["hbt"]}
+             "day_number": day_number, "hbt": endstate["hbt"],
+             "last_origin": endstate.get("last_origin"),
+             "last_equipment": endstate.get("last_equipment")}
     options = pairing_edit.step_options(ap, legs_net, state, planned=planned,
                                         exclude=exclude)
 
@@ -3428,7 +3808,8 @@ def recover_accept(seq_number):
         duty_day = int(body.get("duty_day"))
         leg_index = int(body.get("leg_index"))
         if tier == "manual":
-            picks = [{"index": int(p["index"]), "after_rest": bool(p.get("after_rest"))}
+            picks = [{"index": int(p["index"]), "after_rest": bool(p.get("after_rest")),
+                      "cci_delay_minutes": int(p.get("cci_delay_minutes") or 0)}
                      for p in (body.get("picks") or [])]
             if not picks:
                 return jsonify({"error": "nothing picked yet"}), 400
@@ -3481,7 +3862,7 @@ def recover_accept(seq_number):
     else:
         at_station = (body.get("station") or "").strip().upper() or leg.get("destination")
 
-    legs_net, ap = pairing_engine.get_route_data()
+    legs_net, ap = _recovery_route_data(seq)
     if tier == "manual":
         startstate, prefix_steps, err = _disruption_start(
             ap, days, day, leg, leg_index, kind, at_hhmm,
@@ -3489,9 +3870,12 @@ def recover_accept(seq_number):
         if err:
             return jsonify({"error": err}), 400
         steps, rests, _end, err = pairing_edit.replay_picks(
-            ap, legs_net, startstate, picks)
+            ap, legs_net, startstate, picks,
+            exclude=((str(leg.get("flight_number") or "").strip(), leg["origin"], leg["destination"]),) if kind == "cancelled" else ())
         if err:
             return jsonify({"error": err}), 400
+        if not steps or steps[-1]["leg"]["d"] != dom:
+            return jsonify({"error": "recovery must finish at your base"}), 400
         new_seq, errs = pairing_edit.apply_steps(
             seq, dom, ap, duty_day, leg_index, prefix_steps, steps, rests)
     elif tier == "day_intact":
@@ -3852,6 +4236,22 @@ def sign_leg(leg_id):
     # can never accidentally turn an already-true declaration back off.
     if kind == "ffd":
         new_data["fit_for_duty"] = True
+        new_data["ffd_first_signed_at"] = (row.data.get("ffd_first_signed_at")
+                                           or row.data.get("ffd_signed_at") or signed_at)
+        # Serialize updates to the user's sequence JSON on PostgreSQL.
+        # A new dict is assigned so SQLAlchemy persists nested changes.
+        pbs = PbsImport.query.filter_by(user_id=current_user.id).with_for_update().first()
+        sequences = copy.deepcopy(pbs.sequences or []) if pbs else []
+        seq = next((s for s in sequences if s["seq"] == row.data.get("seq")), None)
+        if seq:
+            dn, _ = _duty_day_for_leg(seq, row)
+            day = next((d for d in seq.get("duty_days", []) if d["duty_day"] == dn), None)
+            if day is not None:
+                all_rows = _mot_rows_for_sequence(seq)
+                day_rows = [r for (n, _), group in all_rows.items() if n == dn for r in group]
+                first = _day_ffd_start(day, day_rows) or _ffd_instant(signed_at)
+                day["ffd_started_at"] = first.isoformat()
+                pbs.sequences = sequences
     data = _save_leg(row, new_data)
 
     db.session.add(SignatureLog(
@@ -3862,7 +4262,13 @@ def sign_leg(leg_id):
     db.session.commit()
     LOG.info(f"SIGNATURE leg={leg_id} kind={kind} by={signed_by} at={signed_at}")
 
-    return jsonify({"signed_at": signed_at, "signed_by": signed_by, "kind": kind})
+    response = {"signed_at": signed_at, "signed_by": signed_by, "kind": kind}
+    if kind == "ffd" and seq and day is not None:
+        _, index = _duty_day_for_leg(seq, row)
+        report = _day_report_override(day, lambda leg: None)
+        mot = pbs_parser.mot_for_leg(day, index, report_override=report)
+        response["mot_display"] = _mot_display(mot or "", row.data.get("origin", ""), current_user.timezone)
+    return jsonify(response)
 
 
 @app.route("/signatures")
@@ -4482,6 +4888,8 @@ def delete_leg(leg_id):
     row = _get_leg_row(leg_id)
     if not row:
         return jsonify({"error": "not found"}), 404
+    if row.data.get("completed_flight"):
+        return jsonify(error="This flight is in your flight-time history. Clear its completion in HI117 before deleting it."), 409
     cached = ReleaseCache.query.filter_by(leg_id=leg_id).first()
     if cached:
         db.session.delete(cached)
@@ -4495,6 +4903,8 @@ def delete_leg(leg_id):
 @app.route("/archive", methods=["DELETE"])
 def clear_archive():
     """Removes every archived flight for this pilot."""
+    if any(r.data.get("completed_flight") for r in Leg.query.filter_by(user_id=current_user.id).all()):
+        return jsonify(error="Completed flights are retained for HI117 history. Remove individual uncompleted flights, or clear completion records first."), 409
     ReleaseCache.query.filter(ReleaseCache.leg_id.in_(
         db.session.query(Leg.id).filter_by(user_id=current_user.id)
     )).delete(synchronize_session=False)
@@ -4508,7 +4918,8 @@ def clear_archive():
 def health():
     # Unauthenticated (Railway healthcheck) — a DB-wide count, not scoped to
     # any one pilot, just proves the process is up and the DB is reachable.
-    return jsonify({"status": "ok", "version": APP_VERSION, "archived_legs": Leg.query.count()})
+    return jsonify({"status": "ok", "version": APP_VERSION, "archived_legs": Leg.query.count(),
+                    "features": ["hi117_completed_flights", "minimum_turn_30", "zulu_times_overnight_cascade", "station_timezone_cascade"]})
 
 
 @app.route("/settings/simbrief-user", methods=["POST"])
@@ -4876,7 +5287,7 @@ def _mot_display(mot_raw, origin, pilot_tz):
         return f"{mot_raw[:2]}:{mot_raw[2:]} (L)"
 
 
-def _fdp_remaining_display(fdp_end_dec, origin):
+def _fdp_remaining_display(fdp_end_dec, origin, started_at=None, report=None):
     """"Xh Ym remaining" / "Xh Ym over" against this duty day's own FDP
     deadline, compared to the current time at `origin`. Same no-real-date
     caveat as _mot_display — wraps the raw difference into the nearest
@@ -4891,8 +5302,12 @@ def _fdp_remaining_display(fdp_end_dec, origin):
         if not origin_tz_name:
             return None
         now_local = datetime.now(ZoneInfo(origin_tz_name))
-        now_dec = now_local.hour + now_local.minute / 60.0 + now_local.second / 3600.0
-        diff = ((fdp_end_dec - now_dec + 12) % 24) - 12
+        if started_at and report:
+            deadline = started_at + timedelta(hours=fdp_end_dec - pbs_parser._hhmm_to_dec(report))
+            diff = (deadline - now_local).total_seconds() / 3600.0
+        else:
+            now_dec = now_local.hour + now_local.minute / 60.0 + now_local.second / 3600.0
+            diff = ((fdp_end_dec - now_dec + 12) % 24) - 12
         h, m = int(abs(diff)), round((abs(diff) - int(abs(diff))) * 60)
         if m == 60:
             h, m = h + 1, 0
@@ -4943,6 +5358,8 @@ def render_fos_html(leg, default_view=""):
     # pairing_sched as the display fallback here instead of sched was the
     # bug that kept showing pre-delay times after a redispatch.
     ctx["dep_time_html"] = _station_time_html(ctx.get("pairing_sched_out") or ctx.get("sched_out"), ctx.get("sched_out"), ctx.get("est_out"))
+    if ctx.get("auto_turn"):
+        ctx["dep_time_html"] += '<small style="display:block;color:var(--label);font-size:11px;">' + html.escape(ctx["auto_turn"].get("turn_reason", "30-minute turn after inbound")) + '</small>'
     ctx["arr_time_html"] = _station_time_html(ctx.get("pairing_sched_in") or ctx.get("sched_in"), ctx.get("sched_in"), ctx.get("est_in"))
     ctx["dep_date_display"] = _fmt_display_date(ctx.get("dep_date"))
     ctx["arr_date_display"] = _fmt_display_date(ctx.get("arr_date"))
@@ -5041,11 +5458,13 @@ def render_fos_html(leg, default_view=""):
             if _dd is not None:
                 _day = next((d for d in _seq["duty_days"] if d["duty_day"] == _dd), None)
                 if _day:
-                    _rows = {(r.data.get("flight_number") or "").strip(): r
-                             for r in Leg.query.filter_by(user_id=current_user.id).all()
-                             if (r.data or {}).get("seq") == ctx.get("seq")}
+                    _rows = _mot_rows_for_sequence(_seq)
+                    _day = dict(_day)
+                    _started = _day_ffd_start(_day, [r for (dn, _), group in _rows.items() if dn == _dd for r in group])
+                    if _started:
+                        _day["ffd_started_at"] = _started.isoformat()
                     _shift = _day_report_override(
-                        _day, lambda l: _rows.get((l.get("flight_number") or "").strip()))
+                        _day, lambda l: (_rows.get((_dd, next(i for i, candidate in enumerate(_day["legs"]) if candidate is l))) or [None])[-1])
                     _mot = pbs_parser.mot_for_leg(_day, _li, report_override=_shift) or _mot
     except Exception as e:
         LOG.warning(f"Could not recompute MOT for leg {ctx.get('id')}: {e}")
@@ -5079,6 +5498,7 @@ def render_fos_html(leg, default_view=""):
     ctx["wb_row_style"] = "border-bottom:none;" if _jp else ""
     _decs_hidden = ["FI", "FIL", "AL*", "FR", "WX*", "G*L/SS"] if _jp else []
     ctx["decs_hidden_json"] = json.dumps(_decs_hidden)
+    ctx["delay_codes_json"] = json.dumps(delay_codes.as_json()).replace("</", "<\\/")
     # Saved Docs is filtered client-side too, but the Overview count is
     # server-rendered — left alone it would advertise documents the list
     # then refuses to show.
@@ -5965,6 +6385,13 @@ if (window.matchMedia) {
   .mot-scorecard{padding:12px 17px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;color:var(--inactive);}
   .mot-scorecard .code{font-weight:700;font-size:15px;color:var(--inactive);}
   .mot-scorecard .desc{font-size:13px;color:var(--inactive);}
+  .actual-time-form{max-width:660px;padding:20px 17px;}
+  .actual-time-form label{display:block;font-size:12px;font-weight:600;color:var(--label);}
+  .actual-time-form input{display:block;box-sizing:border-box;width:100%;height:46px;margin-top:6px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--value);font:inherit;font-size:17px;}
+  .actual-time-form button{min-height:44px;padding:10px 16px;border:0;border-radius:9px;font:inherit;cursor:pointer;}
+  .actual-time-form button[type=submit]{background:var(--blue);color:white;font-weight:600;margin-right:12px;}
+  .actual-time-form button:disabled{opacity:.55;cursor:wait;}
+  .actual-time-form [role=status]{font-size:14px;color:var(--value);}
   .mot-view{font-size:15px;font-weight:600;color:var(--inactive);}
   .stat-row{background:var(--card);border-radius:18px;border:1px solid var(--border);overflow:hidden;}
   .stat-hdr{display:flex;justify-content:space-between;align-items:center;padding:15px 16px;cursor:pointer;font-size:17px;font-weight:700;background:none;border:none;width:100%;text-align:left;color:var(--value);}
@@ -6192,6 +6619,8 @@ if (window.matchMedia) {
   table.dd-table tbody tr:last-child td{padding-bottom:8px;}
   table.dd-table .dp-cell{display:flex;align-items:center;gap:4px;color:var(--label);}
   table.dd-table .edit-icon{width:13px;height:13px;color:var(--inactive);cursor:pointer;flex:0 0 auto;}
+  table.dd-table .delay-leg-action{display:block;margin:4px 0 0;padding:3px 7px;border:1px solid var(--blue-dark);border-radius:5px;background:transparent;color:var(--blue-dark);font:inherit;font-size:11px;font-weight:600;cursor:pointer;}
+  table.dd-table .delay-status{color:var(--red);font-weight:700;}
   table.dd-table .flt{font-weight:700;color:var(--value);}
   table.dd-table .sta{font-weight:700;color:var(--value);}
   table.dd-table .sub{color:var(--label);margin-top:1px;}
@@ -6466,7 +6895,8 @@ if (window.matchMedia) {
           </div>
           <div class="panel-card">
             <div class="panel-card-hdr">Mandatory Off Time</div>
-            <div class="mot-row" style="cursor:pointer;" onclick="showMotLog()"><span class="mot-time">$mot_display</span></div>
+            <div class="mot-row" style="cursor:pointer;" onclick="showMotLog()"><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
+            <div class="mot-scorecard"><div><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
           </div>
           <div class="panel-card">
             <div class="panel-card-hdr">External Apps</div>
@@ -6667,8 +7097,8 @@ if (window.matchMedia) {
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
-          <h1>MOT Log</h1>
-          <p>Signed times and FDP remaining, per leg</p>
+          <h1>HI117 Scorecard</h1>
+          <p>Completed flight time and daily duty information</p>
         </div>
       </div>
       <div id="motlog-body"></div>
@@ -6987,6 +7417,7 @@ const LEG_BOOKMARKED_DOCS = $bookmarked_docs_json;
 // MASTERLOG stays in Saved Docs, so the pilot could still open a document
 // a JetPlan release will never generate.
 const DECS_HIDDEN_DOCS = $decs_hidden_json;
+const DELAY_CODES = $delay_codes_json;
 const LEG_PENDING_DATE_SLIP = $pending_date_slip_json;
 // Settings is now reachable from every view (the global gear, not just
 // Overview's own topbar) — its own back chevron needs to return to
@@ -7394,9 +7825,11 @@ function _fmtDateMDY(mmddyy){
 // the date-slip lockout it was originally built for (see also the leg-edit
 // propose/resolve flow in initPairingView()).
 let _modalOnConfirm = null, _modalOnReject = null;
-function showConfirmModal(title, body, onConfirm, onReject){
+function showConfirmModal(title, body, onConfirm, onReject, confirmLabel, rejectLabel){
   document.getElementById('ds-title').textContent = title;
   document.getElementById('ds-body').textContent = body;
+  document.querySelector('#date-slip-modal .ds-confirm').textContent = confirmLabel || 'Confirm';
+  document.querySelector('#date-slip-modal .ds-reject').textContent = rejectLabel || 'Reject';
   _modalOnConfirm = onConfirm;
   _modalOnReject = onReject;
   document.getElementById('date-slip-modal').classList.add('show');
@@ -7488,7 +7921,7 @@ async function prefillSimbriefGen(){
               orig = l.origin_icao || l.origin;
               dest = l.destination_icao || l.destination;
               if(!document.getElementById('sbgen-time').value && l.dep_local && l.dep_local.length === 4){
-                document.getElementById('sbgen-time').value = l.dep_local.slice(0, 2) + ':' + l.dep_local.slice(2);
+                document.getElementById('sbgen-time').value = l.est_out || l.dep_local.slice(0, 2) + ':' + l.dep_local.slice(2);
               }
               break outer;
             }
@@ -8421,17 +8854,113 @@ function closePdfView(){
   _currentCompanyDoc = null;
   showView(wasCompanyDoc ? 'doclocker' : 'allcommands');
 }
-async function showMotLog(){
+async function showMotLog(notice=''){
   showView('motlog');
   const body = document.getElementById('motlog-body');
   showLoading(body);
-  if(!LEG_SEQ){ body.innerHTML = '<p class="placeholder-note">This flight isn’t tied to a sequence.</p>'; return; }
+  body.innerHTML = '';
+  try {
+    const response = await fetch('/fos/' + LEG_ID + '/completion');
+    const history = await response.json();
+    if(!response.ok) throw new Error(history.error || 'Could not load flight time');
+    const card = document.createElement('div');
+    card.className = 'panel-card';
+    const hhmm = minutes => Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
+    card.innerHTML = '<div class="panel-card-hdr">Completed flight time</div>';
+    history.scorecard.windows.forEach(w => {
+      const row = document.createElement('div');
+      row.className = 'doc-row';
+      row.textContent = (w.days === 28 ? 'Past 672 hours (28 days)' : 'Past ' + w.days + ' days') + ' · ' + hhmm(w.used_minutes) + ' flown' +
+        (w.limit_minutes === null ? ' · Informational' : ' · ' + hhmm(w.available_minutes) + ' available of ' + hhmm(w.limit_minutes)) +
+        (w.exceeded_minutes ? ' · Over limit by ' + hhmm(w.exceeded_minutes) : '');
+      card.appendChild(row);
+    });
+    const note = document.createElement('p');
+    note.className = 'recovery-context-note';
+    note.textContent = history.scorecard.completed_legs + ' recorded completed legs. Availability uses only recorded flying; planned, cancelled and deadhead legs must not be logged. Annual window uses UTC calendar days. Duty/rest history is not inferred from flight time.';
+    card.appendChild(note);
+    const form = document.createElement('form');
+    form.className = 'actual-time-form';
+    form.innerHTML = '<strong>Actual OUT / IN · Zulu</strong><p class="recovery-context-note">Enter HHMM, for example 0935. Save OUT now and add IN after arrival.</p>' +
+      ['out','in'].map(key => '<div style="display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:12px;"><label style="flex:1;min-width:100px;">' + key.toUpperCase() + ' (Z)<input name="' + key + '" type="text" inputmode="numeric" maxlength="5" placeholder="HHMM" style="width:100%;font-size:20px;" ' + (key === 'out' ? 'required' : '') + '></label><label>Date (UTC)<input type="date" name="' + key + '_date" required></label><button type="button" data-now="' + key + '" class="back-link">Now</button></div>').join('') +
+      '<p data-preview class="recovery-context-note"></p><button type="submit">Save times</button> <button type="button" data-clear class="back-link">Clear times</button><p role="status" aria-live="polite"></p>';
+    const today = new Date().toISOString().slice(0,10);
+    ['out', 'in'].forEach(key => {
+      const value = history.completion && history.completion[key];
+      form.elements[key].value = value ? value.slice(11,16).replace(':','') : '';
+      form.elements[key + '_date'].value = value ? value.slice(0,10) : today;
+    });
+    const timeValue = key => {
+      const value = form.elements[key].value.replace(':','').trim();
+      if(!/^[0-2][0-9][0-5][0-9]$/.test(value) || Number(value.slice(0,2)) > 23) return null;
+      return value.slice(0,2) + ':' + value.slice(2);
+    };
+    let arrivalDateEdited = !!(history.completion && history.completion.in);
+    const preview = () => {
+      const out = timeValue('out'), incoming = timeValue('in');
+      if(!arrivalDateEdited && out){
+        const date = new Date(form.elements.out_date.value + 'T00:00:00Z');
+        if(incoming && incoming < out) date.setUTCDate(date.getUTCDate()+1);
+        if(!isNaN(date)) form.elements.in_date.value = date.toISOString().slice(0,10);
+      }
+      const target = form.querySelector('[data-preview]');
+      if(!out || !incoming){ target.textContent = 'Only flights with both OUT and IN count toward completed flight time.'; return; }
+      const duration = (Date.parse(form.elements.in_date.value + 'T' + incoming + ':00Z') - Date.parse(form.elements.out_date.value + 'T' + out + ':00Z')) / 60000;
+      target.textContent = duration > 0 ? 'Block ' + hhmm(duration) + ' · IN ' + form.elements.in_date.value + ' at ' + incoming + 'Z' : 'IN must be later than OUT. Check the arrival date.';
+    };
+    form.elements.in_date.oninput = () => { arrivalDateEdited = true; preview(); };
+    ['out','in','out_date'].forEach(key => { form.elements[key].oninput = preview; });
+    form.querySelectorAll('[data-now]').forEach(button => { button.onclick = () => {
+      const key = button.dataset.now, now = new Date().toISOString();
+      form.elements[key].value = now.slice(11,16).replace(':','');
+      form.elements[key + '_date'].value = now.slice(0,10);
+      if(key === 'in') arrivalDateEdited = true;
+      preview();
+    }; });
+    form.querySelector('[role="status"]').textContent = notice;
+    preview();
+    const save = async method => {
+      const status = form.querySelector('[role="status"]');
+      const buttons = form.querySelectorAll('button');
+      try {
+        const out = timeValue('out'), incoming = timeValue('in');
+        if(method === 'POST' && (!out || (form.elements.in.value.trim() && !incoming))) throw new Error('Use four-digit Zulu times, such as 0935.');
+        buttons.forEach(button => { button.disabled = true; });
+        status.textContent = 'Saving times and updating following legs…';
+        const r = await fetch('/fos/' + LEG_ID + '/completion', {method, headers:{'Content-Type':'application/json'},
+          body: method === 'POST' ? JSON.stringify({out:form.elements.out_date.value + 'T' + out + ':00Z', in:incoming ? form.elements.in_date.value + 'T' + incoming + ':00Z' : ''}) : undefined});
+        const result = await r.json();
+        if(!r.ok) throw new Error(result.error || 'Could not save');
+        const count = (result.adjusted_legs || []).length;
+        await showMotLog((method === 'DELETE' ? 'Times cleared.' : 'Times saved.') + (count ? ' ' + count + ' following leg(s) adjusted for turn or rest.' : ' Following legs checked; no delay required.'));
+      } catch(e) { status.textContent = e.message; }
+      finally { buttons.forEach(button => { button.disabled = false; }); }
+    };
+    form.onsubmit = event => { event.preventDefault(); save('POST'); };
+    form.querySelector('[data-clear]').onclick = () => save('DELETE');
+    card.appendChild(form);
+    if((history.adjusted_legs || []).length){
+      const heading = document.createElement('div');
+      heading.className = 'panel-card-hdr';
+      heading.textContent = 'Following legs · updated estimates (airport local)';
+      card.appendChild(heading);
+      history.adjusted_legs.forEach(leg => {
+        const line = document.createElement('div');
+        line.className = 'doc-row';
+        line.textContent = 'Day ' + leg.duty_day + ' · Leg ' + (leg.leg_index+1) + ' · ' + leg.est_out +
+          (leg.departure_day_offset ? ' (+' + leg.departure_day_offset + ' day)' : '') + ' → ' + leg.est_in +
+          (leg.arrival_day_offset ? ' (+' + leg.arrival_day_offset + ' day)' : '') + ' · ' + leg.turn_reason;
+        card.appendChild(line);
+      });
+    }
+    body.appendChild(card);
+  } catch(e) { body.textContent = e.message; return; }
+  if(!LEG_SEQ){ const note = document.createElement('p'); note.textContent = 'No sequence duty information for this flight.'; body.appendChild(note); return; }
   try {
     const r = await fetch('/pbs/sequences/' + encodeURIComponent(LEG_SEQ) + '/mot-log');
     const data = await r.json();
-    if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (data.error || 'Failed to load') + '</p>'; return; }
-    if(!data.legs.length){ body.innerHTML = '<p class="placeholder-note">No legs in this sequence.</p>'; return; }
-    body.innerHTML = '';
+    if(!r.ok){ const note = document.createElement('p'); note.textContent = data.error || 'Duty information unavailable'; body.appendChild(note); return; }
+    if(!data.legs.length){ const note = document.createElement('p'); note.textContent = 'No legs in this sequence.'; body.appendChild(note); return; }
     let lastDay = null;
     data.legs.forEach(leg => {
       if(leg.duty_day !== lastDay){
@@ -8441,6 +8970,12 @@ async function showMotLog(){
         hdr.style.cssText = 'padding:14px 17px 6px;';
         hdr.textContent = 'Day ' + _dayCalendarNumber({legs: [leg], duty_day: leg.duty_day});
         body.appendChild(hdr);
+        const anchor = document.createElement('p');
+        anchor.className = 'recovery-context-note';
+        anchor.textContent = leg.duty_started_at
+          ? ('Duty clock started with first FFD: ' + new Date(leg.duty_started_at).toLocaleString())
+          : 'No FFD signature recorded for this day; MOT is provisional.';
+        body.appendChild(anchor);
       }
       const row = document.createElement('div');
       row.className = 'doc-row';
@@ -8560,6 +9095,10 @@ async function submitSignature(){
     btn.disabled = false;
     if(!r.ok){ el.textContent = data.error || 'Sign failed'; el.style.color = '#c0392b'; return; }
     _applySignedRow(_signKind, data.signed_by, data.signed_at);
+    if(data.mot_display){
+      const mot = document.getElementById('overview-mot-time');
+      if(mot) mot.textContent = data.mot_display;
+    }
     if(_signKind === 'ffd'){
       // The signature itself always persists server-side (sign_leg sets
       // fit_for_duty=True unconditionally) — the "signature doesn't save,
@@ -8775,12 +9314,19 @@ function dutyDayCardHtml(day, withEditIcons){
     const editIcon = withEditIcons
       ? '<svg class="edit-icon" data-leg-index="' + i + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><title>Edit this leg</title><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>'
       : '';
+    const delayAction = withEditIcons
+      ? '<button type="button" class="delay-leg-action" data-leg-index="' + i + '">Delay</button>'
+      : '';
+    const delayed = (leg.flight_status || leg.status) === 'Delayed';
+    const delayLine = delayed
+      ? '<div class="sub delay-status">Est ' + (leg.est_out || leg.dep_local) + ' · DELAYED ' + (leg.delay_code || '') + (leg.delay_code_alpha ? (' ' + leg.delay_code_alpha) : '') + '</div>'
+      : (leg.turn_delay_minutes ? '<div class="sub">Est ' + leg.est_out + (leg.departure_day_offset ? ' (+' + leg.departure_day_offset + ' day)' : '') + ' · ' + (leg.turn_reason === 'Rest after previous duty day' ? 'Rest adjustment' : '30-min turn') + '</div>' : '');
     rows += '<tr data-leg-index="' + i + '">' +
       '<td><div class="dp-cell">' + (i + 1) + editIcon + '</div></td>' +
       '<td>' + (leg.da || '') + '</td>' +
       '<td><div class="flt">' + fltText + '</div><div class="sub">' + (leg.equipment || '') + '</div></td>' +
-      '<td><div class="sta">' + leg.origin + '</div><div class="sub">' + leg.dep_local + '/' + leg.dep_z + '</div></td>' +
-      '<td><div class="sta">' + leg.destination + '</div><div class="sub">' + leg.arr_local + '/' + leg.arr_z + '</div></td>' +
+      '<td><div class="sta">' + leg.origin + '</div><div class="sub">' + leg.dep_local + '/' + leg.dep_z + '</div>' + delayLine + delayAction + '</td>' +
+      '<td><div class="sta">' + leg.destination + '</div><div class="sub">' + leg.arr_local + '/' + leg.arr_z + '</div>' + (leg.turn_delay_minutes ? '<div class="sub">Est ' + leg.est_in + '</div>' : '') + '</td>' +
       '<td><div class="blk">' + (leg.block || '') + '</div>' + gndLine + '</td>' +
       '</tr>';
   });
@@ -8819,7 +9365,7 @@ function totalCardHtml(seqData){
   if(!bits) return '';
   return '<div class="dd-card"><div class="dd-hdr">Total</div><div class="dd-summary" style="justify-content:center;border-top:none;">' + bits + '</div></div>';
 }
-// opts: {interactive, onRowClick(day,legIndex,leg), onEditClick(row,day,legIndex,leg)}
+// opts: {interactive, onRowClick, onEditClick, onDelayClick, onLongPress}
 function renderDutyDayCards(container, seqData, opts){
   opts = opts || {};
   const dutyDays = seqData.duty_days || [];
@@ -8828,7 +9374,8 @@ function renderDutyDayCards(container, seqData, opts){
     wrap.innerHTML = dutyDayCardHtml(day, !!opts.interactive);
     const cardEl = wrap.firstElementChild;
     if(opts.interactive){
-      cardEl.querySelectorAll('tbody tr').forEach((row, i) => {
+      cardEl.querySelectorAll('tbody tr[data-leg-index]').forEach((row) => {
+        const i = Number(row.dataset.legIndex);
         const leg = (day.legs || [])[i];
         row.style.cursor = 'pointer';
         row.onclick = () => opts.onRowClick(day, i, leg);
@@ -8865,6 +9412,8 @@ function renderDutyDayCards(container, seqData, opts){
         }
         const editIcon = row.querySelector('.edit-icon');
         if(editIcon) editIcon.onclick = (e) => { e.stopPropagation(); opts.onEditClick(row, day, i, leg); };
+        const delayButton = row.querySelector('.delay-leg-action');
+        if(delayButton) delayButton.onclick = (e) => { e.stopPropagation(); opts.onDelayClick(row, day, i, leg); };
       });
     }
     container.appendChild(cardEl);
@@ -8980,6 +9529,7 @@ function renderPairing(seqData){
     interactive: true,
     onRowClick: (day, i, leg) => generatePairingLeg(seqData.seq, day.duty_day, i, position),
     onEditClick: (row, day, i, leg) => toggleLegEditForm(row, seqData.seq, day.duty_day, i, leg),
+    onDelayClick: (row, day, i, leg) => openDelayForm(row, seqData, day, i, leg),
     onLongPress: (day, i, leg) => openRecovery(seqData, day, i, leg),
   });
   body.appendChild(cardsWrap);
@@ -10114,6 +10664,81 @@ async function cacheAllPairingLegs(seqData, position, msgEl){
   msgEl.style.color = fails.length ? '#c0392b' : 'var(--blue-dark)';
 }
 
+// A delay starts here, directly on the schedule row. Previewing calculates
+// the exact local/Zulu authorization; only the second, explicit action writes
+// the status, after which the disruption/recovery screen opens.
+let _delayFormOpen = null;
+function _delayCodeOptions(selected){
+  return DELAY_CODES.map(c => '<option value="' + c.code + '"' +
+    (c.code === selected ? ' selected' : '') + '>' + c.code + ' ' + c.alpha + ' — ' + c.label + '</option>').join('');
+}
+async function openDelayForm(row, seqData, day, legIndex, leg){
+  if(_delayFormOpen){ _delayFormOpen.remove(); _delayFormOpen = null; }
+  if(_legEditFormOpen){ _legEditFormOpen.remove(); _legEditFormOpen = null; }
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.colSpan = row.children.length;
+  td.style.padding = '0';
+  const form = document.createElement('div');
+  form.className = 'panel';
+  form.style.cssText = 'margin:0;border-radius:0;border-left:none;border-right:none;';
+  form.onclick = (e) => e.stopPropagation();
+  form.innerHTML = `
+    <label>New Departure · Local</label>
+    <input type="text" class="dl-time" inputmode="numeric" maxlength="5" placeholder="HHMM" value="${leg.est_out || leg.dep_local || ''}">
+    <label>Delay Code</label>
+    <select class="dl-code">${_delayCodeOptions(leg.delay_code || '95')}</select>
+    <label>Details (optional)</label>
+    <input type="text" class="dl-details" maxlength="240" placeholder="Late inbound crew, maintenance item, weather…" value="">
+    <div class="dl-hint msg">Checking minimum connection time…</div>
+    <div style="display:flex;gap:8px;margin-top:10px;">
+      <button type="button" class="dl-cancel" style="margin:0;flex:1;background:var(--label);">Cancel</button>
+      <button type="button" class="dl-review" style="margin:0;flex:1;">Review Delay</button>
+    </div>`;
+  td.appendChild(form); tr.appendChild(td); row.insertAdjacentElement('afterend', tr);
+  _delayFormOpen = tr;
+  form.querySelector('.dl-cancel').onclick = () => { tr.remove(); _delayFormOpen = null; };
+  const preview = await requestDelayPreview(seqData.seq, day.duty_day, legIndex, form, false, true);
+  if(preview && preview.recommended_delay_minutes){
+    form.querySelector('.dl-time').value = preview.new_dep_local;
+    form.querySelector('.dl-hint').textContent = 'CCI minimum delay: +' + preview.recommended_delay_minutes + ' min to satisfy MCT.';
+  } else if(preview){
+    form.querySelector('.dl-hint').textContent = 'Enter the operational delay, then review the authorization.';
+  } else {
+    form.querySelector('.dl-hint').textContent = 'Enter the operational delay, then review the authorization.';
+  }
+  form.querySelector('.dl-review').onclick = () => reviewScheduleDelay(seqData, day, legIndex, form);
+}
+async function requestDelayPreview(seq, dutyDay, legIndex, form, confirm, recommendationOnly){
+  const payload = {
+    new_departure: recommendationOnly ? '' : form.querySelector('.dl-time').value.trim(),
+    delay_code: form.querySelector('.dl-code').value,
+    details: form.querySelector('.dl-details').value.trim(), confirm: !!confirm,
+  };
+  const r = await fetch('/pbs/sequences/' + encodeURIComponent(seq) + '/legs/' + dutyDay + '/' + legIndex + '/delay', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+  });
+  const data = await readJson(r);
+  if(!r.ok){ if(!recommendationOnly) showToast(data.error || 'Could not review delay'); return null; }
+  return data;
+}
+async function reviewScheduleDelay(seqData, day, legIndex, form){
+  const preview = await requestDelayPreview(seqData.seq, day.duty_day, legIndex, form, false, false);
+  if(!preview) return;
+  showConfirmModal('Authorize Flight Delay', preview.authorization_text, async () => {
+    const saved = await requestDelayPreview(seqData.seq, day.duty_day, legIndex, form, true, false);
+    if(!saved) return;
+    showToast('Flight delayed to ' + saved.new_dep_local + ' local · ' + saved.delay_code + ' ' + saved.delay_code_alpha);
+    const r = await fetch('/pbs/sequences/' + encodeURIComponent(seqData.seq));
+    const refreshed = await readJson(r);
+    if(!r.ok){ initPairingView(); return; }
+    const refreshedDay = (refreshed.duty_days || []).find(d => d.duty_day === day.duty_day);
+    const refreshedLeg = refreshedDay && (refreshedDay.legs || [])[legIndex];
+    if(_delayFormOpen){ _delayFormOpen.remove(); _delayFormOpen = null; }
+    openRecovery(refreshed, refreshedDay, legIndex, refreshedLeg, saved.new_dep_local);
+  }, () => {}, 'Authorize', 'Cancel');
+}
+
 // Editing a leg within a pairing — swap its destination (and optionally
 // flight number), recomputed/re-validated server-side. Legs are contiguous,
 // so editing one truncates the pairing at that point (see pairing_edit.py);
@@ -10253,12 +10878,15 @@ const _REC_KINDS = [
   ['cancelled',      'Cancelled',      'This leg is not operating'],
 ];
 
-function openRecovery(seqData, day, legIndex, leg){
+function openRecovery(seqData, day, legIndex, leg, authorizedAt){
   invalidateRecovery();
   _recSeq = seqData;
   _recDay = day ? day.duty_day : null;
   _recLegIndex = (legIndex === null || legIndex === undefined) ? null : legIndex;
   _recKind = 'late_departure';
+  if(authorizedAt && _recDay !== null && _recLegIndex !== null){
+    recoveryDraft().at = authorizedAt;
+  }
   showView('recovery');
   renderRecovery();
 }
@@ -10515,6 +11143,7 @@ function _recOptionRow(o, label, onPick){
   const desc = document.createElement('div');
   desc.className = 'desc';
   const bits = [o.dep_local + ' - ' + o.arr_local];
+  if(o.cci_delay_minutes) bits.push('CCI +' + o.cci_delay_minutes + ' min');
   if(o.after_rest) bits.push('next duty day');
   else bits.push('leg ' + o.legs_today + ' of the day');
   bits.push(o.fdp_used.toFixed(1) + 'h of ' + o.fdp_cap.toFixed(1) + 'h FDP');
@@ -10614,6 +11243,7 @@ function renderRecoveryStep(d){
       const desc = document.createElement('div');
       desc.className = 'desc';
       desc.textContent = t.dep_local + ' - ' + t.arr_local + (t.after_rest ? '   after rest' : '');
+      if(t.cci_delay_minutes) desc.textContent += '   CCI +' + t.cci_delay_minutes + ' min';
       left.appendChild(code); left.appendChild(desc);
       row.appendChild(left);
       built.appendChild(row);
@@ -10654,16 +11284,18 @@ function renderRecoveryStep(d){
     results.appendChild(done);
   }
 
-  // The ways home. First card, because on a cancellation or a diversion
-  // that is the question being asked — and more than one answer, because
-  // the direct flight home is only right if you did not want the flying.
+  // Complete recoveries, with earlier returns and simpler connections first.
   if(d.route_home && d.route_home.length){
     const onTime = d.route_home.filter(o => o.extra_days === 0).length;
-    const panel = _recPanel('Return to Base · ' + d.domicile,
+    const panel = _recPanel('Suggested Recoveries · ' + d.domicile,
       onTime ? (onTime + (onTime === 1 ? ' way' : ' ways') + ' home by day '
                 + d.route_home[0].original_days + ', the trip\u2019s own last day')
-             : ('Nothing gets home by day ' + d.route_home[0].original_days
+             : ('No route found home by day ' + d.route_home[0].original_days
                 + ' · Additional trip days shown below'));
+    const searchNote = document.createElement('p');
+    searchNote.className = 'recovery-context-note';
+    searchNote.textContent = 'Earlier returns and fewer connections first. Suggestions are not exhaustive; you can also choose individual flights below.';
+    panel.appendChild(searchNote);
     d.route_home.forEach(opt => {
       const row = document.createElement('div');
       row.className = 'doc-row';
@@ -10749,6 +11381,7 @@ function renderRecoveryStep(d){
       desc.className = 'desc';
       desc.textContent = l.dep_local + ' - ' + l.arr_local
         + (l.after_rest ? '   after rest' : '')
+        + (l.cci_delay_minutes ? ('   CCI +' + l.cci_delay_minutes + ' min') : '')
         + (l.instead_of ? ('   in place of ' + l.instead_of) : '');
       left.appendChild(code); left.appendChild(desc);
       row.appendChild(left);
@@ -10778,8 +11411,10 @@ function renderRecoveryStep(d){
   if(pl){
     const panel = _recPanel('Next Planned Flight', '');
     if(pl.as_planned.legal){
-      panel.appendChild(_recOptionRow(pl.as_planned, 'fly it',
-        () => pickRecoveryStep(pl.index, pl.as_planned.after_rest)));
+      panel.appendChild(_recOptionRow(pl.as_planned,
+        pl.as_planned.cci_delay_minutes ? ('CCI +' + pl.as_planned.cci_delay_minutes + ' min') : 'fly it',
+        () => pickRecoveryStep(pl.index, pl.as_planned.after_rest,
+                               pl.as_planned.cci_delay_minutes || 0)));
     } else {
       const why = document.createElement('div');
       why.style.cssText = 'padding:10px 14px;font-size:12.5px;color:var(--red);line-height:1.5;';
@@ -10826,8 +11461,9 @@ function renderRecoveryStep(d){
   }
 }
 
-function pickRecoveryStep(index, afterRest){
-  _recPicks.push({index: index, after_rest: !!afterRest});
+function pickRecoveryStep(index, afterRest, cciDelayMinutes=0){
+  _recPicks.push({index: index, after_rest: !!afterRest,
+                  cci_delay_minutes: cciDelayMinutes || 0});
   loadRecoveryStep();
 }
 

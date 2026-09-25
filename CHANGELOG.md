@@ -1,11 +1,76 @@
 # Change log
 
+## 2026-09-25 — Authorize short delays from Schedule and keep recovery on the same day
+
+- `pairing_edit.py`, `pairing_engine.py`, and `server.py`: separate the pairing builder's three-minute scheduling tolerance from operational recovery MCT. Pairing construction uses 27 minutes for a nominal 30-minute connection and 57 minutes for a nominal 60-minute mainline international arrival; regional international arrivals retain the shorter rule. CCI evaluates the full MCT and applies only the required delay, capped at 15 minutes. An explicitly authorized estimate is treated as the planned recovery occurrence instead of rolling the published network flight forward 24 hours.
+- `server.py` and new `delay_codes.py`: add a visible Delay action to each Schedule flight row. The form calculates a minimum crew-connection delay, defaults to IATA code 95 RC, previews the exact `HHMM to HHMM L / HHMM to HHMM Z` authorization, and saves only after explicit authorization. The sequence leg and any generated `Leg` record permanently retain status, estimate, numeric/two-letter code, reason, author, timestamp and append-only history; later flight generation inherits these fields, and stale release cache is removed. Recovery opens only after the write succeeds. The catalog follows standard IATA AHM 730/731 codes rather than copying an incomplete third-party flash-card list. No schema migration is required because both records already use JSON data.
+- `tests/test_recovery_routes.py`: cover the reported Day 5 MIA–AUS–MEX–AUS case. A 14:39 arrival followed by flight 1586 at 15:00 becomes 15:09, completes AUS–MEX–AUS on Day 5 without rest, and rejects a shortfall beyond CCI authority. Add preview/authorization persistence, generated-record synchronization, authorized-recovery-time, and builder-versus-operational-MCT coverage.
+- `README.md`: document the schedule-first authorization workflow, standard-code behavior, durable audit fields, cache invalidation, and required-only CCI delay. The supplied fleet standard-turn matrix is not applied to an arbitrary crew connection without aircraft/tail continuity; this reported case uses the 30-minute crew MCT.
+- Backups: the initial rule-change snapshots are under `.backups/20260925T041428317894Z/`, with follow-up snapshots at `.backups/20260925T041940386196Z/` and `.backups/20260925T042051188700Z/`. The schedule-authorization pre-change versions of `pairing_edit.py`, `server.py`, `tests/test_recovery_routes.py`, `README.md`, and `CHANGELOG.md` are under `.backups/20260925T043328857326Z/`. `delay_codes.py` is new and has no prior version. No database schema or data migration is involved.
+- Validation: all project checks passed: 15 focused recovery tests, the complete Python regression suite, template JavaScript parsing, standalone JavaScript checks, and behavioral browser-script checks. `.backups/20260925T043931580747Z/CHANGELOG.md` preserves the pre-final-validation entry. Roll back by restoring the listed files together and deleting `delay_codes.py`; delay history already authorized in user data is additive and is not automatically removed by code rollback.
+
+## 2026-09-24 — Restore Railway startup after SQLAlchemy 2.1 driver change
+
+- `server.py`: explicitly select the installed `psycopg2` PostgreSQL driver for Railway's generic `postgres://` and `postgresql://` database URLs. This prevents SQLAlchemy 2.1 from selecting the uninstalled `psycopg` v3 driver and crashing every Gunicorn worker at startup.
+- `requirements.txt`: constrain SQLAlchemy to the compatible 2.0 release line as defense against an implicit transitive upgrade changing the database driver again. `upload_pairings.command`: wait for the production `/health` response after deployment and cancel the pairing upload if the service does not become healthy within roughly two minutes.
+- Backups: `.backups/20260924T221216Z/` contains the pre-change `server.py`, `requirements.txt`, `upload_pairings.command`, and `CHANGELOG.md`; `.backups/20260924T221340Z/` preserves the first readiness-check launcher revision; `.backups/20260924T221536Z/` preserves the pre-deployment-result changelog. Restore the four files from the first directory together to roll back. No database schema or data migration is involved.
+- Validation: shell syntax, Python compilation, dependency consistency, scoped whitespace checks, and the full project regression/JavaScript check suite passed. The local environment uses SQLAlchemy 2.0.52 with psycopg2 2.9.12. Railway deployment `13c324d3-6dc3-4de3-b6dc-8ad6d86b06d6` installed SQLAlchemy 2.0.54, started Gunicorn successfully, and returned `status: ok` from `/health` with the production database reachable. The protected pairing-pack import was not rerun because it requires the operator to enter the account password locally.
+
+## 2026-09-24 — Rebuild the WATRS reference guide
+
+- Rebuilt `data/DOCS/NAC_WATRS_REF_GUIDE.pdf` as a compact three-page crew reference plus the existing landscape AIREP form. The operating content follows the supplied POSCON A32F South (Latin) America and WATRS guide (source revision 09 Sep 2021); the visual structure follows the B777 Training Guide reference-card section beginning on PDF page 43 / printed page 41. Sample X marks in the training document are represented as blank crew-use checkboxes.
+- Added `scripts/build_watrs_guide.py` so the PDF can be regenerated consistently; this is a new file with no pre-change version. The supplied B777 guide and `data/DOCS/NAC_AIREP.pdf` were read as references and were not modified.
+- Backups: `.backups/20260924T154707294834Z/` contains the pre-change WATRS PDF and changelog; `.backups/20260924T155020014013Z/` contains the first rebuilt PDF and first builder revision. Restore the original WATRS PDF from the earlier directory to roll back.
+- Validation: reopened the generated four-page PDF, confirmed metadata and page count, extracted and checked the guide text, and rendered all pages at 150 DPI for visual review. No clipped or overlapping text was observed; the first three pages are letter portrait and the appended AIREP is letter landscape. This is a simulator reference based on the dated source and does not replace current company manuals, charts, clearances or NOTAMs.
+- Follow-up visual-match pass: replaced the generic document treatment with the reference guide's Arial Narrow typography, compact two-column page grid, adjoining square section boxes, thin rules, black all-caps title bands, alternating page/department footers, page-one blue reference arrow, and page-three red dashed contingency highlights. Blank crew checkboxes remain blank. Additional pre-change snapshots are under `.backups/20260924T155540621214Z/` and `.backups/20260924T160015056280Z/`.
+- Follow-up density/font correction: body copy now uses true Arial rather than Arial Narrow, with tighter leading, padding and section heights to better match the dense source card. Backup: `.backups/20260924T161203288676Z/`.
+- Final typography adjustment: increased the embedded Arial body weight slightly while retaining the compact line spacing and card geometry. Backup: `.backups/20260924T161417321556Z/`.
+- Screenshot-match correction: removed the non-source arrow and red dashed markup, changed the page title to centered Arial, retained title-case section ribbons, and added matching titles to the remaining guide pages. Backup: `.backups/20260924T161720085744Z/`.
+- Final screenshot review: confirmed the centered title, embedded Arial/Arial Bold fonts, title-case ribbons, blank checkboxes, no arrow and no red annotation markup in the rendered four-page output. Backup: `.backups/20260924T161720085744Z/` remains the rollback point for this pass.
+- Operations/circle-and-tick correction: rebuilt the Operations checklist with the 777-787 reference's dotted-leader structure and added drawn circle-with-slash and circle-with-X waypoint marks to the Oceanic Procedures section. Backup: `.backups/20260924T162244279877Z/`.
+- Final render review: confirmed the 777-787-style Operations density, visible waypoint marks, centered title, Arial fonts and clean page geometry across the four-page output.
+- Leader-row correction: converted the Operations leader rows to generated right-locked dot leaders so Crew List STA and similar values cannot wrap into the left checklist column; increased the leader row spacing to prevent crowding. Backup: `.backups/20260924T165519807064Z/`.
+- Final checklist spacing correction: added one point of baseline separation to regular Operations rows to prevent adjacent labels from touching at print size. Backup: `.backups/20260924T165743830393Z/`.
+
+## 2026-09-23 — MOT anchored to the day's first Fit for Duty signature
+
+- `server.py`: save the first FFD timestamp on each sequence duty day, reuse it for every leg's MOT in Overview and the MOT log, and preserve it across later signatures. Convert the anchor to the first departure airport's timezone, retain first-signature evidence on the leg, and use the dated anchor for the FDP countdown. Update the displayed MOT immediately after signing and show the shared start time in the log. Trip check-in and eFlight Plan signing do not start this clock.
+- Generated PBS legs now retain duty-day identity so repeated flights on different days can have separate anchors; same-flight SimBrief carry-forward retains this identity. `README.md` explains the workflow and legacy limits. New `tests/test_mot_ffd.py` covers shared anchors, independent days, repeated flight numbers, re-signing, legacy timestamps, midnight/timezone conversion, provisional unsigned days and account isolation; no prior version applies to the new test.
+- Backups: `.backups/20260923T211816235277Z/` contains pre-change `server.py`, `README.md` and `CHANGELOG.md`. Restore those files together and remove the new test to roll back. Existing JSON storage is used; no schema migration or bulk data rewrite.
+- Validation: eight targeted FFD/MOT tests passed; full-suite validation pending. HI117's View row was located in the supplied reference screenshots; its full scorecard is not implemented by this change. Legacy overwritten signatures cannot be recovered; older undated duplicate legs retain the existing route-matching fallback. Not deployed.
+
+## 2026-09-22 — Pairing upload deploys recovery fixes first
+
+- `upload_pairings.command`: deploy the current application code and route network to the existing `mobilefos` production service before uploading PBS packs, so pairing-library refreshes also publish recovery and timetable fixes. The existing Python pack uploader remains unchanged.
+- Backup: `.backups/20260922T202226710173Z/upload_pairings.command` and `CHANGELOG.md`.
+- Validation: shell syntax checked; no database/schema change.
+
+## 2026-09-22 — Normalize compact library fleet qualifications
+
+- `server.py`: recovery route loading now normalizes compact library keys such as `320I` and `737D` to the route-network forms `320/I` and `737/D`. This fixes “Nothing can legally be flown” after a cancellation or disruption when the source pairing came from the uploaded library pack.
+- Backup: `.backups/20260922T194748906972Z/server.py` and `CHANGELOG.md`.
+- Validation: Python compilation and recovery tests passed. No database schema change.
+
+## 2026-09-22 — Clear stale active trip after PBS replacement
+
+- `server.py`: full `/import-pbs` uploads now clear `active_seq` when the previously selected sequence is absent from the replacement file, preventing My Trip from continuing to display the old pairing. Existing sequence replacement behavior is unchanged.
+- Backup: `.backups/20260922T191141952593Z/server.py` and `CHANGELOG.md`.
+- Validation: Python compilation and the existing disruption/import regression checks passed. No database schema change.
+
+## 2026-09-22 — Broader, qualification-aware disruption recoveries
+
+- `pairing_edit.py`: replace the active complete-route suggestion search with bounded best-first expansion of individual legal legs and explicit rest choices. Offer up to eight distinct routes, favoring fewer extra duty periods, earlier returns, simpler paths and different connections. Search all next-leg options before display limits; keep cancellation exclusions within the affected duty period. Replay validates submitted picks, starts an unreported duty at the selected flight, and retains home-base time.
+- `server.py`: suggest complete routes for late departures/arrivals as well as cancellations/diversions; carry the original departure-based report after an arrival; preserve duty-day labels after rest; require manual acceptance to end at base. Active recovery preview/acceptance and the older options endpoint use the source pack's operator/fleet: 320/737 `/I` includes domestic; `/D` excludes international. Missing qualification defaults to domestic. Update suggestion wording to describe a non-exhaustive search.
+- `pairing_engine.py`: parameterize network loading and its cache by fleet/operator while preserving default behavior for other callers. `README.md` documents workflow, qualification assumptions and search limits. New `tests/test_recovery_routes.py` covers final-day and early returns, domestic connections, rest, cancellation, qualifications, carried duty state, PHX timetable results, rejected illegal picks and preview/acceptance round trips; no prior file existed before this work.
+- Backups: original versions of all five changed existing files are in `.backups/20260922T183812077574Z/`; intermediate source versions are in `.backups/20260922T184112206368Z/`. Test revisions are in `.backups/20260922T184239368015Z/` and `.backups/20260922T184325729739Z/`. The final changelog validation update also has a timestamped prior snapshot under `.backups/`. Two latest prior versions retained where available. Restore the five original files together and remove the new test to roll back. No database/schema changes.
+- Validation: ten new recovery tests passed, including the current PHX network returning domestic routes and an isolated-account acceptance preserving the original sequence and `/I` qualification. The full regression suite, template/standalone JavaScript checks and scoped whitespace checks passed. Search remains bounded and uses the existing timetable/duty model; the original pairing builder and legacy recovery algorithms are not rewritten. No production deployment or browser visual check performed; unrelated working data and documents remain untouched.
+
 ## 2026-09-22 — iPadOS visual tokens and controls
 
 - `server.py` and `static/overview.css`: replace the former web blue/dark-blue pair with Apple system blue (`#007AFF` in light mode, `#0A84FF` in dark mode), and align grouped backgrounds, labels, separators and inactive colors with iPadOS semantic colors. The stylesheet cache key is now `v=3` so installed/open clients fetch the update.
 - Network Search now uses inset grouped fields, native-sized controls, a filled primary Search action, plain secondary action, focus rings and pressed states. Overview, Schedule check-in and disruption cards share softer grouped-card surfaces and the same semantic tint. Flight-page layout and application behavior are unchanged.
 - Backups: `.backups/20260922T172453340320Z/` contains the pre-change server, stylesheet and changelog; `.backups/20260922T172843828825Z/` contains the later server and changelog snapshot. Restore those files together to roll back.
-- Validation: the full regression suite, template and standalone JavaScript checks, and whitespace checks passed. Disposable browser previews verified Network Search and Overview in light and dark appearances. Changes are local and not deployed; unrelated working files remain untouched.
+- Validation: the full regression suite, template and standalone JavaScript checks, and whitespace checks passed. Disposable browser previews verified Network Search and Overview in light and dark appearances. Commit `adca9f3` was deployed to Railway production as deployment `3d1daa94-d933-4244-bd3d-902124d07165`; Railway reported success and `/health` returned `status: ok`, version `adca9f3`. Unrelated working files remained untouched.
 
 ## 2026-09-21 — Network search and clearer trip check-in
 
@@ -67,3 +132,92 @@
 - Backups: no previous versions exist for these newly created files. No existing application files were edited.
 - Validation: documentation checked against the inspected source and preceding test outputs; no application behavior changed. No new application tests were needed for these documentation additions.
 - Rollback: remove these newly created documentation files if this policy is superseded; preserve any future backup contents.
+# 2026-09-23 — HI117 completed-flight scorecard
+
+- Added HI117 View beneath MOT, completed-flight UTC OUT/IN entry and correction,
+  rolling flight-time totals (7/28/365 days), and recorded available allowance
+  for 672 hours and 365 UTC calendar days. Existing duty/MOT details remain.
+- Files: server.py, README.md, new tests/test_hi117.py (no prior version), this log.
+  Prior existing-file versions: `.backups/20260923T215640956986Z/` with matching paths;
+  two prior versions retained. No database schema change or migration.
+- Completion history is scoped to the pilot, excludes uncompleted/future entries,
+  deduplicates identical flight records, and blocks destructive archive deletion
+  until completion is explicitly cleared. No automatic inference from FFD or plans.
+- Validation: three isolated database/calculation regressions passed, covering
+  rolling boundaries, midnight, duplicates, annual cutoff, exceeded allowance,
+  repeat saves, clearing, invalid/future times, deletion protection and ownership.
+  Full `scripts/check_all.py` regression/template suite passed; template JavaScript
+  was checked again after the final display adjustment. Changed-file whitespace
+  checks passed. Browser visual review was not performed.
+- Limits: manual actual block entry; incomplete history is labelled; 7-day flight
+  time is informational. Cumulative duty/rest and recovery integration are not
+  implemented. No deployment performed. Roll back code using the backup; stored
+  completion JSON is additive and can remain without affecting older code.
+# 2026-09-23 — Automatic minimum turns and deployment
+
+- Added connecting-leg estimates enforcing 30 minutes after inbound arrival in
+  the same duty day, cascading onward while retaining published times. Uses saved
+  SimBrief/operational estimates or recorded completed arrival. Restores independent
+  estimates when inbound improves; preserves completed legs and existing duty anchor.
+- Updated server.py, README.md, CHANGELOG.md and deployment record; backups under
+  `.backups/20260923T221201954744Z/` with matching paths. New turn_times.py,
+  tests/test_turn_times.py and tests/test_turn_integration.py have no prior versions.
+  No database schema migration. Roll back code from backups or prior Railway deployment.
+- Validation: full existing suite and four projection tests passed; two additional
+  isolated database integration tests passed (refresh/restoration and ungenerated
+  projections). Final combined suite passed before deployment.
+- Scope: clock-only undated PBS convention, same duty day, connected stations only;
+  no background monitoring, no external flight-plan changes, no automatic extension
+  of crew limits. HI117 and previous requested local recovery/network fixes included
+  in the deployment bundle; unrelated local documents and PBS files excluded.
+# 2026-09-24 — Production upload retry and launcher maintenance
+
+- Rebuilt the deployment bundle excluding tracked `.backups` content; only
+  application source and explicitly selected updates were uploaded. No backups,
+  local database or credentials were included.
+- Updated upload_pairings.command to include turn_times.py and explicitly target
+  the existing production service/project IDs. Removed automatic new-project
+  acceptance. Backups of launcher, this log and DEPLOYMENT.md are under
+  `.backups/20260924T154004031788Z/` with matching paths.
+- Validation: final full `scripts/check_all.py` passed before upload; launcher
+  shell syntax and actual archive backup exclusion passed. Uploaded source files
+  were compared with tested local files and matched. No database migration.
+- Railway rollout details and verification are recorded in DEPLOYMENT.md.
+  Rollback: previous successful Railway deployment, or restore the launcher backup.
+# 2026-09-24 — Zulu OUT/IN entry and overnight cascade
+
+- Replaced combined date/time pickers with HHMM Zulu fields, UTC dates, Now
+  buttons, overnight date inference, block preview, inline save/error feedback
+  and an affected-leg list. OUT-only saves do not count as completed flying.
+- Extended the 30-minute connection projection across duty days using existing
+  app rest rules and published report/release margins. Long rest absorbs delays;
+  short rest delays the next departure and subsequent connections. Corrections
+  and clearing times recalculate rather than compound delay. Completed legs and
+  first-FFD anchors remain fixed; unsigned reports can follow adjusted departure.
+- Changed server.py, turn_times.py, tests/test_turn_times.py,
+  tests/test_turn_integration.py, README.md and this log. Backups:
+  `.backups/20260924T222435713695Z/` with matching paths. No schema migration.
+- Validation: six pure projection tests and four isolated database integration
+  tests passed, including next-day rest, long layovers, correction/clear, OUT-only
+  and malformed IN. Full suite passed before final styling. Local browser verified
+  2300/0030 overnight inference, 1:30 block preview, successful save and totals.
+- Limits: undated legacy patterns infer calendar alignment; app estimates are
+  not external flight-plan changes or a full legality assessment. Rollback with
+  file backups; additive actual_times JSON is compatible with prior code.
+# 2026-09-24 — Correct home-base versus Zulu cascade error
+
+- Reproduced PHL–SJU 1440 followed by SJU–MIA 3143 with actual OUT 1810Z,
+  IN 2149Z and Central home-base columns. Legacy dep_z/arr_z fields are DHBT/AHBT,
+  not UTC; treating them as UTC added five hours and produced 2319 local.
+- server.py now builds planned instants from airport-local clocks and dated
+  airport timezones. Correct result is SJU OUT 1819 local (2219Z), MIA IN 2119
+  local. Opening an existing flight recalculates stale automatic estimates.
+- Files: server.py, tests/test_turn_integration.py, README.md, CHANGELOG.md,
+  DEPLOYMENT.md. Prior versions: `.backups/20260925T005529124872Z/` matching paths.
+  No schema migration or historical actual-time modification.
+- Validation: exact screenshot regression, repeated saves and stale-estimate
+  repair on page opening; full suite passed before deployment. Railway deployment
+  `55e9fe8a-2a29-44b1-8c3e-55011ca77f18` succeeded; live health confirmed the
+  station-timezone feature marker. Calendar alignment
+  for undated patterns remains inferred. Roll back via prior Railway deployment
+  or local backup; re-open flights to recalculate derived estimates.
