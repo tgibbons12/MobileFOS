@@ -97,3 +97,21 @@
   records were changed. Calculation regression uses the supplied 1607 EDT start.
 - Prior documentation/server snapshots are retained under
   `.backups/20260926T035024588567Z/`. GitHub push remains authentication-blocked.
+
+# Production update — MobileCCI Overview reference match
+
+- Existing `mobilefos` service in Railway project `creative-warmth`, production.
+  Deployment `e01f9ed2-e42c-4f33-8415-cb5f1c5749bd` reported SUCCESS.
+- Uploaded a clean Git archive of commit `0e660fdfddebb6f1d732df1aa5529a9171b60b40`.
+  Tracked backup material and all unrelated uncommitted document, pairing-pack,
+  route-data, spreadsheet and editor changes were excluded. Uploaded `server.py`
+  SHA-256: `6eaad8a27c9265b96190164be516017d7b794252c6fb793a20143fb319872d71`.
+- Public `/health` returned HTTP 200 with `status: ok`, version `0e660fd`, all five
+  existing feature markers, and 60 archived legs. No schema migration, production
+  variable change, pairing upload, or authenticated user-data mutation occurred.
+- Full local project checks passed before upload. Live verification covered Railway
+  deployment status and the public health/version response; no authenticated
+  production UI or physical-iPad visual workflow was exercised.
+- Previous successful deployment `3d72547c-22f1-4db0-b1d4-875608264c10` is the
+  rollback point. Pre-record `DEPLOYMENT.md` and `CHANGELOG.md` are backed up under
+  `.backups/20260927T010151824864000Z/`.

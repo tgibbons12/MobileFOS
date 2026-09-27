@@ -267,3 +267,8 @@
   and standalone JavaScript parsing, and browser-script behavior checks. Visual
   requirements were compared against the supplied screenshots; no physical-iPad
   or authenticated production visual pass was performed.
+- Railway deployment `e01f9ed2-e42c-4f33-8415-cb5f1c5749bd` succeeded from the
+  clean `0e660fd` archive. Public health returned version `0e660fd`, status `ok`,
+  all existing feature markers, and 60 archived legs. The prior deployment
+  `3d72547c-22f1-4db0-b1d4-875608264c10` is the rollback point. Deployment-record
+  backups are under `.backups/20260927T010151824864000Z/`.
