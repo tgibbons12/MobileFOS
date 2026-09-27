@@ -84,3 +84,16 @@
   `537cdbcc-40a1-4d8e-8b1b-786322e5aea1` (contains the previous timezone bug).
 - Live verification was health/status only; authenticated flight behavior was
   verified against an isolated local test database.
+# Production update — dated signed-duty MOT
+
+- Deployment `eae4138d-8839-47ad-9b72-6e9fb0166acb` succeeded on existing mobilefos
+  production. Live health returned HTTP 200 with `dated_signed_mot`, version
+  5933201 and 59 archived legs. No schema migration or signature edits.
+- Deployed committed application source plus the tested MOT correction and
+  explanatory HI117 details. Uncommitted document/PBS changes and backups excluded.
+- Full local suite passed before upload. Server SHA-256:
+  `a6c9cfca73769074e0ecb5d61fe3ac2c97b8829a5f2437cfdbf301022dd8d644`.
+- Live verification was deployment status and health; no authenticated user
+  records were changed. Calculation regression uses the supplied 1607 EDT start.
+- Prior documentation/server snapshots are retained under
+  `.backups/20260926T035024588567Z/`. GitHub push remains authentication-blocked.

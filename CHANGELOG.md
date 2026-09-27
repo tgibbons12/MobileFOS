@@ -221,3 +221,49 @@
   station-timezone feature marker. Calendar alignment
   for undated patterns remains inferred. Roll back via prior Railway deployment
   or local backup; re-open flights to recalculate derived estimates.
+# 2026-09-25 — Dated MOT for signed duties
+
+- Deployed successfully as `eae4138d-8839-47ad-9b72-6e9fb0166acb`; full local
+  suite passed and live health confirmed `dated_signed_mot`. Deployment record
+  updated; prior versions in `.backups/20260926T035024588567Z/`.
+
+- Replaced signed-duty scheduled-slack MOT with a count-back from the immutable
+  first FFD plus unaugmented Table B allowance. Uses actual/current estimated
+  blocks and 30-minute turns; final IN is the FDP endpoint. Station timezone/date
+  and Zulu are explicit. HI117 exposes the start, allowance, deadline and assumptions.
+- Daily Table A overrun suppresses the displayed time. The distinct 2300 Table B
+  row is handled in this calculation. Unsigned pairing estimates remain provisional.
+- Changed server.py, README.md and CHANGELOG.md; backups under
+  `.backups/20260925T232707808172Z/`. New tests/test_mot_absolute.py has no prior
+  version. No schema migration or edit to stored signatures.
+- Verified MIA–AUS–MEX–AUS starting 2026-09-25 2007Z: 12-hour FDP ends Sep 26
+  0807Z; final 2:13 block gives 0554Z / Sep 25 2354 CST latest OUT. Different
+  published duty totals do not move that limit. Eight first-FFD regressions passed.
+- Limits: assumes home-base acclimation, unaugmented operation and 30-minute
+  turns, not full contractual/reserve/extension/cumulative-duty legality. Uses
+  existing recorded FFD as the user's requested report proxy. Roll back code from
+  backups; no history migration required. GitHub push remains authentication-blocked.
+
+# 2026-09-26 — Match MobileCCI Overview flight-card references
+
+- `server.py`: show the mapped two-letter carrier IATA designator in flight tabs,
+  convert ICAO-enriched stations back to three-letter IATA codes on the flight
+  card, and render current/original card clocks in 12-hour time with AM/PM. Flight
+  tabs now use regular/medium rather than bold text.
+- The Mandatory Off Time value now sits at the right of its header in the compact
+  `HH:MM (L)` form. The full dated timezone/Zulu calculation remains available in
+  **HI117 → View**. HI117 labels render in normal dark text and its View action in
+  blue. `README.md` documents the compact-versus-detailed presentation.
+- Added `tests/test_mobilecci_reference.py` for airline/airport identifiers, clock
+  conversion, font weights, scorecard colors, and MOT card structure. This file
+  was new and had no pre-creation version; its first revision is preserved under
+  `.backups/20260927T005052565136000Z/tests/`.
+- Backups: pre-change `server.py`, `README.md`, and `CHANGELOG.md` are under
+  `.backups/20260927T004837585315000Z/`. No database schema or stored data changed.
+  Roll back by restoring those three files and removing the new test.
+- Validation: scoped whitespace checks and Python compilation passed; four new
+  reference-format tests, the dated-MOT test, and eight first-FFD/MOT regressions
+  passed. The full project check suite passed, including all Python tests, template
+  and standalone JavaScript parsing, and browser-script behavior checks. Visual
+  requirements were compared against the supplied screenshots; no physical-iPad
+  or authenticated production visual pass was performed.

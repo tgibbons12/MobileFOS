@@ -61,6 +61,17 @@ _AIRPORT_TZ = airportsdata.load("ICAO")
 # keeping a second, driftable copy here.
 _IATA_TO_ICAO = {iata: icao for icao, iata in AIRLINE_IATA.items()}
 
+
+def _display_airline_iata(code):
+    """Two-letter carrier designator for pilot-facing flight labels.
+
+    PBS stores the pack operator as an ICAO-style three-letter code even
+    though the field inherited the name ``airline_iata``. MobileCCI's leg
+    tabs use the public two-letter IATA designator instead.
+    """
+    code = (code or "").strip().upper()
+    return AIRLINE_IATA.get(code, code)
+
 # PBS station codes are 3-letter IATA (e.g. LAX); SimBrief's orig/dest params
 # need the 4-letter ICAO identifier instead. Lazily built from OurAirports'
 # public airports.csv (CC0) and disk-cached for a week; falls back to {} on
@@ -146,6 +157,22 @@ def _airport_icao(code):
         return code
     found = _load_iata_to_icao_airports().get(code)
     return found or _bundled_iata_to_icao_airports().get(code, code)
+
+
+def _airport_iata(code):
+    """Pilot-facing three-letter station code from IATA or ICAO input."""
+    code = (code or "").strip().upper()
+    if len(code) == 3:
+        return code
+    record = _AIRPORT_TZ.get(code) or {}
+    iata = (record.get("iata") or "").strip().upper()
+    if iata:
+        return iata
+    # airportsdata covers normal US airports, but retain the useful ICAO
+    # fallback for a locally supplied station absent from that dataset.
+    if len(code) == 4 and code.startswith("K"):
+        return code[1:]
+    return code
 
 
 # PBS's equipment codes are keyed by exact sub-fleet code, not a shared
@@ -261,7 +288,7 @@ def _station_time_html(pairing_sched, current_sched, est):
     minutes_late = _minutes_late(pairing_sched, shown) if (pairing_sched and shown) else None
     late = bool(minutes_late and minutes_late > 0)
     css_class = "est-time late" if late else "est-time"
-    html_out = f'<span class="{css_class}">{html.escape(shown)}</span>'
+    html_out = f'<span class="{css_class}">{html.escape(_clock_12h(shown))}</span>'
     # Always render the second line when a pairing time exists — even when
     # it matches (on time) — instead of only when it differs. A card that
     # sometimes has one line and sometimes two threw off vertical alignment
@@ -269,8 +296,21 @@ def _station_time_html(pairing_sched, current_sched, est):
     # values actually diverge.
     if pairing_sched:
         superseded = " superseded" if shown != pairing_sched else ""
-        html_out += f'<span class="sched-time{superseded}">{html.escape(pairing_sched)}</span>'
+        html_out += f'<span class="sched-time{superseded}">{html.escape(_clock_12h(pairing_sched))}</span>'
     return html_out
+
+
+def _clock_12h(value):
+    """Convert an HH:MM flight-card clock to MobileCCI's h:MM AM/PM."""
+    value = (value or "").strip()
+    try:
+        hour, minute = (int(part) for part in value.split(":"))
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError
+    except (ValueError, TypeError):
+        return value
+    suffix = "AM" if hour < 12 else "PM"
+    return f"{hour % 12 or 12}:{minute:02d} {suffix}"
 
 
 def _fmt_display_date(mmddyy):
@@ -1285,7 +1325,7 @@ def _decorate_sequence(seq, operator_iata):
     /pbs/sequences/<seq> and the pack sequence-detail route both return."""
     out = dict(seq)
     out["operator"] = _IATA_TO_ICAO.get(operator_iata, operator_iata)
-    out["operator_iata"] = operator_iata
+    out["operator_iata"] = _display_airline_iata(operator_iata)
     # Real calendar-day span — see _summarize_sequence's own "days" field
     # and pbs_parser.sequence_calendar_days for why this isn't just
     # len(duty_days) (a 24+ hour layover can hide a whole dead day).
@@ -2360,6 +2400,73 @@ def _day_report_override(day, row_for_leg):
     return pbs_parser.shifted_report_for_day(day, actual[:4], duty_started)
 
 
+def _signed_mot_details(seq, day, index, groups):
+    """Dated latest OUT, counting remaining blocks/turns back from final IN."""
+    from zoneinfo import ZoneInfo
+    legs = day.get("legs") or []
+    dn = day["duty_day"]
+    rows = [(groups.get((dn, i)) or [None])[-1] for i in range(len(legs))]
+    start = _day_ffd_start(day, [r for r in rows if r])
+    if not start or not legs:
+        return None
+    def zone(station):
+        name = (_AIRPORT_TZ.get(_airport_icao(station)) or {}).get("tz")
+        return ZoneInfo(name) if name else None
+    first_zone = zone(legs[0].get("origin", ""))
+    display_zone = zone(legs[index].get("origin", ""))
+    if not first_zone or not display_zone:
+        return None
+    base = _seq_pack_meta(seq).get("base") or ""
+    base_zone = zone(base)
+    if base_zone:
+        local_start = start.astimezone(base_zone)
+        report_hour = local_start.hour + local_start.minute / 60
+    else:
+        # Legacy pairing clocks give the base-versus-origin offset.
+        local_start = start.astimezone(first_zone)
+        report_hour = local_start.hour + local_start.minute / 60
+        if day.get("report_hbt") and day.get("report"):
+            report_hour += pbs_parser._hhmm_to_dec(day["report_hbt"]) - pbs_parser._hhmm_to_dec(day["report"])
+    # FAR Table B has a distinct 2300 row absent from the legacy engine.
+    segments = len(legs)
+    limit = ([10, 10, 10, 9, 9, 9, 9][min(segments, 7)-1]
+             if report_hour % 24 >= 23 else pairing_engine.table_b(report_hour, segments))
+    deadline = start + timedelta(hours=limit)
+    blocks = []
+    for leg, row in zip(legs, rows):
+        data = row.data if row else {}
+        actual = data.get("completed_flight") or {}
+        out, incoming = _ffd_instant(actual.get("out")), _ffd_instant(actual.get("in"))
+        if out and incoming and incoming > out:
+            blocks.append(round((incoming-out).total_seconds()/60))
+            continue
+        origin_zone, dest_zone = zone(leg.get("origin", "")), zone(leg.get("destination", ""))
+        dep = turn_times.minutes(data.get("est_out") or data.get("sched_out") or leg.get("dep_local"))
+        arr = turn_times.minutes(data.get("est_in") or data.get("sched_in") or leg.get("arr_local"))
+        if origin_zone is None or dest_zone is None or dep is None or arr is None:
+            return None
+        out = start.astimezone(origin_zone).replace(hour=dep//60, minute=dep%60, second=0, microsecond=0)
+        incoming = start.astimezone(dest_zone).replace(hour=arr//60, minute=arr%60, second=0, microsecond=0)
+        blocks.append(round((incoming.astimezone(timezone.utc)-out.astimezone(timezone.utc)).total_seconds()/60) % 1440)
+    remaining = sum(blocks[index:]) + 30 * max(0, len(legs)-index-1)
+    latest = deadline - timedelta(minutes=remaining)
+    local = latest.astimezone(display_zone)
+    total_block = sum(blocks)
+    block_limit = pairing_engine.table_a(report_hour)*60
+    display = local.strftime("%H:%M %Z · %b %d") + " / " + latest.strftime("%H:%MZ")
+    overview_display = local.strftime("%H:%M (L)")
+    if total_block > block_limit:
+        display = "Flight-time limit exceeded"
+        overview_display = display
+    return dict(mot_display=display, mot_overview_display=overview_display,
+                duty_started_at=start.isoformat(),
+                duty_start_display=start.astimezone(first_zone).strftime("%b %d %H:%M %Z") + " / " + start.strftime("%H:%MZ"),
+                fdp_deadline=deadline.isoformat(), fdp_limit_hours=limit,
+                deadline_display=deadline.strftime("%b %d %H:%MZ"),
+                remaining_minutes=remaining, planned_block_minutes=total_block,
+                flight_limit_minutes=block_limit)
+
+
 def _flight_time_scorecard(rows, now=None):
     """Recorded operating block only; intersect flights with rolling windows."""
     now = now or datetime.now(timezone.utc)
@@ -2452,10 +2559,12 @@ def sequence_mot_log(seq_number):
         for i, leg in enumerate(day.get("legs") or []):
             row = _row_for(leg)
             mot = pbs_parser.mot_for_leg(day, i, report_override=shifted)
+            details = _signed_mot_details(seq, day, i, rows_by_key)
             legs_out.append({
                 "duty_day": day["duty_day"], "da": leg.get("da"), "flight_number": leg.get("flight_number"),
                 "origin": leg.get("origin"), "destination": leg.get("destination"),
-                "mot_display": _mot_display(mot or "", leg.get("origin") or "", current_user.timezone),
+                "mot_display": details["mot_display"] if details else _mot_display(mot or "", leg.get("origin") or "", current_user.timezone),
+                "mot_basis": details,
                 "fdp_remaining": fdp_remaining,
                 "generated": row is not None,
                 "signed_at": (row.data.get("ffd_signed_at") if row else "") or "",
@@ -4268,6 +4377,10 @@ def sign_leg(leg_id):
         report = _day_report_override(day, lambda leg: None)
         mot = pbs_parser.mot_for_leg(day, index, report_override=report)
         response["mot_display"] = _mot_display(mot or "", row.data.get("origin", ""), current_user.timezone)
+        details = _signed_mot_details(seq, day, index, _mot_rows_for_sequence(seq))
+        if details:
+            response["mot_display"] = details["mot_display"]
+            response["mot_overview_display"] = details["mot_overview_display"]
     return jsonify(response)
 
 
@@ -4919,7 +5032,7 @@ def health():
     # Unauthenticated (Railway healthcheck) — a DB-wide count, not scoped to
     # any one pilot, just proves the process is up and the DB is reachable.
     return jsonify({"status": "ok", "version": APP_VERSION, "archived_legs": Leg.query.count(),
-                    "features": ["hi117_completed_flights", "minimum_turn_30", "zulu_times_overnight_cascade", "station_timezone_cascade"]})
+                    "features": ["hi117_completed_flights", "minimum_turn_30", "zulu_times_overnight_cascade", "station_timezone_cascade", "dated_signed_mot"]})
 
 
 @app.route("/settings/simbrief-user", methods=["POST"])
@@ -5351,6 +5464,8 @@ def render_fos_html(leg, default_view=""):
     ctx["leg_id"] = str(leg.get("id", ""))
     ctx["origin_icao"] = _airport_icao(ctx.get("origin", ""))
     ctx["destination_icao"] = _airport_icao(ctx.get("destination", ""))
+    ctx["origin_display"] = _airport_iata(ctx.get("origin", ""))
+    ctx["destination_display"] = _airport_iata(ctx.get("destination", ""))
     # pairing_sched_out/in (frozen at PBS import) is the strikethrough
     # baseline; sched_out/in (overwritten by any later source) is the best
     # currently-known schedule; est_out/in (a live SimBrief estimate) wins
@@ -5369,7 +5484,7 @@ def render_fos_html(leg, default_view=""):
     # fallback when SimBrief never reported an IATA code (fetch_ofp_leg_
     # fields' comment on why that happens), and a bare flight number is
     # the last resort for a leg with no known operator at all.
-    _airline_prefix = ctx.get("airline_iata") or ctx.get("airline_icao") or ""
+    _airline_prefix = _display_airline_iata(ctx.get("airline_iata") or ctx.get("airline_icao") or "")
     ctx["flight_designator"] = f"{_airline_prefix} {ctx.get('flight_number', '')}".strip() if _airline_prefix else ctx.get("flight_number", "")
     ctx["fleet_type_icao"] = _fleet_type_icao(ctx.get("fleet_type", ""))
     # Overview shows two parallel readings of the same aircraft: Fleet Type
@@ -5450,6 +5565,7 @@ def render_fos_html(leg, default_view=""):
     # leg planned later pushes report, and every MOT in that day, later
     # with it — which is the whole point of the number.
     _mot = ctx.get("mot") or ""
+    _mot_details = None
     try:
         _seq = next((x for x in _pbs_sequences() if x["seq"] == ctx.get("seq")), None)
         _row = _get_leg_row(ctx.get("id")) if ctx.get("id") else None
@@ -5466,9 +5582,12 @@ def render_fos_html(leg, default_view=""):
                     _shift = _day_report_override(
                         _day, lambda l: (_rows.get((_dd, next(i for i, candidate in enumerate(_day["legs"]) if candidate is l))) or [None])[-1])
                     _mot = pbs_parser.mot_for_leg(_day, _li, report_override=_shift) or _mot
+                    _mot_details = _signed_mot_details(_seq, _day, _li, _rows)
     except Exception as e:
         LOG.warning(f"Could not recompute MOT for leg {ctx.get('id')}: {e}")
     ctx["mot_display"] = _mot_display(_mot, ctx.get("origin") or "", current_user.timezone)
+    if _mot_details:
+        ctx["mot_display"] = _mot_details["mot_overview_display"]
     ctx["timezone_options"] = _timezone_options_html(current_user.timezone)
     ctx["ofp_format_options"] = _select_options_html(
         [("auto", "Follow the operator")]
@@ -6372,8 +6491,8 @@ if (window.matchMedia) {
   .flight-card-dur .dur-chevron{width:11px;height:11px;color:var(--inactive);flex:0 0 auto;}
   .pill-strip{display:flex;gap:8px;overflow-x:auto;padding:8px 0 12px;scrollbar-width:none;}
   .pill-strip::-webkit-scrollbar{display:none;}
-  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:14px;font-weight:600;padding:8px 17px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
-  .leg-pill.selected{background:var(--blue);color:#fff;font-weight:700;}
+  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:14px;font-weight:400;padding:8px 17px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
+  .leg-pill.selected{background:var(--blue);color:#fff;font-weight:500;}
   .split{display:flex;gap:0;align-items:flex-start;}
   .split-left{flex:0 0 auto;width:340px;display:flex;flex-direction:column;gap:20px;min-width:0;}
   .split-right{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;margin-left:44px;}
@@ -6381,10 +6500,11 @@ if (window.matchMedia) {
   .panel-card-hdr{padding:16px 18px 13px;font-size:19px;font-weight:700;color:var(--value);background:var(--card);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;}
   .lead-icon{width:19px;height:19px;color:var(--label);flex:0 0 auto;}
   .mot-row{padding:14px 17px;display:flex;justify-content:space-between;align-items:center;}
-  .mot-time{font-size:18px;font-weight:700;}
+  .mot-time{font-size:18px;font-weight:500;}
   .mot-scorecard{padding:12px 17px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;color:var(--inactive);}
-  .mot-scorecard .code{font-weight:700;font-size:15px;color:var(--inactive);}
-  .mot-scorecard .desc{font-size:13px;color:var(--inactive);}
+  .mot-scorecard .code{font-weight:700;font-size:15px;color:var(--value);}
+  .mot-scorecard .desc{font-size:13px;color:var(--value);}
+  .mot-scorecard .back-link{color:var(--blue);font-weight:500;}
   .actual-time-form{max-width:660px;padding:20px 17px;}
   .actual-time-form label{display:block;font-size:12px;font-weight:600;color:var(--label);}
   .actual-time-form input{display:block;box-sizing:border-box;width:100%;height:46px;margin-top:6px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--value);font:inherit;font-size:17px;}
@@ -6843,14 +6963,14 @@ if (window.matchMedia) {
             <div class="flight-card">
               <div class="station">
                 <div class="station-date">$dep_date_display</div>
-                <div class="station-code">$origin</div>
+                <div class="station-code">$origin_display</div>
                 <div>$dep_time_html</div>
                 <div class="station-gate" id="ov-dep-gate">$dep_gate</div>
               </div>
               <div class="flight-card-dur"><svg class="dur-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg><span>$flight_time_display</span><svg class="dur-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></div>
               <div class="station dest">
                 <div class="station-date">$arr_date_display</div>
-                <div class="station-code">$destination</div>
+                <div class="station-code">$destination_display</div>
                 <div>$arr_time_html</div>
                 <div class="station-gate" id="ov-arr-gate">$arr_gate</div>
               </div>
@@ -6894,8 +7014,7 @@ if (window.matchMedia) {
             </div>
           </div>
           <div class="panel-card">
-            <div class="panel-card-hdr">Mandatory Off Time</div>
-            <div class="mot-row" style="cursor:pointer;" onclick="showMotLog()"><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
+            <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory Off Time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
             <div class="mot-scorecard"><div><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
           </div>
           <div class="panel-card">
@@ -8975,6 +9094,12 @@ async function showMotLog(notice=''){
         anchor.textContent = leg.duty_started_at
           ? ('Duty clock started with first FFD: ' + new Date(leg.duty_started_at).toLocaleString())
           : 'No FFD signature recorded for this day; MOT is provisional.';
+        if(leg.mot_basis){
+          const basis = leg.mot_basis;
+          anchor.textContent = 'First FFD: ' + basis.duty_start_display + ' · ' + basis.fdp_limit_hours +
+            'h FDP · Final IN deadline: ' + basis.deadline_display +
+            '. Each MOT counts back remaining block time and 30-minute turns. Home-base acclimation assumed; no extension.';
+        }
         body.appendChild(anchor);
       }
       const row = document.createElement('div');
@@ -9095,9 +9220,9 @@ async function submitSignature(){
     btn.disabled = false;
     if(!r.ok){ el.textContent = data.error || 'Sign failed'; el.style.color = '#c0392b'; return; }
     _applySignedRow(_signKind, data.signed_by, data.signed_at);
-    if(data.mot_display){
+    if(data.mot_overview_display || data.mot_display){
       const mot = document.getElementById('overview-mot-time');
-      if(mot) mot.textContent = data.mot_display;
+      if(mot) mot.textContent = data.mot_overview_display || data.mot_display;
     }
     if(_signKind === 'ffd'){
       // The signature itself always persists server-side (sign_leg sets

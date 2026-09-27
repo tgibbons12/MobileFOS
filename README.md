@@ -82,6 +82,22 @@ Do not use this helper for database backups. A consistent database backup and a 
 See `CHANGELOG.md` for completed work and `IMPROVEMENTS.md` for the remaining roadmap.
 # HI117 completed-flight scorecard
 
+For signed duty days, MOT is a dated latest OUT calculated backward from the
+first-FFD instant plus the unaugmented Table B allowance. It subtracts remaining
+actual/current estimated blocks and 30-minute connecting turns, ending at final
+IN (not post-flight release). Home-base acclimation and no extension are assumed.
+It displays departure-airport timezone/date and Zulu together. HI117 shows the
+first FFD in the first airport's timezone and Zulu, FDP allowance and final-IN
+deadline. Daily flight time over Table A suppresses the time with an exceeded
+message. This is still not a full regulatory/contractual legality assessment.
+Unsigned days retain the provisional published-pairing calculation.
+
+The Overview card intentionally keeps the reference application's compact
+`HH:MM (L)` presentation. Open **HI117 → View** for the dated timezone/Zulu
+value and calculation basis. Overview flight tabs use the carrier's two-letter
+IATA designator, station cards use three-letter IATA codes, and card clocks use
+12-hour time with AM/PM.
+
 ### Automatic 30-minute turns
 
 The pairing's `DLCL/DHBT` and `ALCL/AHBT` columns are local/home-base clocks.
