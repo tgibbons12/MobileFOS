@@ -292,5 +292,8 @@ class AvioFlight(db.Model):
     sched_date = db.Column(db.String(24))
     sched_time = db.Column(db.String(8))
     html = db.Column(db.Text, nullable=False)
+    # The parsed SimBrief plan behind `html`, which the Aviobook screens
+    # (fuel, navlog, briefing) read from.
+    ofp = db.Column(db.JSON)
     created_at = db.Column(db.DateTime(timezone=True), default=_now, index=True)
     opened_at = db.Column(db.DateTime(timezone=True), default=_now)

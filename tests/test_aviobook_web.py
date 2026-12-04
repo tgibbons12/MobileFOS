@@ -1,4 +1,5 @@
 """Aviobook at /avio: own screens, MobileCCI's accounts, legs and database."""
+import base64
 import os
 import re
 import sys
@@ -80,10 +81,11 @@ class AviobookWeb(unittest.TestCase):
 
     def test_open_cci_leg_in_aviobook(self):
         leg_id = self._leg('NJT101-1', 'KBNA', 'KCXO')
-        self.assertIn(f'openLeg({leg_id}', self.c.get('/avio/').get_data(as_text=True))
+        self.assertIn(f'href="/avio/leg/{leg_id}"', self.c.get('/avio/').get_data(as_text=True))
         with patch.object(render, 'fetch_xml_from_api', return_value=XML):
             r = self.post(f'/avio/leg/{leg_id}')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['ofp_url'], f'/avio/leg/{leg_id}/ofp')
         with server.app.app_context():
             self.assertEqual(AvioFlight.query.filter_by(leg_id=leg_id).count(), 1)
 
@@ -130,6 +132,91 @@ class AviobookWeb(unittest.TestCase):
         r = self.post(f'/avio/leg/{leg_id}/release', json={'cached_only': True})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         self.assertTrue(r.get_json()['cached'])
+
+
+    def _loaded_leg(self):
+        leg_id = self._leg('NJT101-1', 'KBNA', 'KCXO')
+        with patch.object(render, 'fetch_xml_from_api', return_value=XML):
+            self.assertEqual(self.post(f'/avio/leg/{leg_id}').status_code, 200)
+        return leg_id
+
+    def test_screens_render_for_a_leg(self):
+        leg_id = self._loaded_leg()
+        pages = {
+            f'/avio/leg/{leg_id}': ['Fit for duty', 'Generate release', 'FLIGHTS'],
+            f'/avio/leg/{leg_id}/ofp': ['Fuel', 'Weights', 'MAX PLND', 'Preflight Reference'],
+            f'/avio/leg/{leg_id}/navlog': ['FOB', 'class="fix"'],
+            f'/avio/leg/{leg_id}/packet': ['No release for'],
+            f'/avio/leg/{leg_id}/briefing': ['Schedule', 'Dispatch', 'Route', 'Crew'],
+            f'/avio/leg/{leg_id}/briefing/flightbox': ['No messages'],
+            f'/avio/leg/{leg_id}/briefing/weather': ['notam-sub-section'],
+            f'/avio/leg/{leg_id}/briefing/notams': ['NOTAM'],
+            f'/avio/leg/{leg_id}/briefing/atc': ['(FPL-'],
+            f'/avio/leg/{leg_id}/briefing/bookmarks': ['No bookmarks'],
+            '/avio/pairings': ['PAIRINGS'],
+            '/avio/': ['KBNA', 'Load OFP'],
+        }
+        for url, needles in pages.items():
+            r = self.c.get(url)
+            self.assertEqual(r.status_code, 200, url)
+            page = r.get_data(as_text=True)
+            for needle in needles:
+                self.assertIn(needle, page, url)
+        self.assertEqual(self.c.get(f'/avio/leg/{leg_id}/briefing/nope').status_code, 404)
+
+    def test_leg_screens_are_private(self):
+        leg_id = self._loaded_leg()
+        other = AviobookWeb()
+        other.setUp()
+        for url in (f'/avio/leg/{leg_id}', f'/avio/leg/{leg_id}/ofp', f'/avio/leg/{leg_id}/briefing',
+                    f'/avio/leg/{leg_id}/doc/rls'):
+            self.assertEqual(other.c.get(url).status_code, 404, url)
+
+    def test_packet_views_only_aviobooks_release(self):
+        leg_id = self._leg('202', 'KBNA', 'KCXO')
+        pdf = base64.b64encode(b'%PDF-1.4 test').decode()
+        with server.app.app_context():
+            db.session.add(ReleaseCache(leg_id=leg_id, filename='x.pdf', payload={
+                'release_format': ['masterlog', 'TPS'], 'generation': 0, 'rls_pdf_b64': pdf}))
+            db.session.commit()
+        self.assertEqual(self.c.get(f'/avio/leg/{leg_id}/doc/rls').status_code, 404)
+        with server.app.app_context():
+            cache = ReleaseCache.query.filter_by(leg_id=leg_id).one()
+            cache.payload = {'release_format': ['jetplan', 'TLR'], 'generation': 2,
+                             'rls_pdf_b64': pdf, 'wb_pdf_b64': pdf}
+            db.session.commit()
+        r = self.c.get(f'/avio/leg/{leg_id}/doc/rls')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, 'application/pdf')
+        self.assertTrue(r.headers['Content-Disposition'].startswith('inline'))
+        self.assertEqual(self.c.get(f'/avio/leg/{leg_id}/doc/fi').status_code, 404)
+        page = self.c.get(f'/avio/leg/{leg_id}/packet/wb').get_data(as_text=True)
+        self.assertIn('Dispatch Release', page)
+        self.assertIn('Takeoff &amp; Landing Report', page)
+        self.assertIn(f'/avio/leg/{leg_id}/doc/wb', page)
+        self.assertIn('data-sign="ffd"', page)
+
+
+    def test_pairings_lists_sequences_and_built_legs(self):
+        from models import PbsImport
+        leg = {'flight_number': '1514', 'origin': 'PHX', 'destination': 'SFO', 'dep_local': '0645',
+               'arr_local': '0832', 'block': '1:47', 'equipment': '320', 'ground': ''}
+        seq = {'seq': '4127', 'positions': ['CA'], 'ops_per_period': 1, 'block': '3:59', 'tpay': '5:00',
+               'tafb': '20:00', 'duty_days': [
+                   {'duty_day': 1, 'report': '0545', 'release': '1714', 'legs': [leg, dict(leg, flight_number='1288', origin='SFO', destination='SEA')]}]}
+        with server.app.app_context():
+            user = User.query.filter_by(username=self.name).one()
+            db.session.add(PbsImport(user_id=user.id, sequences=[seq]))
+            db.session.add(Leg(user_id=user.id, flight_number='1514', dep_date='', data=dict(
+                server.DEFAULT_LEG, flight_number='1514', origin='PHX', destination='SFO', seq='4127',
+                pbs_duty_day=1, pbs_leg_index=0)))
+            db.session.commit()
+        page = self.c.get('/avio/pairings').get_data(as_text=True)
+        self.assertIn('4127', page)
+        self.assertIn('1288', page)
+        self.assertEqual(page.count('>Build<'), 1)
+        self.assertIn('OPEN', page)
+        self.assertIn('[[1, 1]]', page)
 
 
 if __name__ == '__main__':

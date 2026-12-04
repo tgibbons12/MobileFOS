@@ -8,11 +8,17 @@ import importlib
 import logging
 from datetime import datetime, timezone
 
+import base64
+import io
+from datetime import date
+
 from flask import (Blueprint, Response, abort, g, jsonify, redirect,
-                   render_template, request, url_for)
+                   render_template, request, send_file, url_for)
 from flask_login import current_user, login_user, logout_user
 
 from security import safe_login_destination
+
+from . import views
 
 LOG = logging.getLogger("aviobook")
 
@@ -73,9 +79,34 @@ def _norm_flight(value):
     return str(value or "").strip().lstrip("0") or "0"
 
 
-def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generate_release):
+# MobileCCI's bookmark codes for packet documents.
+_BOOKMARK_KINDS = {"EFLIGHT PLAN": "rls", "WBD": "wb", "FI": "fi", "FIL": "fil",
+                   "WX*": "weather", "AL*": "notams", "LOADPLAN": "loadplan",
+                   "FR": "field_report", "CZR": "cabin_zone"}
+
+
+def _leg_sort_key(rec):
+    try:
+        day = datetime.strptime(rec.get("dep_date") or "", "%m/%d/%y").date()
+    except ValueError:
+        day = date.max
+    return (day, rec.get("pairing_sched_out") or rec.get("sched_out") or "")
+
+
+def _minutes(clock):
+    try:
+        h, m = str(clock).split(":")[:2]
+        return int(h) * 60 + int(m)
+    except (TypeError, ValueError):
+        return None
+
+
+def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generate_release,
+             sequences=lambda: [], summarize=lambda s: {}):
+    from models import Message, ReleaseCache
     bp = Blueprint("aviobook", __name__, url_prefix="/avio",
                    template_folder="templates", static_folder="static")
+    bp.add_app_template_filter(views.colon, "colon")
 
     # --- auth: MobileCCI's accounts, Aviobook's own screens --------------
 
@@ -134,17 +165,176 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                .order_by(AvioFlight.opened_at.desc()).first())
         return row.id if row else None
 
+    # --- shared screen context ---------------------------------------------
+
+    def _leg_row(leg_id):
+        row = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+        if not row:
+            abort(404)
+        return row
+
+    def _ofp_for(leg_id):
+        return (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=leg_id)
+                .order_by(AvioFlight.opened_at.desc()).first())
+
+    def _view(row, flight=None):
+        rec = {**(row.data or {}), "id": row.id}
+        cache = ReleaseCache.query.filter_by(leg_id=row.id).first()
+        return views.leg_view(rec, airport_icao, (flight.ofp if flight else None) or {},
+                              views.release_view(cache, RELEASE_CHOICE))
+
+    def _screen(template, module, leg=None, **context):
+        unread = Message.query.filter_by(user_id=current_user.id, acknowledged_at=None).count()
+        nav_leg = leg["id"] if leg else current_user.current_leg_id
+        if nav_leg and not Leg.query.filter_by(id=nav_leg, user_id=current_user.id).first():
+            nav_leg = None
+        return render_template(f"aviobook/{template}.html", module=module, leg=leg,
+                               nav_leg=nav_leg, unread=unread, **context)
+
+    def _make_current(row):
+        if current_user.current_leg_id != row.id:
+            current_user.current_leg_id = row.id
+            db.session.commit()
+
+    # --- flights ----------------------------------------------------------
+
     @bp.route("/")
     def index():
-        flights = (AvioFlight.query.filter_by(user_id=current_user.id)
+        flights = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=None)
                    .order_by(AvioFlight.created_at.desc()).all())
-        opened = {f.leg_id: f.id for f in flights if f.leg_id}
-        legs = [r for r in archive_rows() if not r.get("completed_flight")][:20]
-        for leg in legs:
-            leg["avio_flight_id"] = opened.get(leg["id"])
-        return render_template("aviobook/launcher.html", flights=flights, legs=legs,
-                               current_flight_id=_current_flight_id(),
-                               simbrief_user=current_user.default_simbrief_user or "")
+        rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
+        recs = sorted((r for r in archive_rows() if not r.get("completed_flight")), key=_leg_sort_key)
+        ofps = {f.leg_id: f for f in AvioFlight.query.filter(
+            AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None)).all()}
+        days, prev = [], None
+        for rec in recs[:40]:
+            leg = _view(rows[rec["id"]], ofps.get(rec["id"]))
+            if prev and prev["seq"] and prev["seq"] == leg["seq"] and prev["dep_date"] == leg["dep_date"]:
+                a, b = _minutes(prev["eta"] or prev["sta"]), _minutes(leg["etd"] or leg["std"])
+                if a is not None and b is not None:
+                    leg["turn"] = f"{(b - a) % 1440}M"
+            label = leg["dep_date"] or "UNDATED"
+            try:
+                label = datetime.strptime(leg["dep_date"], "%m/%d/%y").strftime("%a %d %b").upper()
+            except ValueError:
+                pass
+            if not days or days[-1][0] != label:
+                days.append((label, []))
+            days[-1][1].append(leg)
+            prev = leg
+        current = rows.get(current_user.current_leg_id)
+        header = _view(current, ofps.get(current.id)) if current else None
+        trip = None
+        if header and header["seq"]:
+            seq = next((s for s in sequences() if s.get("seq") == header["seq"]), None)
+            summary = summarize(seq) if seq else {}
+            trip = {"seq": header["seq"], "base": (current.data or {}).get("base") or summary.get("origin") or "",
+                    "report": summary.get("report") or ""}
+        return _screen("flights", "flights", leg=header, days=days, trip=trip,
+                       current_leg=current_user.current_leg_id, flights=flights,
+                       current_flight_id=_current_flight_id(),
+                       simbrief_user=current_user.default_simbrief_user or "")
+
+    @bp.route("/leg/<int:leg_id>")
+    def preflight(leg_id):
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(flight and flight.ofp))
+
+    # --- OFP --------------------------------------------------------------
+
+    def _ofp_screen(leg_id, section, template, **context):
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        leg = _view(row, flight)
+        ofp = (flight.ofp if flight else None) or {}
+        if not ofp and section != "packet":
+            template = "ofp_none"
+        return _screen(template, "ofp", leg=leg, ofp=ofp, section=section,
+                       flight_id=flight.id if flight else None, **context)
+
+    @bp.route("/leg/<int:leg_id>/ofp")
+    def ofp(leg_id):
+        flight = _ofp_for(leg_id)
+        data = (flight.ofp if flight else None) or {}
+        return _ofp_screen(leg_id, "fuel", "ofp_fuel",
+                           fuel=views.fuel_rows(data), weights=views.weight_rows(data))
+
+    @bp.route("/leg/<int:leg_id>/navlog")
+    def navlog(leg_id):
+        flight = _ofp_for(leg_id)
+        data = (flight.ofp if flight else None) or {}
+        return _ofp_screen(leg_id, "navlog", "ofp_navlog", rows=views.navlog_rows(data),
+                           ldg_fuel=views.fmt_num((data.get("fuel") or {}).get("plan_landing")),
+                           ldg_weight=views.fmt_num((data.get("weights") or {}).get("landing")))
+
+    @bp.route("/leg/<int:leg_id>/packet")
+    @bp.route("/leg/<int:leg_id>/packet/<doc>")
+    def packet(leg_id, doc="rls"):
+        return _ofp_screen(leg_id, "packet", "ofp_packet", doc=doc)
+
+    @bp.route("/leg/<int:leg_id>/doc/<kind>")
+    def document(leg_id, kind):
+        """A packet document, inline for the viewer. Exporting stays on
+        MobileCCI's download route, which needs Fit for Duty."""
+        _leg_row(leg_id)
+        field = views.PACKET_FIELDS.get(kind)
+        cache = ReleaseCache.query.filter_by(leg_id=leg_id).first()
+        if not field or not views.release_view(cache, RELEASE_CHOICE):
+            abort(404)
+        if kind == "cabin_zone" and not any(d["kind"] == kind for d in views.release_view(cache, RELEASE_CHOICE)["docs"]):
+            abort(404)
+        encoded = (cache.payload or {}).get(field)
+        if not encoded:
+            abort(404)
+        response = send_file(io.BytesIO(base64.b64decode(encoded)), mimetype="application/pdf")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Disposition"] = f'inline; filename="{kind}.pdf"'
+        return response
+
+    # --- briefing ---------------------------------------------------------
+
+    @bp.route("/leg/<int:leg_id>/briefing")
+    @bp.route("/leg/<int:leg_id>/briefing/<tab>")
+    def briefing(leg_id, tab="overview"):
+        if tab not in ("overview", "flightbox", "weather", "notams", "atc", "bookmarks"):
+            abort(404)
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        leg = _view(row, flight)
+        data = (flight.ofp if flight else None) or {}
+        messages = (Message.query.filter_by(user_id=current_user.id, leg_id=leg_id)
+                    .order_by(Message.created_at.desc()).limit(50).all()) if tab == "flightbox" else []
+        docs = {d["kind"]: d for d in (leg["release"] or {}).get("docs", [])}
+        marks = [docs[_BOOKMARK_KINDS[c]] for c in (row.data or {}).get("bookmarked_docs") or []
+                 if _BOOKMARK_KINDS.get(c) in docs]
+        return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages,
+                       bookmarks=marks, fuel=views.fuel_rows(data))
+
+    # --- pairings ---------------------------------------------------------
+
+    @bp.route("/pairings")
+    def pairings():
+        seqs = sequences()
+        listed = [{**summarize(s), "active": s.get("seq") == current_user.active_seq} for s in seqs]
+        wanted = request.args.get("seq") or current_user.active_seq or (listed[0]["seq"] if listed else None)
+        seq = next((s for s in seqs if s.get("seq") == wanted), None)
+        built, todo = {}, []
+        if seq:
+            for r in Leg.query.filter_by(user_id=current_user.id).all():
+                d = r.data or {}
+                if d.get("seq") == seq["seq"] and d.get("pbs_duty_day"):
+                    built[(int(d["pbs_duty_day"]), int(d.get("pbs_leg_index") or 0))] = r.id
+            todo = [[day["duty_day"], i] for day in seq.get("duty_days") or []
+                    for i, _ in enumerate(day.get("legs") or []) if (day["duty_day"], i) not in built]
+        current = Leg.query.filter_by(id=current_user.current_leg_id, user_id=current_user.id).first() \
+            if current_user.current_leg_id else None
+        return _screen("pairings", "pairings", leg=_view(current, _ofp_for(current.id)) if current else None,
+                       sequences=listed, seq=seq, summary=summarize(seq) if seq else {},
+                       built=built, todo=todo)
 
     @bp.route("/ofp")
     def current_ofp():
@@ -173,7 +363,15 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     def _fetch(username):
         av = _render()
-        data = av.parse_simbrief_xml(av.fetch_xml_from_api(username))
+        xml = av.fetch_xml_from_api(username)
+        data = av.parse_simbrief_xml(xml)
+        try:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(xml)
+            data["units"] = (root.findtext("params/units") or "").strip()
+            data["fixes"] = views.fixes_from_xml(root)
+        except Exception:
+            pass
         return av, data
 
     def _store(av, data, leg_id=None):
@@ -196,13 +394,14 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         now = datetime.now(timezone.utc)
         if f:
             f.html = html
+            f.ofp = data
             f.opened_at = now
             if leg_id:
                 f.leg_id = leg_id
         else:
             f = AvioFlight(user_id=current_user.id, leg_id=leg_id, orig=orig, dest=dest,
                            flight_no=flt, sched_date=sched_date, sched_time=sched_time,
-                           html=html, opened_at=now)
+                           html=html, ofp=data, opened_at=now)
             db.session.add(f)
         db.session.commit()
         LOG.info("Aviobook OFP for %s: %s->%s %s", current_user.username, orig, dest, flt)
@@ -261,7 +460,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             db.session.rollback()
             LOG.exception("Aviobook render failed for leg %s", leg_id)
             return jsonify({"error": _LOAD_ERROR}), 502
-        return jsonify({"ok": True, "ofp_url": url_for("aviobook.flight", flight_id=f.id)})
+        return jsonify({"ok": True, "ofp_url": url_for("aviobook.ofp", leg_id=row.id)})
 
     @bp.route("/leg/<int:leg_id>/release", methods=["POST"])
     def release(leg_id):

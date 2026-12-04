@@ -1,0 +1,83 @@
+{%- set ICONS = {
+'plane':'<path d="M2 13l7-1 4-7h2l-2 7 6 1 2-2h1.5l-1 3.5 1 3.5H21l-2-2-6 1 2 7h-2l-4-7-7-1z"/>',
+'tail':'<path d="M3 9l4 1 9 4h4a1 1 0 0 1 0 2H8l-5-6zM6 9V5h2l3 6"/>',
+'dep':'<path d="M3 19h18M4 13l3 1 10-5a2 2 0 0 1 2 3l-12 5-4-3z"/>',
+'arr':'<path d="M3 19h18M5 7l2 5 11 3a2 2 0 0 0 1-3.5L7 6z"/>',
+'cal':'<rect x="3" y="5" width="18" height="16" rx="1"/><path d="M3 10h18M8 3v4M16 3v4M7 14h2M11 14h2M15 14h2M7 17h2"/>',
+'ofp':'<path d="M4 7h11l-3-3M20 17H9l3 3"/>',
+'briefing':'<path d="M7 17a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.5A4 4 0 1 1 17 17zM9 20l1-2M13 20l1-2"/>',
+'airports':'<path d="M9 21h6M12 21v-8M8 13h8l-1-5H9zM10 8V5h4v3"/>',
+'wb':'<path d="M12 4v16M5 20h14M6 8h12M6 8l-3 6h6zM18 8l-3 6h6z"/>',
+'notes':'<path d="M4 20l1-5L15 5l4 4L9 19zM13 7l4 4"/>',
+'pairings':'<rect x="4" y="5" width="16" height="15" rx="1"/><path d="M4 10h16M9 3v4M15 3v4M8 14h3M8 17h6"/>',
+'library':'<path d="M4 5h6a2 2 0 0 1 2 2v13a2 2 0 0 0-2-2H4zM20 5h-6a2 2 0 0 0-2 2v13a2 2 0 0 1 2-2h6z"/>',
+'checklists':'<path d="M10 6h10M10 12h10M10 18h10M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17"/>',
+'tools':'<path d="M14 6a4 4 0 0 0 5 5l-9 9-4-4zM6 6l4 4"/>',
+'bell':'<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>',
+'sync':'<path d="M20 12a8 8 0 0 1-14 5M4 12a8 8 0 0 1 14-5M18 3v4h-4M6 21v-4h4"/>',
+'logout':'<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>',
+'chev':'<path d="M9 5l7 7-7 7"/>',
+'clock':'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+'headset':'<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v5H4zM17 14h3v5h-3z"/>',
+'route':'<path d="M4 7h11a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h11"/>',
+'fuel':'<path d="M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h14M15 9h2a2 2 0 0 1 2 2v6a1 1 0 0 0 2 0V8l-3-3"/>',
+'user':'<circle cx="12" cy="9" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+'doc':'<path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7"/>',
+'send':'<path d="M3 11l18-8-8 18-2-8z"/>',
+'refresh':'<path d="M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5"/>',
+'atis':'<path d="M12 3v18M8 7a6 6 0 0 0 0 10M16 7a6 6 0 0 1 0 10"/>',
+'scale':'<path d="M12 4v16M5 20h14M6 8h12M6 8l-3 6h6zM18 8l-3 6h6z"/>',
+'redo':'<path d="M4 15a8 8 0 0 1 14-6l2 2M20 5v6h-6"/>',
+} -%}
+{%- macro ic(name, cls='') -%}<svg class="i {{ cls }}" viewBox="0 0 24 24" aria-hidden="true">{{ ICONS[name]|safe }}</svg>{%- endmacro -%}
+{%- macro okdot() -%}<svg class="dot" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#25c164"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#031d2a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>{%- endmacro -%}
+{%- macro navydot() -%}<svg class="dot" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#031d2a"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>{%- endmacro -%}
+{%- macro banners(leg) -%}
+  {% if leg.ffd %}
+  <div class="ffd">{{ okdot() }}FIT FOR DUTY SIGNED{% if leg.ffd_at %} ON {{ leg.ffd_at }}{% endif %}</div>
+  {% else %}
+  <div class="ffd todo" role="button" tabindex="0" data-sign="ffd" data-leg="{{ leg.id }}">FIT FOR DUTY NOT SIGNED</div>
+  {% endif %}
+  {% if leg.accepted_at and leg.release %}
+  <div class="acc">{{ navydot() }}OFP RLS {{ leg.release.number or leg.release.generation }} ACCEPTED ON {{ leg.accepted_at }}{% if leg.release.number %}<span class="rid">RELEASE {{ leg.release.number }}</span>{% endif %}</div>
+  {% endif %}
+{%- endmacro -%}
+{%- macro arc(leg, center=True, compact=False) -%}
+{%- set W = 620 if compact else 1090 -%}
+{%- set s = 0.6 if compact else 1.0 -%}
+{%- if compact -%}
+  {%- set g, t, r0, r1, f0, f1 = 78, 34, 200, 262, 358, 420 -%}
+  {%- set xs = [12, 80, 148, 472, 540, 608] -%}{%- set fy = 22 -%}{%- set H = 150 -%}
+{%- else -%}
+  {%- set g, t, r0, r1, f0, f1 = 200, 114, 294, 449, 687, 821 -%}
+  {%- set xs = [24, 146, 268, 845, 967, 1066] -%}{%- set fy = 96 -%}{%- set H = 300 -%}
+{%- endif -%}
+{%- set k = (r1 - r0) / 2 -%}
+{%- set cx = (r1 + f0) / 2 -%}
+{%- set dep = [('ATD', leg.atd) if leg.atd else ('STD', leg.std), ('STD', leg.std) if leg.atd else ('ETD', leg.etd), ('ATOT', leg.atot) if leg.atot else ('ETOT', '')] -%}
+{%- set arr = [('ALDT', leg.aldt) if leg.aldt else ('ELDT', ''), ('ATA', leg.ata) if leg.ata else ('ETA', leg.eta), ('STA', leg.sta)] -%}
+<svg viewBox="0 0 {{ W }} {{ H }}" aria-hidden="true">
+<path d="M{{ xs[0] }} {{ g }} H{{ r0 }} C{{ r0 + k }} {{ g }} {{ r1 - k }} {{ t }} {{ r1 }} {{ t }} H{{ f0 }} C{{ f0 + k }} {{ t }} {{ f1 - k }} {{ g }} {{ f1 }} {{ g }} H{{ xs[5] }}" fill="none" stroke="#7bdaff" stroke-width="{{ 3.2 * s }}"/>
+{%- set pts = dep + arr %}
+{%- for i in range(6) %}{% set lab, v = pts[i] %}{% set x = xs[i] %}
+<circle cx="{{ x }}" cy="{{ g }}" r="{{ 6.5 * s }}" fill="#7bdaff"/>
+<text x="{{ x }}" y="{{ g + 40 * s }}" text-anchor="middle" font-size="{{ 18 * s }}" font-weight="700">{{ lab }}</text>
+<text x="{{ x }}" y="{{ g + 72 * s }}" text-anchor="middle" font-size="{{ 18 * s }}">{{ v or '--:--' }}</text>
+{%- endfor %}
+<text x="{{ cx }}" y="{{ fy }}" text-anchor="middle" font-size="{{ 30 * s }}" font-weight="700">{{ leg.flight }}</text>
+{%- set y = t + 20 * s %}
+{%- if leg.release %}
+{%- set label = 'OFP RLS ' ~ (leg.release.number or leg.release.generation) %}
+{%- set w = label|length * 11 * s + 18 * s %}
+<rect x="{{ cx - w / 2 }}" y="{{ y }}" width="{{ w }}" height="{{ 22 * s }}" rx="{{ 11 * s }}" fill="#031d2a" stroke="#7bdaff" stroke-width="2"/>
+<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="800" style="fill:#7bdaff">{{ label }}</text>
+{%- set y = y + 48 * s %}
+{%- endif %}
+{%- set rows = [('FLIGHT TIME', leg.block)] + ([('GROUND DISTANCE', leg.distance ~ ' NM' if leg.distance else ''), ('MAX PLND', leg.max_plnd ~ ' ' ~ leg.units if leg.max_plnd else '')] if center else []) + [('FL', leg.fl)] %}
+{%- set n = namespace(i=0) %}
+{%- for lab, v in rows if v %}
+<text x="{{ cx }}" y="{{ y + n.i * 28 * s }}" text-anchor="middle" font-size="{{ 15 * s }}"><tspan font-weight="700">{{ lab }}</tspan> {{ v }}</text>
+{%- set n.i = n.i + 1 %}
+{%- endfor %}
+</svg>
+{%- endmacro -%}

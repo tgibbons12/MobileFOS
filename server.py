@@ -6225,7 +6225,8 @@ register_aircraft_exchange(app, db, Leg, ReleaseCache, _get_leg_row, _airport_ic
 # Aviobook's own front end at /avio, on this app's accounts, database and legs.
 from aviobook import register as register_aviobook
 register_aviobook(app, db, User, Leg, AvioFlight, _airport_icao, lambda: _archive_rows(),
-                  lambda leg_id: generate_release(leg_id))
+                  lambda leg_id: generate_release(leg_id),
+                  sequences=lambda: _pbs_sequences(), summarize=lambda s: _summarize_sequence(s))
 
 def _takeoff_departure_options(origin):
     from write_tps_section import load_full_runway_index, load_runway_index

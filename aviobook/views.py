@@ -1,0 +1,251 @@
+"""Shapes MobileCCI's leg, release and OFP records into what the Aviobook
+screens show. Nothing here writes; the screens act through MobileCCI's own
+endpoints."""
+from datetime import datetime
+
+# Release packet documents, in packet order: (kind, title, short code).
+PACKET = (
+    ("rls", "Dispatch Release", "RLS"),
+    ("wb", "Takeoff & Landing Report", "TLR"),
+    ("fi", "Flight Information", "FI"),
+    ("fil", "Filed Flight Plan", "FPL"),
+    ("weather", "Weather", "WX"),
+    ("notams", "NOTAMs", "NOTAM"),
+    ("loadplan", "Load Plan", "LP"),
+    ("field_report", "Field Report", "FR"),
+    ("cabin_zone", "Cabin Zone Report", "CZ"),
+)
+PACKET_FIELDS = {kind: f"{kind}_pdf_b64" for kind, _, _ in PACKET}
+
+
+def _num(value):
+    try:
+        return int(float(str(value).replace(",", "")))
+    except (TypeError, ValueError):
+        return None
+
+
+def fmt_num(value):
+    n = _num(value)
+    return f"{n:,}" if n is not None else ""
+
+
+def hhmm(seconds):
+    n = _num(seconds)
+    if n is None:
+        return ""
+    return f"{n // 3600:02d}:{(n % 3600) // 60:02d}"
+
+
+def colon(t):
+    """'0150' -> '01:50' (render.py writes durations without the colon)."""
+    t = str(t or "").strip()
+    return f"{t[:-2]}:{t[-2:]}" if t.isdigit() and len(t) in (3, 4) else t
+
+
+def stamp(iso):
+    """'DEC 05, 2026 - 12:41' (UTC) from an ISO timestamp."""
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return dt.strftime("%b %d, %Y - %H:%M").upper()
+
+
+def clock(iso):
+    """'13:51' from an ISO instant; a bare clock passes through."""
+    if not iso:
+        return ""
+    text = str(iso)
+    if len(text) <= 5:
+        return text
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).strftime("%H:%M")
+    except ValueError:
+        return ""
+
+
+def flight_label(rec):
+    prefix = (rec.get("airline_icao") or "").strip()
+    number = str(rec.get("flight_number") or "").strip()
+    return f"{prefix}{number}" if prefix and not number.startswith(prefix) else number
+
+
+def leg_view(rec, airport_icao, ofp=None, release=None):
+    """One leg for the header, flights list and schedule arc."""
+    ofp = ofp or {}
+    airports = ofp.get("airports") or {}
+    o = airports.get("origin") or {}
+    d = airports.get("destination") or {}
+    actual = rec.get("actual_times") or {}
+    std = rec.get("pairing_sched_out") or rec.get("sched_out") or ""
+    sta = rec.get("pairing_sched_in") or rec.get("sched_in") or ""
+    etd = rec.get("est_out") or std
+    eta = rec.get("est_in") or sta
+    delay = _num(rec.get("delay_minutes")) or 0
+    status = (rec.get("flight_status") or rec.get("status") or "").upper()
+    if actual.get("in"):
+        pill = ("ARRIVED", "done")
+    elif delay > 0:
+        pill = (f"DELAYED +{delay}", "late")
+    elif status in ("CANCELLED", "CNL"):
+        pill = ("CANCELLED", "late")
+    else:
+        pill = ("ON TIME", "ok")
+    general = ofp.get("general") or {}
+    fuel = ofp.get("fuel") or {}
+    return {
+        "id": rec.get("id"),
+        "flight": flight_label(rec),
+        "number": str(rec.get("flight_number") or ""),
+        "seq": rec.get("seq") or "",
+        "dep_date": rec.get("dep_date") or "",
+        "origin": rec.get("origin") or "",
+        "destination": rec.get("destination") or "",
+        "origin_icao": o.get("icao") or airport_icao(rec.get("origin") or "") or rec.get("origin") or "",
+        "destination_icao": d.get("icao") or airport_icao(rec.get("destination") or "") or rec.get("destination") or "",
+        "origin_name": (o.get("name") or "").upper(),
+        "destination_name": (d.get("name") or "").upper(),
+        "dep_gate": rec.get("dep_gate") or o.get("gate") or "",
+        "arr_gate": rec.get("arr_gate") or d.get("gate") or "",
+        "tail": rec.get("tail_number") or (ofp.get("aircraft") or {}).get("reg") or "",
+        "fleet": rec.get("fleet_type") or rec.get("pairing_fleet_type") or "",
+        "std": std, "sta": sta, "etd": etd, "eta": eta,
+        "atd": clock(actual.get("out")), "ata": clock(actual.get("in")),
+        "atot": clock(actual.get("off")), "aldt": clock(actual.get("on")),
+        "block": colon(rec.get("flight_time") or (ofp.get("times") or {}).get("est_block")),
+        "fl": _fl(general.get("initial_altitude")),
+        "distance": general.get("route_distance") or "",
+        "max_plnd": fmt_num(fuel.get("plan_ramp")),
+        "pill": pill,
+        "signed_in": bool(rec.get("signed_in")),
+        "ffd": bool(rec.get("fit_for_duty")),
+        "ffd_at": stamp(rec.get("ffd_signed_at")),
+        "accepted_at": stamp(rec.get("eflightplan_signed_at")),
+        "release": release,
+        "units": "KG" if str(ofp.get("units") or "").lower().startswith("kg") else "LB",
+    }
+
+
+def _fl(altitude):
+    n = _num(altitude)
+    return str(n // 100) if n else ""
+
+
+def release_view(cache, choice):
+    """The leg's cached release, when it is in Aviobook's layout."""
+    if not cache:
+        return None
+    payload = cache.payload or {}
+    if tuple(payload.get("release_format") or ()) != tuple(choice):
+        return None
+    docs = [{"kind": k, "title": t, "code": c} for k, t, c in PACKET if payload.get(PACKET_FIELDS[k])]
+    return {
+        "number": (payload.get("aircraft_release") or {}).get("revision") or "",
+        "generation": payload.get("generation", 0),
+        "generated_at": cache.generated_at.strftime("%d %b %H:%MZ").upper() if cache.generated_at else "",
+        "filename": payload.get("filename") or "",
+        "docs": docs,
+    }
+
+
+def fuel_rows(ofp):
+    f = ofp.get("fuel") or {}
+    t = ofp.get("times") or {}
+    rows = [
+        ("ENROUTE", f.get("enroute_burn"), f.get("t_enroute")),
+        ("CONT/HOLD", f.get("contingency"), f.get("t_contingency")),
+        ("ALTERNATE", f.get("alternate_burn"), f.get("t_alternate")),
+        ("RESERVE", f.get("reserve"), f.get("t_reserve")),
+    ]
+    if _num(f.get("etops")):
+        rows.append(("ETOPS", f.get("etops"), f.get("t_etops")))
+    rows.append(("EXTRA", f.get("extra"), f.get("t_extra")))
+    rows += [
+        ("MIN T/O", f.get("min_takeoff"), ""),
+        ("TAXI", f.get("taxi_out"), f"({colon(f.get('t_taxi'))})" if f.get("t_taxi") else ""),
+        ("PLND T/O", f.get("plan_takeoff"), ""),
+        ("MAX PLND", f.get("plan_ramp"), t.get("est_block") or ""),
+        ("ARR FUEL", f.get("plan_landing"), ""),
+    ]
+    return [{"label": l, "plnd": fmt_num(v), "time": colon(tm), "key": l == "MAX PLND"}
+            for l, v, tm in rows if _num(v) is not None]
+
+
+def weight_rows(ofp):
+    w = ofp.get("weights") or {}
+    rows = [("OEW", w.get("oew"), ""), ("PYLD", w.get("payload"), ""),
+            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("TOW", w.get("takeoff"), w.get("max_tow")),
+            ("LGW", w.get("landing"), w.get("max_ldw"))]
+    return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
+
+
+def navlog_rows(ofp):
+    if ofp.get("fixes"):
+        return _full_navlog(ofp["fixes"])
+    nav = ofp.get("navlog") or {}
+    ramp = _num(nav.get("plan_ramp")) or 0
+    rows, fir = [], None
+    for fix in nav.get("fixes") or []:
+        if fix.get("fir") and fix.get("fir") != fir:
+            if fir is not None:
+                rows.append({"fir": f"({fix['fir']}) {(fix.get('fir_name') or '').upper()}".strip()})
+            fir = fix.get("fir")
+        alt = _num(fix.get("altitude"))
+        used = _num(fix.get("cum_fuel_used")) or 0
+        rows.append({
+            "ident": fix.get("ident") or "", "airway": fix.get("airway") or "",
+            "mora": fix.get("mora") and str((_num(fix.get("mora")) or 0) // 100) or "",
+            "fl": str(alt // 100) if alt else "",
+            "et": fix.get("et_hhmm") or "", "fob": fmt_num(ramp - used) if ramp else "",
+            "detail": [("AWY", fix.get("airway")), ("MH", fix.get("heading_mag")),
+                       ("TC", fix.get("track_true")), ("MC", fix.get("mag_course") or fix.get("track_mag")),
+                       ("DIST", fix.get("dist")), ("DTG", fix.get("dist_to_go")),
+                       ("IAS/TAS", fix.get("ind_true")), ("MACH", fix.get("mach")),
+                       ("WIND", fix.get("wind")), ("TEMP", fix.get("temperature")),
+                       ("SEGF", fix.get("seg_fuel")), ("SEGT", hhmm(fix.get("seg_time")))],
+        })
+    return rows
+
+
+_FIX_FIELDS = ("ident", "via_airway", "altitude_feet", "distance", "time_total", "time_leg",
+               "fuel_plan_onboard", "fuel_totalused", "heading_mag", "track_true", "track_mag",
+               "wind_dir", "wind_spd", "ind_airspeed", "true_airspeed", "groundspeed", "mach",
+               "oat", "fir", "fir_name", "grid_mora", "mora", "fuel_leg")
+
+
+def fixes_from_xml(root):
+    """Every navlog fix, departure to destination, as plain dicts."""
+    return [{k: (fix.findtext(k) or "").strip() for k in _FIX_FIELDS} for fix in root.findall("navlog/fix")]
+
+
+def _full_navlog(fixes):
+    rows, fir = [], None
+    for fix in fixes:
+        if fix.get("fir") and fix["fir"] != fir:
+            if fir is not None:
+                rows.append({"fir": f"({fix['fir']}) {(fix.get('fir_name') or '').upper()}".strip()})
+            fir = fix["fir"]
+        alt = _num(fix.get("altitude_feet"))
+        mora = _num(fix.get("grid_mora") or fix.get("mora"))
+        mach = fix.get("mach") or ""
+        try:
+            mach = f"{float(mach):.2f}" if mach else ""
+        except ValueError:
+            pass
+        wind = f"{fix.get('wind_dir')}/{fix.get('wind_spd')}" if fix.get("wind_dir") else ""
+        rows.append({
+            "ident": fix.get("ident") or "", "airway": fix.get("via_airway") or "",
+            "mora": str(mora // 100) if mora else "",
+            "fl": str(alt // 100) if alt else "",
+            "et": hhmm(fix.get("time_total")), "fob": fmt_num(fix.get("fuel_plan_onboard")),
+            "detail": [("AWY", fix.get("via_airway")), ("MH", fix.get("heading_mag")),
+                       ("TC", fix.get("track_true")), ("MC", fix.get("track_mag")),
+                       ("DIST", fix.get("distance")), ("TAS", fix.get("true_airspeed")),
+                       ("GS", fix.get("groundspeed")), ("MACH", mach), ("WIND", wind),
+                       ("TEMP", fix.get("oat")), ("SEGF", fmt_num(fix.get("fuel_leg"))),
+                       ("SEGT", hhmm(fix.get("time_leg")))],
+        })
+    return rows

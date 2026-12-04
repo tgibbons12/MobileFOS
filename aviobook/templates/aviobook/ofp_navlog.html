@@ -1,0 +1,31 @@
+{% extends 'aviobook/ofp_base.html' %}
+{% block ofp %}
+<div class="navsum">
+  <div><div class="lbl">All weights<br>in {{ leg.units }}</div></div>
+  <div><div class="lbl">ETA</div><div class="val"><b>{{ leg.eta }}</b></div></div>
+  <div><div class="lbl">Est ldg fuel</div><div class="val"><b>{{ ldg_fuel }}</b></div></div>
+  <div><div class="lbl">Est ldg weight</div><div class="val"><b>{{ ldg_weight }}</b></div></div>
+</div>
+<table class="t">
+  <thead><tr><th>FIX</th><th>MORA</th><th>FL</th><th>ET</th><th>FOB</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  {% if r.fir %}<tr class="fir"><td colspan="6">{{ r.fir }}</td></tr>
+  {% else %}
+  <tr class="fix" data-fix="{{ loop.index }}"><td>{{ r.ident }}</td><td>{{ r.mora }}</td><td>{{ r.fl }}</td><td>{{ r.et }}</td><td>{{ r.fob }}</td><td style="width:30px;color:var(--label)">&#9662;</td></tr>
+  <tr class="fixd" id="fix-{{ loop.index }}" hidden><td colspan="6"><div class="grid">
+    {% for k, v in r.detail if v %}<div><div class="lbl">{{ k }}</div><div class="val">{{ v }}</div></div>{% endfor %}
+  </div></td></tr>
+  {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
+{% block script %}
+<script>
+document.addEventListener('click', function (e) {
+  var r = e.target.closest('tr.fix'); if (!r) return;
+  var d = document.getElementById('fix-' + r.dataset.fix); d.hidden = !d.hidden;
+});
+</script>
+{% endblock %}

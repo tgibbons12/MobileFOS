@@ -1,0 +1,8 @@
+{% extends 'aviobook/ofp_base.html' %}
+{% block ofp %}
+<div class="empty">
+  <p>No OFP for {{ leg.flight }} yet.</p>
+  <p style="margin-top:12px"><button class="btn pri" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING…">Load from SimBrief</button></p>
+  <div class="msg"></div>
+</div>
+{% endblock %}

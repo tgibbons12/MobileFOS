@@ -1,0 +1,103 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · Briefing · {{ leg.flight }}{% endblock %}
+{% block tabs %}
+<nav class="tabs">
+  {% for key, label in [('overview','Overview'),('flightbox','Flightbox'),('weather','Weather'),('notams','NOTAMs'),('atc','ATC'),('bookmarks','Bookmarks')] %}
+  <a href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab=key) }}" class="{{ 'on' if tab == key }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endblock %}
+{% block body %}
+<main class="main brief" data-msg-scope>
+  {{ ui.banners(leg) }}
+  {% if tab == 'overview' %}
+    <h2 class="sec">{{ ui.ic('clock') }}Schedule</h2>
+    <div class="arc">
+      <span class="ontime {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
+      <div class="ends">
+        <div><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}{% if leg.dep_gate %}<br>GATE: {{ leg.dep_gate }}{% endif %}</div></div>
+        <div style="text-align:right"><div class="c">{{ leg.destination_icao }}</div><div class="n">{{ leg.destination_name }}{% if leg.arr_gate %}<br>GATE: {{ leg.arr_gate }}{% endif %}</div></div>
+      </div>
+      {{ ui.arc(leg) }}
+    </div>
+    {% if ofp %}
+    <h2 class="sec">{{ ui.ic('headset') }}Dispatch</h2>
+    <div class="panel grid">
+      <div><div class="lbl">Name</div><div class="val">{{ ofp.ofp.name or ofp.crew.dx }}</div></div>
+      <div><div class="lbl">OFP version</div><div class="val">{{ ofp.ofp.time or ofp.general.plan_number }}</div></div>
+      {% if ofp.general.dx_rmk %}<div style="grid-column:span 3"><div class="lbl">OFP remarks</div><div class="val mono">{{ ofp.general.dx_rmk }}</div></div>{% endif %}
+    </div>
+    <h2 class="sec">{{ ui.ic('route') }}Route</h2>
+    <div class="panel grid">
+      <div style="grid-column:1/-1"><div class="lbl">ATC route</div><div class="val mono">{{ ofp.route.route or ofp.route.navlog }}</div></div>
+      {% for a in ofp.alternate %}<div style="grid-column:span 2"><div class="lbl">{{ a.type }} altn</div><div class="val">{{ a.icao }}{% if a.iata %} - {{ a.iata }}{% endif %}{% if a.name %} - {{ a.name|upper }}{% endif %}</div></div>{% endfor %}
+      <div style="grid-column:1/-1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px 16px">
+        <div><div class="lbl">GDIS</div><div class="val">{{ ofp.general.route_distance }}</div></div>
+        <div><div class="lbl">ADIS</div><div class="val">{{ ofp.general.air_distance }}</div></div>
+        <div><div class="lbl">A/WC</div><div class="val">{{ ofp.general.avg_wind_comp }}</div></div>
+        <div><div class="lbl">ALT/FL</div><div class="val">{{ leg.fl }}</div></div>
+        <div><div class="lbl">T° dev</div><div class="val">{{ ofp.general.avg_temp_dev or '-' }}</div></div>
+      </div>
+    </div>
+    <h2 class="sec">{{ ui.ic('fuel') }}Fuel</h2>
+    <div class="panel grid">
+      {% for r in fuel if r.label in ('ENROUTE','CONT/HOLD','RESERVE','EXTRA','MAX PLND','ARR FUEL') %}
+      <div><div class="lbl">{{ r.label }}</div><div class="val">{{ r.plnd }} {{ leg.units }}</div></div>
+      {% endfor %}
+    </div>
+    <h2 class="sec">{{ ui.ic('user') }}Crew</h2>
+    <div class="panel grid">
+      {% if ofp.crew.cpt %}<div><div class="lbl">CA</div><div class="val">{{ ofp.crew.cpt }}</div></div>{% endif %}
+      {% if ofp.crew.fo %}<div><div class="lbl">FO</div><div class="val">{{ ofp.crew.fo }}</div></div>{% endif %}
+      {% for fa in ofp.crew.fa %}<div><div class="lbl">FA</div><div class="val">{{ fa }}</div></div>{% endfor %}
+      {% if ofp.crew.pu %}<div><div class="lbl">PU</div><div class="val">{{ ofp.crew.pu }}</div></div>{% endif %}
+    </div>
+    {% else %}
+    <div class="empty"><button class="btn pri" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING…">Load OFP from SimBrief</button><div class="msg"></div></div>
+    {% endif %}
+  {% elif tab == 'flightbox' %}
+    {% for m in messages %}
+    <div class="fb{{ ' new' if not m.acknowledged_at }}"><div class="t">{{ m.created_at.strftime('%d %b %H:%MZ')|upper if m.created_at }}</div><div class="b">{{ m.body }}</div>
+      {% if not m.acknowledged_at %}<button class="btn" type="button" data-post="{{ url_for('ack_message', msg_id=m.id) }}">Ack</button>{% endif %}</div>
+    {% else %}
+    <div class="empty">No messages for this flight.</div>
+    {% endfor %}
+    {% if leg.release %}
+    <h2 class="sec">{{ ui.ic('doc') }}Attachments</h2>
+    {% for d in leg.release.docs %}<a class="doc" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>{% endfor %}
+    {% endif %}
+    <div class="msg"></div>
+  {% elif tab == 'weather' %}
+    {% if ofp and ofp.weather_html %}{{ ofp.weather_html|safe }}{% else %}<div class="empty">No weather in this flight's OFP.</div>{% endif %}
+  {% elif tab == 'notams' %}
+    {% if ofp and ofp.notams_html %}{{ ofp.notams_html|safe }}
+    {% elif leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list %}
+      <div class="viewer" style="min-height:70vh"><div class="pdf" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" aria-label="NOTAMs"></div></div>
+    {% else %}<div class="empty">No NOTAMs in this flight's OFP.</div>{% endif %}
+  {% elif tab == 'atc' %}
+    {% if ofp %}
+    {% set r = ofp.route %}
+    <div class="panel">
+      <div class="lbl">ICAO flight plan</div>
+      <div class="val mono" style="margin-top:8px">(FPL-{{ r.atc_id }}-{{ r.flight_rules }}{{ r.flight_type }}
+-{{ r.aircraft_icao }}/{{ r.wake_cat }}-{{ r.equipment }}/{{ r.transponder }}
+-{{ leg.origin_icao }}{{ ofp.navlog.sched_off_hhmm }}
+-{{ r.speed_atc }}{{ r.level_atc }} {{ r.route_ifps or r.navlog }}
+-{{ r.dest_icao }}{{ r.eet_atc|replace(':','') }} {{ r.alt1_atc }}
+-{{ r.other_info }})</div>
+    </div>
+    <div class="panel grid" style="margin-top:10px">
+      <div><div class="lbl">Endurance</div><div class="val">{{ r.endurance }}</div></div>
+      <div><div class="lbl">POB</div><div class="val">{{ r.pob }}</div></div>
+      <div><div class="lbl">Dep rwy</div><div class="val">{{ r.dep_rwy }}</div></div>
+      <div><div class="lbl">SID</div><div class="val">{{ r.sid_ident }}{% if r.sid_trans %}.{{ r.sid_trans }}{% endif %}</div></div>
+      <div><div class="lbl">STAR</div><div class="val">{{ r.star_ident }}{% if r.star_trans %}.{{ r.star_trans }}{% endif %}</div></div>
+    </div>
+    {% else %}<div class="empty">No OFP loaded for this flight.</div>{% endif %}
+  {% elif tab == 'bookmarks' %}
+    {% for d in bookmarks %}<a class="doc" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>
+    {% else %}<div class="empty">No bookmarks for this flight.</div>{% endfor %}
+  {% endif %}
+</main>
+{% endblock %}

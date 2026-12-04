@@ -1,3 +1,10 @@
+## 2026-12-04 — Aviobook screens at /avio
+
+- New Aviobook front end on MobileCCI's legs, releases, signing, messages and pairings: Flights list, Preflight (schedule arc, checklist rows for Fit for Duty, sign in, OFP load, weather, NOTAMs, release generation and OFP acceptance), OFP (fuel and weights, navlog, release packet with in-app PDF viewer), Briefing (overview, flightbox, weather, NOTAMs, ATC, bookmarks) and Pairings (build legs from a sequence). Every action calls MobileCCI's existing endpoints; releases stay pinned to JetPlan + TLR.
+- New aviobook/views.py, aviobook/static/avio.css and avio.js, and templates _ui, shell, flights, preflight, ofp_*, briefing and pairings. Changed aviobook/__init__.py, models.py (avio_flights.ofp JSON column; the table is new on this branch and not yet in production, so no migration), server.py (registration passes the pairing helpers) and tests/test_aviobook_web.py.
+- Backups: .backups/20261204T233115Z.
+- Validation: tests/test_aviobook_web.py 13 passed. Full suite shows the same 44 failures and 7 collection errors with and without this change. Screens were rendered in Chromium against a local database with the sample JetPlan RLS and TLR PDFs, and FFD signing, OFP acceptance and sign in were exercised through the UI. Not deployed: the branch is unmerged and Railway changes wait for the owner's go-ahead.
+
 ## 2026-12-02 — One release control; stale release opens the regenerate page
 
 - Generate Release and Regenerate Release & TPS are one control. An unforced request returns the cached release, so once one existed the Generate button did nothing while sitting beside the button that did — two controls for one decision. A single button now takes its label and its force flag from whether a release is on file ("Generate Release" / "Regenerate Release & TPS"), set on page load from the same metadata that paints the generated-at line.
