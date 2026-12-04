@@ -1,3 +1,10 @@
+## 2026-12-04 — Aviobook: keep the old OFP page inside /avio
+
+- Removed the "Full OFP" link from the OFP side menu: it opened the old rendered Avio OFP page, which the new Fuel and Weights, Navlog and Release Packet screens replace.
+- The old OFP page (still used for SimBrief OFPs loaded from the Flights screen) had a back chevron pointing at "/", which on this server is MobileCCI. It now points at /avio/.
+- Changed aviobook/__init__.py, aviobook/templates/aviobook/ofp_base.html, tests/test_aviobook_web.py. Backups: .backups/20261204T234750Z.
+- Validation: tests/test_aviobook_web.py 13 passed.
+
 ## 2026-12-04 — Aviobook screens at /avio
 
 - New Aviobook front end on MobileCCI's legs, releases, signing, messages and pairings: Flights list, Preflight (schedule arc, checklist rows for Fit for Duty, sign in, OFP load, weather, NOTAMs, release generation and OFP acceptance), OFP (fuel and weights, navlog, release packet with in-app PDF viewer), Briefing (overview, flightbox, weather, NOTAMs, ATC, bookmarks) and Pairings (build legs from a sequence). Every action calls MobileCCI's existing endpoints; releases stay pinned to JetPlan + TLR.
