@@ -19,26 +19,10 @@ for (const form of document.querySelectorAll("form[data-action]")) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Request failed.");
       if (create) window.location.assign(result.fos_url);
-      else if (window.location.search.includes("deck=performance")) {
-        const target = new URL(window.location.href);
-        target.searchParams.set("deck", "ofp");
-        target.searchParams.set("document", "wb");
-        window.location.assign(target);
-      } else window.location.reload();
+      else window.location.reload();
     } catch (error) {
       status.textContent = error.message;
       button.disabled = false;
-    }
-  });
-}
-
-const runway = document.querySelector("#deck-runway");
-const intersection = document.querySelector("#deck-intersection");
-if (runway && intersection) {
-  runway.addEventListener("change", () => {
-    intersection.selectedIndex = 0;
-    for (const option of intersection.querySelectorAll("[data-runway]")) {
-      option.disabled = option.hidden = option.dataset.runway !== runway.value;
     }
   });
 }

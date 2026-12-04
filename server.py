@@ -4280,21 +4280,8 @@ def view_fos(leg_id):
     db.session.commit()
     record = _get_leg(leg_id)
     if is_aviobook() and not request.args.get("view"):
-        module = request.args.get("deck", "flight")
-        if module not in {"flight", "ofp", "performance", "crew"}:
-            module = "flight"
-        release = _avio_release(record)
-        available = [kind for kind, _ in release["documents"]] if release else []
-        document = request.args.get("document")
-        if document not in available:
-            document = available[0] if available else None
-        runways, intersections, _ = (
-            _takeoff_departure_options(_airport_icao(record.get("origin")))
-            if module == "performance" else ([], [], {})
-        )
         return render_template(
-            "avio/flight.html", leg=record, release=release, module=module,
-            document=document, runways=runways, intersections=intersections,
+            "avio/flight.html", leg=record, release=_avio_release(record),
             unacked=_unacked_doc_count(),
         )
     return Response(render_fos_html(record), mimetype="text/html")
@@ -6425,8 +6412,7 @@ def download_release_document(leg_id, kind):
     if not name.lower().endswith(".pdf"):
         name += ".pdf"
     response = send_file(io.BytesIO(base64.b64decode(encoded)), mimetype="application/pdf",
-                         as_attachment=not (is_aviobook() and request.args.get("display") == "inline"),
-                         download_name=name)
+                         as_attachment=True, download_name=name)
     response.headers["Cache-Control"] = "no-store"
     return response
 
