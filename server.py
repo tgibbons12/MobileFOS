@@ -30,11 +30,11 @@ from datetime import datetime, timedelta, timezone
 
 import airportsdata
 import requests
-from flask import Flask, request, jsonify, Response, redirect, url_for, send_from_directory, send_file, g, render_template
+from flask import Flask, request, jsonify, Response, redirect, url_for, send_from_directory, send_file, g
 from flask_login import LoginManager, current_user, login_user, logout_user
 from string import Template
 import aeroapi
-from aviobook_mode import is_aviobook, register_aviobook
+from aviobook_mode import register_aviobook
 import delay_codes
 import fleet_catalog
 from aim_cg import build_a321_target
@@ -4279,33 +4279,7 @@ def view_fos(leg_id):
     _refresh_turn_estimates(record.get("seq"))
     db.session.commit()
     record = _get_leg(leg_id)
-    if is_aviobook() and not request.args.get("view"):
-        return render_template(
-            "avio/flight.html", leg=record, release=_avio_release(record),
-            unacked=_unacked_doc_count(),
-        )
     return Response(render_fos_html(record), mimetype="text/html")
-
-
-def _avio_release(record):
-    cached = ReleaseCache.query.filter_by(leg_id=record["id"]).first()
-    if not cached:
-        return None
-    payload = cached.payload or {}
-    documents = [
-        (kind, label) for kind, label in (
-            ("rls", "Dispatch release"), ("wb", "Weight and balance / takeoff performance"),
-            ("fi", "Flight information"), ("fil", "Flight plan"), ("loadplan", "Load plan"),
-            ("weather", "Weather"), ("notams", "NOTAMs"), ("field_report", "Field report"),
-        ) if payload.get(f"{kind}_pdf_b64")
-    ]
-    if payload.get("cabin_zone_pdf_b64") and _cabin_zone_allowed(record, payload):
-        documents.append(("cabin_zone", "Cabin zone report"))
-    return {
-        "generation": payload.get("generation", 0),
-        "generated_at": cached.generated_at.strftime("%d %b %Y %H:%MZ"),
-        "documents": documents,
-    }
 
 
 @app.route("/fos/<int:leg_id>/signin", methods=["POST"])
@@ -6865,11 +6839,6 @@ def airport_timezone(icao):
 
 @app.route("/")
 def index():
-    if is_aviobook() and request.args.get("view") != "planning":
-        return render_template(
-            "avio/launcher.html", flights=_archive_rows(),
-            active_leg=current_user.current_leg_id, unacked=_unacked_doc_count(),
-        )
     return Response(render_launcher_html(), mimetype="text/html")
 
 
