@@ -5995,7 +5995,13 @@ def _release_choice(record):
 
     Pairing legs normally carry their operator code in `airline_iata`.
     Imported OFPs also retain the flight's explicit ICAO airline code.
+
+    A front end that produces one fixed layout (Aviobook) sets
+    g.release_choice, which wins over both.
     """
+    forced = g.get("release_choice") if has_app_context() else None
+    if forced:
+        return forced
     # airline_iata carries whichever code its source used: a PBS-sourced leg
     # has the pack's operator ("RBD"), a SimBrief-sourced one has the airline
     # IATA ("YC"). Keyed on the operator code alone, every SimBrief leg fell
@@ -6218,7 +6224,8 @@ register_aircraft_exchange(app, db, Leg, ReleaseCache, _get_leg_row, _airport_ic
 
 # Aviobook's own front end at /avio, on this app's accounts, database and legs.
 from aviobook import register as register_aviobook
-register_aviobook(app, db, User, Leg, AvioFlight, _airport_icao, lambda: _archive_rows())
+register_aviobook(app, db, User, Leg, AvioFlight, _airport_icao, lambda: _archive_rows(),
+                  lambda leg_id: generate_release(leg_id))
 
 def _takeoff_departure_options(origin):
     from write_tps_section import load_full_runway_index, load_runway_index
@@ -6433,7 +6440,14 @@ def generate_release(leg_id):
             body.get("dispatch_tps_runway"), body.get("dispatch_tps_taxiway")) or None)
     except OverrideError as exc:
         return jsonify(error=str(exc)), 422
-    if cached and (read_only or not (body.get("force") or override)):
+    # A cached release in another layout (CCI's operator default, when this
+    # request is pinned to one) is not this request's release.
+    forced = g.get("release_choice")
+    if cached and forced and tuple(cached.payload.get("release_format") or ()) != tuple(forced):
+        cached_matches = False
+    else:
+        cached_matches = bool(cached)
+    if cached_matches and (read_only or not (body.get("force") or override)):
         if body.get("metadata_only"):
             response = jsonify({
                 "generated_at": cached.generated_at.isoformat(),
@@ -6609,6 +6623,7 @@ def generate_release(leg_id):
     _linked = [row.get('tps_values', {}).get('dispatch_override') for row in _packet_rows]
     if override and not all(scenario in _linked for scenario in override):
         return jsonify(error="The overridden TPS could not be linked to this release's packet. Refresh the SimBrief plan and try again."), 409
+    payload["release_format"] = [_fmt, _rpt]
     generated_at = datetime.now(timezone.utc)
     if cached:
         cached.filename, cached.payload, cached.generated_at = filename, payload, generated_at

@@ -8,7 +8,7 @@ import importlib
 import logging
 from datetime import datetime, timezone
 
-from flask import (Blueprint, Response, abort, jsonify, redirect,
+from flask import (Blueprint, Response, abort, g, jsonify, redirect,
                    render_template, request, url_for)
 from flask_login import current_user, login_user, logout_user
 
@@ -18,6 +18,11 @@ LOG = logging.getLogger("aviobook")
 
 # Endpoints reachable without a session. server.py merges these into its
 # own public set so its login gate lets them through.
+# Aviobook issues one release layout: the JetPlan dispatch release with the
+# TLR takeoff and landing report, whatever the operator or the pilot's
+# MobileCCI setting would pick.
+RELEASE_CHOICE = ("jetplan", "TLR")
+
 PUBLIC_ENDPOINTS = {"aviobook.login", "aviobook.register_account", "aviobook.static",
                     "aviobook.manifest"}
 
@@ -68,7 +73,7 @@ def _norm_flight(value):
     return str(value or "").strip().lstrip("0") or "0"
 
 
-def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows):
+def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generate_release):
     bp = Blueprint("aviobook", __name__, url_prefix="/avio",
                    template_folder="templates", static_folder="static")
 
@@ -257,5 +262,11 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows):
             LOG.exception("Aviobook render failed for leg %s", leg_id)
             return jsonify({"error": _LOAD_ERROR}), 502
         return jsonify({"ok": True, "ofp_url": url_for("aviobook.flight", flight_id=f.id)})
+
+    @bp.route("/leg/<int:leg_id>/release", methods=["POST"])
+    def release(leg_id):
+        """MobileCCI's release generation and cache, pinned to RELEASE_CHOICE."""
+        g.release_choice = RELEASE_CHOICE
+        return generate_release(leg_id)
 
     app.register_blueprint(bp)

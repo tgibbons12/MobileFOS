@@ -1460,6 +1460,12 @@ Changed aircraft_exchange.py and release marker; new tests/test_cci_linked_emp.p
 
 # Change log
 
+## 2026-12-04 — Aviobook releases are JetPlan with TLR
+
+- `aviobook/__init__.py`: `POST /avio/leg/<id>/release` runs MobileCCI's release generation with the layout pinned to JetPlan + TLR, whatever the operator default or the pilot's MobileCCI format setting.
+- `server.py`: `_release_choice` honours a pinned layout (`g.release_choice`); a release now records its layout in the cached payload (`release_format`), and a pinned request does not serve a cached release made in another layout. MobileCCI's own `/fos/<id>/release` is unchanged.
+- Validation: `tests/test_aviobook_web.py` (9 tests) and `tests/test_delta_format.py` pass; rest of suite unchanged.
+
 ## 2026-12-04 — Aviobook served at /avio on the MobileCCI backend
 
 - Reverted the five Codex Aviobook commits (11b5101..a521d80): the `/aviobook` cookie switch, the after-request page rewrite, `static/aviobook.css` and the `templates/avio/` screens. MobileCCI pages return to their prior state.

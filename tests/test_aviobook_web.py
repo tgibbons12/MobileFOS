@@ -12,7 +12,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(tempfile.mkdtemp(prefix='fo
 os.environ['SECRET_KEY'] = 'aviobook-tests-only'
 os.environ['FOS_ENV'] = 'development'
 import server
-from models import AvioFlight, Leg, User, db
+from models import AvioFlight, Leg, ReleaseCache, User, db
 import aviobook.render as render
 
 XML = (Path(__file__).parent / 'fixtures' / 'northjet.xml').read_bytes()
@@ -99,6 +99,37 @@ class AviobookWeb(unittest.TestCase):
         other = AviobookWeb()
         other.setUp()
         self.assertEqual(other.c.get(url).status_code, 404)
+
+    def _cache(self, leg_id, fmt):
+        with server.app.app_context():
+            db.session.add(ReleaseCache(leg_id=leg_id, filename='x.pdf',
+                                        payload={'release_format': list(fmt), 'generation': 0}))
+            db.session.commit()
+
+    def test_release_is_pinned_to_jetplan_tlr(self):
+        with server.app.test_request_context('/avio/'):
+            user = User.query.filter_by(username=self.name).one()
+            user.ofp_format = 'masterlog'
+            with patch.object(server, 'current_user', user):
+                self.assertEqual(server._release_choice({'airline_iata': 'NAC'}), ('masterlog', 'TPS'))
+                server.g.release_choice = ('jetplan', 'TLR')
+                self.assertEqual(server._release_choice({'airline_iata': 'NAC'}), ('jetplan', 'TLR'))
+            db.session.rollback()
+
+    def test_cci_release_in_another_format_is_not_aviobooks(self):
+        leg_id = self._leg('202', 'KBNA', 'KCXO')
+        self._cache(leg_id, ('masterlog', 'TPS'))
+        r = self.post(f'/avio/leg/{leg_id}/release', json={'cached_only': True})
+        self.assertEqual(r.status_code, 404)
+        r = self.post(f'/fos/{leg_id}/release', json={'cached_only': True})
+        self.assertEqual(r.status_code, 200)
+
+    def test_aviobook_serves_its_own_cached_release(self):
+        leg_id = self._leg('202', 'KBNA', 'KCXO')
+        self._cache(leg_id, ('jetplan', 'TLR'))
+        r = self.post(f'/avio/leg/{leg_id}/release', json={'cached_only': True})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertTrue(r.get_json()['cached'])
 
 
 if __name__ == '__main__':
