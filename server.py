@@ -53,7 +53,7 @@ from dispatch_tps_override import (OverrideError, parse_many as parse_many_dispa
 from fos_pages import AIRLINE_IATA, synthesize_crew
 from models import (
     db, User, Leg, PbsImport, PairingPack, SignatureLog, ReleaseCache, TripCheckIn,
-    Document, DocumentAck, Message, ScheduleWorkbook,
+    Document, DocumentAck, Message, ScheduleWorkbook, AvioFlight,
 )
 import simbrief_ofp
 import loadplan_engine
@@ -695,6 +695,8 @@ with app.app_context():
 # sits behind a login rather than decorating each of the ~18 routes below.
 # ---------------------------------------------------------------------------
 _PUBLIC_ENDPOINTS = {"login", "register", "health", "static", "plugin_load_target", "aircraft_exchange.exchange", "aircraft_exchange.login_token", "aircraft_exchange.device"}
+from aviobook import PUBLIC_ENDPOINTS as _AVIOBOOK_PUBLIC
+_PUBLIC_ENDPOINTS |= _AVIOBOOK_PUBLIC
 
 
 # How stale users.last_seen is allowed to get before a request rewrites it.
@@ -734,7 +736,8 @@ def _require_login():
     # expects JSON — only the full-page GETs (opening a URL directly) should
     # redirect; POST/etc (all the in-app API calls) get a plain 401 instead.
     if request.method == "GET":
-        return redirect(url_for("login", next=request.full_path.rstrip("?")))
+        login_page = "aviobook.login" if request.blueprint == "aviobook" else "login"
+        return redirect(url_for(login_page, next=request.full_path.rstrip("?")))
     return jsonify({"error": "login required"}), 401
 
 
@@ -6212,6 +6215,10 @@ def plugin_load_target():
 # Flight pairing is session-authenticated; exchange validates its own flight capability.
 from aircraft_exchange import register as register_aircraft_exchange
 register_aircraft_exchange(app, db, Leg, ReleaseCache, _get_leg_row, _airport_icao, _cg_target_packet)
+
+# Aviobook's own front end at /avio, on this app's accounts, database and legs.
+from aviobook import register as register_aviobook
+register_aviobook(app, db, User, Leg, AvioFlight, _airport_icao, lambda: _archive_rows())
 
 def _takeoff_departure_options(origin):
     from write_tps_section import load_full_runway_index, load_runway_index

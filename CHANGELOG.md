@@ -1460,6 +1460,16 @@ Changed aircraft_exchange.py and release marker; new tests/test_cci_linked_emp.p
 
 # Change log
 
+## 2026-12-04 — Aviobook served at /avio on the MobileCCI backend
+
+- Reverted the five Codex Aviobook commits (11b5101..a521d80): the `/aviobook` cookie switch, the after-request page rewrite, `static/aviobook.css` and the `templates/avio/` screens. MobileCCI pages return to their prior state.
+- New `aviobook/` package: a Flask blueprint at `/avio` with Aviobook's own sign-in, launcher and OFP page. `aviobook/render.py` is the original `Aviobook.py` from the Avio repo, unchanged. Templates and icons come from the Avio repo; the manifest is scoped to `/avio/`.
+- Shared backend: Aviobook signs in against MobileCCI's `users` table and keeps the SimBrief username in `users.default_simbrief_user`. The launcher lists the pilot's MobileCCI legs; opening one loads the current SimBrief OFP and requires it to match that leg's flight number, origin and destination.
+- `models.py`: new `avio_flights` table (created by `create_all`, no change to existing tables). `server.py`: registers the blueprint, adds its public endpoints, and sends signed-out `/avio` pages to the Aviobook sign-in. `requirements.txt`: adds `pytz`, which the renderer imports.
+- Backups: none locally; this change was made from a fresh clone and Git holds the prior versions. New files have no prior version.
+- Validation: `tests/test_aviobook_web.py` (6 tests) passes. The rest of the Python suite shows the same 28 failures and 7 collection errors with and without this change. The launcher and OFP page were rendered in a local browser against the `tests/fixtures/northjet.xml` OFP. Not yet deployed.
+- Rollback: revert this commit. The `avio_flights` table can be left in place or dropped.
+
 ## 2026-10-25 - Read the Smart Routes master workbook directly
 
 - Builder/recovery and Network now read saved values from the Smart Routes tab

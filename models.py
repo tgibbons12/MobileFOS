@@ -275,3 +275,22 @@ class ScheduleWorkbook(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     digest = db.Column(db.String(64), nullable=False)
     contents = db.Column(db.LargeBinary, nullable=False)
+
+
+class AvioFlight(db.Model):
+    """One Aviobook OFP page, owned by one pilot. `html` is the fully
+    rendered page, stored rather than re-rendered for the same reason as
+    ReleaseCache: rendering needs a live SimBrief fetch. `leg_id` links it
+    to the MobileCCI leg it was opened from, when it was."""
+    __tablename__ = "avio_flights"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    leg_id = db.Column(db.Integer, db.ForeignKey("legs.id", ondelete="SET NULL"), index=True)
+    orig = db.Column(db.String(8))
+    dest = db.Column(db.String(8))
+    flight_no = db.Column(db.String(16))
+    sched_date = db.Column(db.String(24))
+    sched_time = db.Column(db.String(8))
+    html = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=_now, index=True)
+    opened_at = db.Column(db.DateTime(timezone=True), default=_now)
