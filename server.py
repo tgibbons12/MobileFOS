@@ -34,7 +34,6 @@ from flask import Flask, request, jsonify, Response, redirect, url_for, send_fro
 from flask_login import LoginManager, current_user, login_user, logout_user
 from string import Template
 import aeroapi
-from aviobook_mode import register_aviobook
 import delay_codes
 import fleet_catalog
 from aim_cg import build_a321_target
@@ -555,7 +554,6 @@ elif _db_url.startswith("postgresql://"):
 app.config["SQLALCHEMY_DATABASE_URI"] = _db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 init_security(app)
-register_aviobook(app)
 db.init_app(app)
 
 login_manager = LoginManager()
