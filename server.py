@@ -6896,6 +6896,8 @@ def schedule_root():
     it's in this leg-independent mode — defaulting to the Schedule view,
     hiding the back chevron, and routing every other tab back to Home
     instead of trying to show some specific leg's Overview."""
+    if is_aviobook() and request.args.get("tab") == "library":
+        return render_template("avio/library.html", unacked=_unacked_doc_count())
     return Response(render_fos_html({"id": ""}), mimetype="text/html")
 
 
