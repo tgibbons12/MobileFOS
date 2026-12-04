@@ -23,7 +23,7 @@ def _configured_host():
     return os.getenv("AVIOBOOK_HOST", "").strip().lower()
 
 
-def _is_aviobook():
+def is_aviobook():
     host = _configured_host()
     if host:
         return request.host.split(":", 1)[0].lower() == host
@@ -58,11 +58,13 @@ def _render_interface(response):
 
     if not _configured_host():
         response.vary.add("Cookie")
-    if not _is_aviobook():
+    if not is_aviobook():
         return response
 
     response.cache_control.private = True
     page = response.get_data(as_text=True)
+    if '<html lang="en" data-avio-workspace>' in page:
+        return response
     page = page.replace("<html", '<html data-interface="aviobook"', 1)
     page = page.replace(" – MobileCCI</title>", " – Aviobook</title>", 1)
     page = page.replace("<title>MobileCCI</title>", "<title>Aviobook</title>", 1)

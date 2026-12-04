@@ -1,0 +1,34 @@
+{% extends "avio/base.html" %}
+{% block workspace %}
+<div class="av-grid">
+<section class="av-panel">
+  <h1>Your flights</h1>
+  {% for leg in flights %}
+  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id) }}">
+    <strong>{{ leg.origin or '—' }} → {{ leg.destination or '—' }}</strong>
+    <span>{{ leg.airline_iata or leg.airline_icao or '' }} {{ leg.flight_number or '—' }}</span>
+    <span>{{ leg.dep_date or '' }}</span>
+    {% if leg.id == active_leg %}<mark>Current</mark>{% endif %}
+  </a>
+  {% else %}<p>No flights yet. Create a flight or select a leg from Pairings.</p>{% endfor %}
+</section>
+<section class="av-panel">
+  <h2>Create flight</h2>
+  <form class="av-stack" data-action="create" method="post" action="{{ url_for('create_standalone_flight') }}">
+    <div class="av-fields">
+      <label>From<input name="origin" maxlength="4" placeholder="KSEA" required></label>
+      <label>To<input name="destination" maxlength="4" placeholder="KPDX" required></label>
+      <label>Airline<input name="airline" maxlength="3"></label>
+      <label>Flight number<input name="flight_number" maxlength="5" required></label>
+      <label>Aircraft type<input name="fleet_type" maxlength="4" required></label>
+      <label>Registration<input name="tail_number" maxlength="12"></label>
+      <label>Departure date<input name="dep_date" type="date" required></label>
+      <label>Local departure<input name="sched_out" type="time"></label>
+    </div>
+    <label>Route<input name="route" maxlength="1024"></label>
+    <button type="submit">Create flight</button><p role="status"></p>
+  </form>
+  <a href="{{ url_for('index', view='planning') }}">Import OFP or restore a pairing</a>
+</section>
+</div>
+{% endblock %}

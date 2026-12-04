@@ -1,3 +1,9 @@
+## 2026-12-04 — Dedicated Aviobook launch and flight packet screens
+
+- Added Avio templates for the flight list, standalone flight form, and per-flight packet. The existing sign-in, flight creation, release generation, and gated downloads serve both interfaces. Advanced dispatch, preflight, pairings, and network screens still use the existing workflows.
+- Changed `server.py`, `aviobook_mode.py`, and `CHANGELOG.md`; local backups are under `.backups/20261204-avio-native/`. Added `templates/avio/` and the `static/avio-workspace.*` files. No database migration. Revert this commit to return to the previous layout.
+- Review branch only. Authenticated workflows have yet to be verified in Railway.
+
 ## 2026-12-04 — Aviobook flight deck and hostname selection
 
 - Added an Aviobook flight deck header with direct flight planning actions, a larger flight workspace, and navigation to the shared network and documents. The detailed flight workflows still reuse the CCI screens.

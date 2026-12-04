@@ -1,0 +1,35 @@
+{% extends "avio/base.html" %}
+{% block title %}{{ leg.origin }} → {{ leg.destination }} | Aviobook{% endblock %}
+{% block workspace %}
+<header class="av-route">
+  <h1>{{ leg.origin or '—' }} → {{ leg.destination or '—' }}</h1>
+  <p>{{ leg.airline_iata or leg.airline_icao or '' }} {{ leg.flight_number or '—' }} · {{ leg.dep_date or '—' }}{% if leg.fleet_type %} · {{ leg.fleet_type }}{% endif %}{% if leg.tail_number %} · {{ leg.tail_number }}{% endif %}</p>
+</header>
+<div class="av-grid">
+<section class="av-panel">
+  <h2>Flight packet</h2>
+  {% if release %}
+    <p>Revision {{ release.generation }} · {{ release.generated_at }}</p>
+    {% if leg.fit_for_duty %}
+      {% for kind, label in release.documents %}
+      <a class="av-row" href="{{ url_for('download_release_document', leg_id=leg.id, kind=kind) }}">{{ label }} <span>PDF ↓</span></a>
+      {% endfor %}
+    {% else %}
+      <p>Sign Fit for Duty to download the packet.</p>
+      <a href="{{ url_for('view_fos', leg_id=leg.id, view='confirm') }}">Open preflight</a>
+    {% endif %}
+  {% else %}<p>No release has been generated for this flight.</p>{% endif %}
+</section>
+<section class="av-panel">
+  <h2>Dispatch</h2>
+  {% if leg.route %}<p class="av-route-text">{{ leg.route }}</p>{% endif %}
+  <form class="av-stack" data-action="release" method="post" action="{{ url_for('generate_release', leg_id=leg.id) }}">
+    <input type="hidden" name="force" value="{{ 'true' if release else 'false' }}">
+    <button type="submit">{{ 'Regenerate release' if release else 'Generate release' }}</button><p role="status"></p>
+  </form>
+  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id, view='release') }}">SimBrief dispatch</a>
+  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id, view='confirm') }}">Takeoff performance and preflight</a>
+  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id, view='overview') }}">Crew, flight status, and operational times</a>
+</section>
+</div>
+{% endblock %}
