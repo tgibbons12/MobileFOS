@@ -1,3 +1,9 @@
+## 2026-12-04 — Aviobook flight deck and hostname selection
+
+- Added an Aviobook flight deck header with direct flight planning actions, a larger flight workspace, and navigation to the shared network and documents. The detailed flight workflows still reuse the CCI screens.
+- Added optional `AVIOBOOK_HOST` hostname selection. With the variable set, the legacy switch URLs are disabled and each hostname selects its interface.
+- Backed up `aviobook_mode.py`, `static/aviobook.css`, and this log locally in `.backups/20261204-aviobook-layout/`. No database changes. Staged for review. The new hostname and UI have yet to be deployed or validated in production.
+
 ## 2026-12-04 — Aviobook interface for MobileCCI
 
 - Open Aviobook from the overview or visit `/aviobook`. Return to the MobileCCI interface using the overview link or `/mobilecci`. The choice is remembered on the browser.
