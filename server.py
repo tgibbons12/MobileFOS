@@ -30,11 +30,10 @@ from datetime import datetime, timedelta, timezone
 
 import airportsdata
 import requests
-from flask import Flask, request, jsonify, Response, redirect, url_for, send_from_directory, send_file, g, render_template
+from flask import Flask, request, jsonify, Response, redirect, url_for, send_from_directory, send_file, g
 from flask_login import LoginManager, current_user, login_user, logout_user
 from string import Template
 import aeroapi
-from aviobook_mode import is_aviobook, register_aviobook
 import delay_codes
 import fleet_catalog
 from aim_cg import build_a321_target
@@ -54,7 +53,7 @@ from dispatch_tps_override import (OverrideError, parse_many as parse_many_dispa
 from fos_pages import AIRLINE_IATA, synthesize_crew
 from models import (
     db, User, Leg, PbsImport, PairingPack, SignatureLog, ReleaseCache, TripCheckIn,
-    Document, DocumentAck, Message, ScheduleWorkbook,
+    Document, DocumentAck, Message, ScheduleWorkbook, AvioFlight,
 )
 import simbrief_ofp
 import loadplan_engine
@@ -555,7 +554,6 @@ elif _db_url.startswith("postgresql://"):
 app.config["SQLALCHEMY_DATABASE_URI"] = _db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 init_security(app)
-register_aviobook(app)
 db.init_app(app)
 
 login_manager = LoginManager()
@@ -697,6 +695,8 @@ with app.app_context():
 # sits behind a login rather than decorating each of the ~18 routes below.
 # ---------------------------------------------------------------------------
 _PUBLIC_ENDPOINTS = {"login", "register", "health", "static", "plugin_load_target", "aircraft_exchange.exchange", "aircraft_exchange.login_token", "aircraft_exchange.device"}
+from aviobook import PUBLIC_ENDPOINTS as _AVIOBOOK_PUBLIC
+_PUBLIC_ENDPOINTS |= _AVIOBOOK_PUBLIC
 
 
 # How stale users.last_seen is allowed to get before a request rewrites it.
@@ -736,7 +736,8 @@ def _require_login():
     # expects JSON — only the full-page GETs (opening a URL directly) should
     # redirect; POST/etc (all the in-app API calls) get a plain 401 instead.
     if request.method == "GET":
-        return redirect(url_for("login", next=request.full_path.rstrip("?")))
+        login_page = "aviobook.login" if request.blueprint == "aviobook" else "login"
+        return redirect(url_for(login_page, next=request.full_path.rstrip("?")))
     return jsonify({"error": "login required"}), 401
 
 
@@ -4279,46 +4280,7 @@ def view_fos(leg_id):
     _refresh_turn_estimates(record.get("seq"))
     db.session.commit()
     record = _get_leg(leg_id)
-    if is_aviobook() and not request.args.get("view"):
-        module = request.args.get("deck", "flight")
-        if module not in {"flight", "ofp", "performance", "crew"}:
-            module = "flight"
-        release = _avio_release(record)
-        available = [kind for kind, _ in release["documents"]] if release else []
-        document = request.args.get("document")
-        if document not in available:
-            document = available[0] if available else None
-        runways, intersections, _ = (
-            _takeoff_departure_options(_airport_icao(record.get("origin")))
-            if module == "performance" else ([], [], {})
-        )
-        return render_template(
-            "avio/flight.html", leg=record, release=release, module=module,
-            document=document, runways=runways, intersections=intersections,
-            unacked=_unacked_doc_count(),
-        )
     return Response(render_fos_html(record), mimetype="text/html")
-
-
-def _avio_release(record):
-    cached = ReleaseCache.query.filter_by(leg_id=record["id"]).first()
-    if not cached:
-        return None
-    payload = cached.payload or {}
-    documents = [
-        (kind, label) for kind, label in (
-            ("rls", "Dispatch release"), ("wb", "Weight and balance / takeoff performance"),
-            ("fi", "Flight information"), ("fil", "Flight plan"), ("loadplan", "Load plan"),
-            ("weather", "Weather"), ("notams", "NOTAMs"), ("field_report", "Field report"),
-        ) if payload.get(f"{kind}_pdf_b64")
-    ]
-    if payload.get("cabin_zone_pdf_b64") and _cabin_zone_allowed(record, payload):
-        documents.append(("cabin_zone", "Cabin zone report"))
-    return {
-        "generation": payload.get("generation", 0),
-        "generated_at": cached.generated_at.strftime("%d %b %Y %H:%MZ"),
-        "documents": documents,
-    }
 
 
 @app.route("/fos/<int:leg_id>/signin", methods=["POST"])
@@ -6033,7 +5995,13 @@ def _release_choice(record):
 
     Pairing legs normally carry their operator code in `airline_iata`.
     Imported OFPs also retain the flight's explicit ICAO airline code.
+
+    A front end that produces one fixed layout (Aviobook) sets
+    g.release_choice, which wins over both.
     """
+    forced = g.get("release_choice") if has_app_context() else None
+    if forced:
+        return forced
     # airline_iata carries whichever code its source used: a PBS-sourced leg
     # has the pack's operator ("RBD"), a SimBrief-sourced one has the airline
     # IATA ("YC"). Keyed on the operator code alone, every SimBrief leg fell
@@ -6254,6 +6222,12 @@ def plugin_load_target():
 from aircraft_exchange import register as register_aircraft_exchange
 register_aircraft_exchange(app, db, Leg, ReleaseCache, _get_leg_row, _airport_icao, _cg_target_packet)
 
+# Aviobook's own front end at /avio, on this app's accounts, database and legs.
+from aviobook import register as register_aviobook
+register_aviobook(app, db, User, Leg, AvioFlight, _airport_icao, lambda: _archive_rows(),
+                  lambda leg_id: generate_release(leg_id),
+                  sequences=lambda: _pbs_sequences(), summarize=lambda s: _summarize_sequence(s))
+
 def _takeoff_departure_options(origin):
     from write_tps_section import load_full_runway_index, load_runway_index
     full = load_full_runway_index().get(origin, {})
@@ -6425,8 +6399,7 @@ def download_release_document(leg_id, kind):
     if not name.lower().endswith(".pdf"):
         name += ".pdf"
     response = send_file(io.BytesIO(base64.b64decode(encoded)), mimetype="application/pdf",
-                         as_attachment=not (is_aviobook() and request.args.get("display") == "inline"),
-                         download_name=name)
+                         as_attachment=True, download_name=name)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -6468,7 +6441,14 @@ def generate_release(leg_id):
             body.get("dispatch_tps_runway"), body.get("dispatch_tps_taxiway")) or None)
     except OverrideError as exc:
         return jsonify(error=str(exc)), 422
-    if cached and (read_only or not (body.get("force") or override)):
+    # A cached release in another layout (CCI's operator default, when this
+    # request is pinned to one) is not this request's release.
+    forced = g.get("release_choice")
+    if cached and forced and tuple(cached.payload.get("release_format") or ()) != tuple(forced):
+        cached_matches = False
+    else:
+        cached_matches = bool(cached)
+    if cached_matches and (read_only or not (body.get("force") or override)):
         if body.get("metadata_only"):
             response = jsonify({
                 "generated_at": cached.generated_at.isoformat(),
@@ -6644,6 +6624,7 @@ def generate_release(leg_id):
     _linked = [row.get('tps_values', {}).get('dispatch_override') for row in _packet_rows]
     if override and not all(scenario in _linked for scenario in override):
         return jsonify(error="The overridden TPS could not be linked to this release's packet. Refresh the SimBrief plan and try again."), 409
+    payload["release_format"] = [_fmt, _rpt]
     generated_at = datetime.now(timezone.utc)
     if cached:
         cached.filename, cached.payload, cached.generated_at = filename, payload, generated_at
@@ -6879,11 +6860,6 @@ def airport_timezone(icao):
 
 @app.route("/")
 def index():
-    if is_aviobook() and request.args.get("view") != "planning":
-        return render_template(
-            "avio/launcher.html", flights=_archive_rows(),
-            active_leg=current_user.current_leg_id, unacked=_unacked_doc_count(),
-        )
     return Response(render_launcher_html(), mimetype="text/html")
 
 
@@ -6896,8 +6872,6 @@ def schedule_root():
     it's in this leg-independent mode — defaulting to the Schedule view,
     hiding the back chevron, and routing every other tab back to Home
     instead of trying to show some specific leg's Overview."""
-    if is_aviobook() and request.args.get("tab") == "library":
-        return render_template("avio/library.html", unacked=_unacked_doc_count())
     return Response(render_fos_html({"id": ""}), mimetype="text/html")
 
 

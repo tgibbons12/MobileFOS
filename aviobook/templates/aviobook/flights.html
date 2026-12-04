@@ -1,0 +1,82 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · Flights{% endblock %}
+{% block body %}
+<main class="main" data-msg-scope>
+  {% if trip %}
+  <div class="trip">{{ ui.ic('clock') }}<span class="grow">SEQ {{ trip.seq }}{% if trip.base %} · {{ trip.base }}{% endif %}{% if trip.report %} · REPORT {{ trip.report }}{% endif %}</span>
+    <a href="{{ url_for('aviobook.pairings') }}">+ ADD PAIRING</a></div>
+  {% endif %}
+  {% for day, rows in days %}
+  <div class="day">{{ day }}</div>
+  {% for leg in rows %}
+  {% if leg.turn %}<div class="turn">{{ ui.ic('clock') }}TURNAROUND TIME<b>{{ leg.turn }}</b></div>{% endif %}
+  <a class="card{% if leg.id == current_leg %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">
+    <div class="body">
+      <div>
+        <span class="pill {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
+        <div class="stn">{{ leg.origin }}</div>
+        <div class="nm">{{ leg.origin_name|title if leg.origin_name else leg.origin_icao }}</div>
+        <div class="tm">STD {{ leg.std }}{% if leg.atd %} <span style="color:var(--ok)">ATD {{ leg.atd }}</span>{% elif leg.etd and leg.etd != leg.std %} <span style="color:var(--late)">ETD {{ leg.etd }}</span>{% endif %}</div>
+      </div>
+      <div class="mid">
+        <div class="fn">{{ leg.flight }}</div>
+        <div class="nm">{{ leg.tail }}{% if leg.tail and leg.fleet %} · {% endif %}{{ leg.fleet }}</div>
+        {{ ui.ic('plane') }}
+      </div>
+      <div class="r">
+        <div class="stn">{{ leg.destination }}</div>
+        <div class="nm">{{ leg.destination_name|title if leg.destination_name else leg.destination_icao }}</div>
+        <div class="tm">STA {{ leg.sta }}{% if leg.ata %} <span style="color:var(--ok)">ATA {{ leg.ata }}</span>{% endif %}</div>
+      </div>
+    </div>
+    <div class="go">{{ ui.ic('chev') }}</div>
+  </a>
+  {% endfor %}
+  {% endfor %}
+  {% if not days %}
+  <div class="empty">No flights. Build them from a pairing in <a href="{{ url_for('aviobook.pairings') }}">Pairings</a>, or load a SimBrief OFP below.</div>
+  {% endif %}
+
+  {% if flights %}
+  <div class="day">SIMBRIEF OFPS</div>
+  {% for f in flights %}
+  <div class="card{% if f.id == current_flight_id %} on{% endif %}">
+    <a class="body" href="{{ url_for('aviobook.flight', flight_id=f.id) }}" style="color:var(--text)">
+      <div><div class="stn">{{ f.orig }}</div><div class="nm">{{ f.sched_date }} {{ f.sched_time }}Z</div></div>
+      <div class="mid"><div class="fn">{{ f.flight_no }}</div>{% if f.id == current_flight_id %}<div class="nm">CURRENT</div>{% endif %}</div>
+      <div class="r"><div class="stn">{{ f.dest }}</div></div>
+    </a>
+    <button class="go" style="background:none;border:0;color:var(--label)" aria-label="Delete {{ f.flight_no }}" onclick="delFlight({{ f.id }}, this)">&times;</button>
+  </div>
+  {% endfor %}
+  {% endif %}
+
+  <div class="load">
+    <input id="sb" placeholder="SimBrief username" value="{{ simbrief_user }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="SimBrief username">
+    <button class="btn" id="go" type="button" onclick="loadOfp()">Load OFP</button>
+  </div>
+  <div class="msg" id="hint"></div>
+</main>
+{% endblock %}
+{% block script %}
+<script>
+function loadOfp() {
+  var el = document.getElementById('sb'), btn = document.getElementById('go');
+  var username = el.value.trim();
+  if (!username) { el.focus(); return; }
+  btn.disabled = true;
+  avioPost('{{ url_for('aviobook.generate') }}', {username: username})
+    .then(function (j) { location.href = j.ofp_url; })
+    .catch(function (e) { btn.disabled = false; document.getElementById('hint').textContent = e.message; });
+}
+function delFlight(id, btn) {
+  if (!confirm('Delete this OFP?')) return;
+  btn.disabled = true;
+  fetch('{{ url_for('aviobook.index') }}flight/' + id, {method: 'DELETE'})
+    .then(function (r) { if (!r.ok) throw new Error(); btn.closest('.card').remove(); })
+    .catch(function () { btn.disabled = false; });
+}
+document.getElementById('sb').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadOfp(); });
+</script>
+{% endblock %}

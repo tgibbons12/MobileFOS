@@ -1,0 +1,62 @@
+{% import 'aviobook/_ui.html' as ui %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>{% block title %}Aviobook{% endblock %}</title>
+<link rel="manifest" href="{{ url_for('aviobook.manifest') }}">
+<link rel="apple-touch-icon" href="{{ url_for('aviobook.static', filename='apple-touch-icon.png') }}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#031d2a">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css') }}">
+</head>
+<body>
+<header class="hdr">
+  <div class="utc" id="utc">--:-- UTC</div>
+  <div class="info">
+    {% if leg %}
+    <div>{{ ui.ic('plane') }}{{ leg.flight }}{% if leg.tail or leg.fleet %} {{ ui.ic('tail') }}{{ leg.tail }}{% if leg.tail and leg.fleet %} - {% endif %}{{ leg.fleet }}{% endif %}</div>
+    <div>{{ ui.ic('dep') }}{{ leg.origin_icao }} {{ ui.ic('arr') }}{{ leg.destination_icao }}{% if leg.dep_date %} {{ ui.ic('cal') }}{{ leg.dep_date }}{% endif %} {{ leg.std }} {{ ui.ic('chev') }}{{ leg.sta }}</div>
+    {% endif %}
+  </div>
+  <div class="acts">
+    <a href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox') if leg else url_for('aviobook.index') }}" aria-label="Messages">{{ ui.ic('bell') }}{% if unread %}<span class="badge">{{ unread }}</span>{% endif %}</a>
+    <button type="button" aria-label="Refresh" onclick="location.reload()">{{ ui.ic('sync') }}</button>
+    <form method="post" action="{{ url_for('aviobook.logout') }}" style="display:flex"><button type="submit" aria-label="Sign out" style="background:none;border:0;color:#fff;display:flex">{{ ui.ic('logout') }}</button></form>
+  </div>
+</header>
+{% block tabs %}{% endblock %}
+{% block body %}{% endblock %}
+{%- set NAV = [('ofp','OFP'),('briefing','BRIEFING'),('airports','AIRPORTS'),('wb','W&B'),('notes','NOTES'),('pairings','PAIRINGS'),('library','LIBRARY'),('checklists','CHECKLISTS'),('tools','TOOLS')] -%}
+<nav class="nav" aria-label="Modules">
+  <a class="home{% if module == 'flights' %} on{% endif %}" href="{{ url_for('aviobook.index') }}" aria-label="Flights">{{ ui.ic('plane') }}</a>
+  {%- for key, label in NAV %}
+  {%- if key == 'pairings' %}{% set href = url_for('aviobook.pairings') %}
+  {%- elif key == 'ofp' and nav_leg %}{% set href = url_for('aviobook.ofp', leg_id=nav_leg) %}
+  {%- elif key == 'briefing' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg) %}
+  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.packet', leg_id=nav_leg, doc='wb') %}
+  {%- else %}{% set href = '' %}{% endif %}
+  <a href="{{ href or '#' }}" class="{{ 'on' if module == key }}{{ ' off' if not href }}">{{ ui.ic(key) }}{{ label }}</a>
+  {%- endfor %}
+  <a class="me" href="{{ url_for('index') }}" aria-label="MobileCCI"><span>{{ ui.ic('user') }}</span></a>
+</nav>
+<div class="sheet" id="sign-sheet" role="dialog" aria-modal="true" aria-labelledby="sign-title">
+  <div class="box">
+    <h3 id="sign-title">SIGN</h3>
+    <canvas id="sign-pad" width="1056" height="360"></canvas>
+    <div class="msg" id="sign-msg"></div>
+    <div class="row">
+      <button type="button" class="btn" data-sign-clear>Clear</button>
+      <button type="button" class="btn" data-sign-cancel>Cancel</button>
+      <button type="button" class="btn pri" data-sign-ok>Sign</button>
+    </div>
+  </div>
+</div>
+<script src="{{ url_for('aviobook.static', filename='avio.js') }}"></script>
+{% block script %}{% endblock %}
+</body>
+</html>

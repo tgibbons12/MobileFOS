@@ -1,0 +1,57 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · {{ leg.flight }}{% endblock %}
+{% block body %}
+<main class="main" data-msg-scope>
+  <section class="strip">
+    <a class="back" href="{{ url_for('aviobook.index') }}">&lsaquo; FLIGHTS</a>
+    <div class="in">
+      <div><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}{% if leg.dep_gate %}<br>GATE: {{ leg.dep_gate }}{% endif %}</div></div>
+      <div class="mid arc" style="background:none;padding:0;margin:0">{{ ui.arc(leg, center=False, compact=True) }}</div>
+      <div style="text-align:right"><div class="c">{{ leg.destination_icao }}</div><div class="n">{{ leg.destination_name }}{% if leg.arr_gate %}<br>GATE: {{ leg.arr_gate }}{% endif %}</div></div>
+    </div>
+  </section>
+
+  <nav class="tabs" style="margin-top:20px">
+    {% for p in ['Preflight','Push back','Before takeoff','Takeoff','Arrival','Post flight'] %}<a href="#" class="{{ 'on' if loop.first }}">{{ p }}</a>{% endfor %}
+  </nav>
+
+  <div class="tiles">
+    <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id) }}">{{ ui.ic('briefing') }}Briefing<br>cards</a>
+    <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
+    {% if leg.release %}<a class="tile" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>{% endif %}
+    <a class="tile" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">{{ ui.ic('ofp') }}OFP</a>
+    <a class="tile" href="{{ url_for('view_fos', leg_id=leg.id) }}">{{ ui.ic('clock') }}OOOI<br>times</a>
+  </div>
+
+  {% if leg.ffd %}
+  <div class="check">Fit for duty <span class="sub">Signed {{ leg.ffd_at }}</span><span class="st ok">{{ ui.okdot() }}</span></div>
+  {% else %}
+  <button class="check" type="button" data-sign="ffd" data-leg="{{ leg.id }}">Fit for duty<span class="st">{{ ui.ic('chev') }}</span></button>
+  {% endif %}
+
+  <button class="check" type="button" data-post="{{ url_for('toggle_signin', leg_id=leg.id) }}">Sign in{% if leg.signed_in %}<span class="sub">Signed in</span>{% endif %}<span class="st{{ ' ok' if leg.signed_in }}">{{ ui.okdot() if leg.signed_in else ui.ic('chev') }}</span></button>
+
+  {% if has_ofp %}
+  <a class="check" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">Flight plan - overview<span class="st ok">{{ ui.okdot() }}</span></a>
+  {% else %}
+  <button class="check" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING OFP…">Flight plan - load from SimBrief<span class="st">{{ ui.ic('chev') }}</span></button>
+  {% endif %}
+
+  <a class="check" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">Weather - review<span class="st">{{ ui.ic('chev') }}</span></a>
+  <a class="check" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='notams') }}">NOTAM - review<span class="st">{{ ui.ic('chev') }}</span></a>
+
+  {% if leg.release %}
+  <a class="check" href="{{ url_for('aviobook.packet', leg_id=leg.id) }}">Generate release<span class="sub">RLS {{ leg.release.number or leg.release.generation }} · {{ leg.release.generated_at }}</span><span class="st ok">{{ ui.okdot() }}</span></a>
+  {% else %}
+  <button class="check" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-then="{{ url_for('aviobook.packet', leg_id=leg.id) }}" data-busy="GENERATING RELEASE…">Generate release<span class="st">{{ ui.ic('chev') }}</span></button>
+  {% endif %}
+
+  {% if leg.accepted_at %}
+  <div class="check">Accept OFP release<span class="sub">{{ leg.accepted_at }}</span><span class="st ok">{{ ui.okdot() }}</span></div>
+  {% elif leg.release %}
+  <button class="check" type="button" data-sign="eflightplan" data-leg="{{ leg.id }}">Accept OFP release<span class="st">{{ ui.ic('chev') }}</span></button>
+  {% endif %}
+  <div class="msg"></div>
+</main>
+{% endblock %}

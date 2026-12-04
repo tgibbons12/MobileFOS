@@ -1,0 +1,471 @@
+"""Aviobook: its own front end at /avio, on MobileCCI's accounts, database
+and legs. MobileCCI's own pages are untouched by anything here.
+
+render.py is the original Aviobook OFP renderer (Aviobook.py from the Avio
+repo), carried over unchanged apart from where it is served from.
+"""
+import importlib
+import logging
+from datetime import datetime, timezone
+
+import base64
+import io
+from datetime import date
+
+from flask import (Blueprint, Response, abort, g, jsonify, redirect,
+                   render_template, request, send_file, url_for)
+from flask_login import current_user, login_user, logout_user
+
+from security import safe_login_destination
+
+from . import views
+
+LOG = logging.getLogger("aviobook")
+
+# Endpoints reachable without a session. server.py merges these into its
+# own public set so its login gate lets them through.
+# Aviobook issues one release layout: the JetPlan dispatch release with the
+# TLR takeoff and landing report, whatever the operator or the pilot's
+# MobileCCI setting would pick.
+RELEASE_CHOICE = ("jetplan", "TLR")
+
+PUBLIC_ENDPOINTS = {"aviobook.login", "aviobook.register_account", "aviobook.static",
+                    "aviobook.manifest"}
+
+_renderer = None
+
+
+def _render():
+    # Imported on first use: a broken renderer then fails one request
+    # instead of taking every MobileCCI worker down with it at boot.
+    global _renderer
+    if _renderer is None:
+        _renderer = importlib.import_module("aviobook.render")
+    return _renderer
+
+
+def _home_button(html, href):
+    """Overlay a Home control on a rendered OFP page (from the Avio server)."""
+    css = (
+        "<style>"
+        ":root{--home-btn-w:104px;}"
+        ".top-bar-inner,.top-bar-row2,.tab-bar{padding-right:"
+        "calc(var(--home-btn-w) + 16px) !important;}"
+        "#av-home{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));"
+        "right:16px;z-index:10000;background:#1a6a9a;color:#fff;border-radius:6px;"
+        "padding:9px 14px;font-weight:700;font-size:12px;letter-spacing:.5px;"
+        "text-transform:uppercase;text-decoration:none;display:inline-flex;"
+        "align-items:center;gap:6px;font-family:-apple-system,BlinkMacSystemFont,"
+        "'SF Pro Text',Arial,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.35);}"
+        "#av-home:active{background:#155a83;}"
+        "@media (max-width:820px){:root{--home-btn-w:52px;}"
+        "#av-home{padding:9px 11px;}#av-home .lbl{display:none;}}"
+        "</style>"
+    )
+    btn = (
+        f'<a id="av-home" href="{href}" aria-label="Home">'
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/>'
+        '<path d="M9.75 20v-5.5h4.5V20"/></svg>'
+        '<span class="lbl">Home</span></a>'
+    )
+    html = html.replace("href='/manifest.json'", "href='/avio/manifest.json'", 1)
+    html = html.replace("</head>", css + "</head>", 1) if "</head>" in html else css + html
+    return html.replace("</body>", btn + "</body>", 1) if "</body>" in html else html + btn
+
+
+def _norm_flight(value):
+    return str(value or "").strip().lstrip("0") or "0"
+
+
+# MobileCCI's bookmark codes for packet documents.
+_BOOKMARK_KINDS = {"EFLIGHT PLAN": "rls", "WBD": "wb", "FI": "fi", "FIL": "fil",
+                   "WX*": "weather", "AL*": "notams", "LOADPLAN": "loadplan",
+                   "FR": "field_report", "CZR": "cabin_zone"}
+
+
+def _leg_sort_key(rec):
+    try:
+        day = datetime.strptime(rec.get("dep_date") or "", "%m/%d/%y").date()
+    except ValueError:
+        day = date.max
+    return (day, rec.get("pairing_sched_out") or rec.get("sched_out") or "")
+
+
+def _minutes(clock):
+    try:
+        h, m = str(clock).split(":")[:2]
+        return int(h) * 60 + int(m)
+    except (TypeError, ValueError):
+        return None
+
+
+def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generate_release,
+             sequences=lambda: [], summarize=lambda s: {}):
+    from models import Message, ReleaseCache
+    bp = Blueprint("aviobook", __name__, url_prefix="/avio",
+                   template_folder="templates", static_folder="static")
+    bp.add_app_template_filter(views.colon, "colon")
+
+    # --- auth: MobileCCI's accounts, Aviobook's own screens --------------
+
+    @bp.route("/login", methods=["GET", "POST"])
+    def login():
+        if current_user.is_authenticated:
+            return redirect(url_for("aviobook.index"))
+        error = username = None
+        if request.method == "POST":
+            username = (request.form.get("username") or "").strip()
+            password = request.form.get("password") or ""
+            user = User.query.filter_by(username=username).first()
+            if user and user.check_password(password):
+                login_user(user, remember=True)
+                dest = safe_login_destination(request.args.get("next"))
+                return redirect(dest if dest.startswith("/avio") else url_for("aviobook.index"))
+            error = "That username and password don't match."
+        return render_template("aviobook/auth.html", register=False, error=error, username=username)
+
+    @bp.route("/register", methods=["GET", "POST"])
+    def register_account():
+        if current_user.is_authenticated:
+            return redirect(url_for("aviobook.index"))
+        error = username = None
+        if request.method == "POST":
+            username = (request.form.get("username") or "").strip()
+            password = request.form.get("password") or ""
+            if len(username) < 3:
+                error = "Username must be at least 3 characters."
+            elif len(password) < 8:
+                error = "Password must be at least 8 characters."
+            elif User.query.filter_by(username=username).first():
+                error = "That username is taken."
+            else:
+                user = User(username=username)
+                user.set_password(password)
+                db.session.add(user)
+                db.session.commit()
+                login_user(user, remember=True)
+                return redirect(url_for("aviobook.index"))
+        return render_template("aviobook/auth.html", register=True, error=error, username=username)
+
+    @bp.route("/logout", methods=["POST"])
+    def logout():
+        logout_user()
+        return redirect(url_for("aviobook.login"))
+
+    @bp.route("/manifest.json")
+    def manifest():
+        return bp.send_static_file("manifest.json")
+
+    # --- launcher ---------------------------------------------------------
+
+    def _current_flight_id():
+        row = (AvioFlight.query.filter_by(user_id=current_user.id)
+               .order_by(AvioFlight.opened_at.desc()).first())
+        return row.id if row else None
+
+    # --- shared screen context ---------------------------------------------
+
+    def _leg_row(leg_id):
+        row = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+        if not row:
+            abort(404)
+        return row
+
+    def _ofp_for(leg_id):
+        return (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=leg_id)
+                .order_by(AvioFlight.opened_at.desc()).first())
+
+    def _view(row, flight=None):
+        rec = {**(row.data or {}), "id": row.id}
+        cache = ReleaseCache.query.filter_by(leg_id=row.id).first()
+        return views.leg_view(rec, airport_icao, (flight.ofp if flight else None) or {},
+                              views.release_view(cache, RELEASE_CHOICE))
+
+    def _screen(template, module, leg=None, **context):
+        unread = Message.query.filter_by(user_id=current_user.id, acknowledged_at=None).count()
+        nav_leg = leg["id"] if leg else current_user.current_leg_id
+        if nav_leg and not Leg.query.filter_by(id=nav_leg, user_id=current_user.id).first():
+            nav_leg = None
+        return render_template(f"aviobook/{template}.html", module=module, leg=leg,
+                               nav_leg=nav_leg, unread=unread, **context)
+
+    def _make_current(row):
+        if current_user.current_leg_id != row.id:
+            current_user.current_leg_id = row.id
+            db.session.commit()
+
+    # --- flights ----------------------------------------------------------
+
+    @bp.route("/")
+    def index():
+        flights = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=None)
+                   .order_by(AvioFlight.created_at.desc()).all())
+        rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
+        recs = sorted((r for r in archive_rows() if not r.get("completed_flight")), key=_leg_sort_key)
+        ofps = {f.leg_id: f for f in AvioFlight.query.filter(
+            AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None)).all()}
+        days, prev = [], None
+        for rec in recs[:40]:
+            leg = _view(rows[rec["id"]], ofps.get(rec["id"]))
+            if prev and prev["seq"] and prev["seq"] == leg["seq"] and prev["dep_date"] == leg["dep_date"]:
+                a, b = _minutes(prev["eta"] or prev["sta"]), _minutes(leg["etd"] or leg["std"])
+                if a is not None and b is not None:
+                    leg["turn"] = f"{(b - a) % 1440}M"
+            label = leg["dep_date"] or "UNDATED"
+            try:
+                label = datetime.strptime(leg["dep_date"], "%m/%d/%y").strftime("%a %d %b").upper()
+            except ValueError:
+                pass
+            if not days or days[-1][0] != label:
+                days.append((label, []))
+            days[-1][1].append(leg)
+            prev = leg
+        current = rows.get(current_user.current_leg_id)
+        header = _view(current, ofps.get(current.id)) if current else None
+        trip = None
+        if header and header["seq"]:
+            seq = next((s for s in sequences() if s.get("seq") == header["seq"]), None)
+            summary = summarize(seq) if seq else {}
+            trip = {"seq": header["seq"], "base": (current.data or {}).get("base") or summary.get("origin") or "",
+                    "report": summary.get("report") or ""}
+        return _screen("flights", "flights", leg=header, days=days, trip=trip,
+                       current_leg=current_user.current_leg_id, flights=flights,
+                       current_flight_id=_current_flight_id(),
+                       simbrief_user=current_user.default_simbrief_user or "")
+
+    @bp.route("/leg/<int:leg_id>")
+    def preflight(leg_id):
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(flight and flight.ofp))
+
+    # --- OFP --------------------------------------------------------------
+
+    def _ofp_screen(leg_id, section, template, **context):
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        leg = _view(row, flight)
+        ofp = (flight.ofp if flight else None) or {}
+        if not ofp and section != "packet":
+            template = "ofp_none"
+        return _screen(template, "ofp", leg=leg, ofp=ofp, section=section,
+                       flight_id=flight.id if flight else None, **context)
+
+    @bp.route("/leg/<int:leg_id>/ofp")
+    def ofp(leg_id):
+        flight = _ofp_for(leg_id)
+        data = (flight.ofp if flight else None) or {}
+        return _ofp_screen(leg_id, "fuel", "ofp_fuel",
+                           fuel=views.fuel_rows(data), weights=views.weight_rows(data))
+
+    @bp.route("/leg/<int:leg_id>/navlog")
+    def navlog(leg_id):
+        flight = _ofp_for(leg_id)
+        data = (flight.ofp if flight else None) or {}
+        return _ofp_screen(leg_id, "navlog", "ofp_navlog", rows=views.navlog_rows(data),
+                           ldg_fuel=views.fmt_num((data.get("fuel") or {}).get("plan_landing")),
+                           ldg_weight=views.fmt_num((data.get("weights") or {}).get("landing")))
+
+    @bp.route("/leg/<int:leg_id>/packet")
+    @bp.route("/leg/<int:leg_id>/packet/<doc>")
+    def packet(leg_id, doc="rls"):
+        return _ofp_screen(leg_id, "packet", "ofp_packet", doc=doc)
+
+    @bp.route("/leg/<int:leg_id>/doc/<kind>")
+    def document(leg_id, kind):
+        """A packet document, inline for the viewer. Exporting stays on
+        MobileCCI's download route, which needs Fit for Duty."""
+        _leg_row(leg_id)
+        field = views.PACKET_FIELDS.get(kind)
+        cache = ReleaseCache.query.filter_by(leg_id=leg_id).first()
+        if not field or not views.release_view(cache, RELEASE_CHOICE):
+            abort(404)
+        if kind == "cabin_zone" and not any(d["kind"] == kind for d in views.release_view(cache, RELEASE_CHOICE)["docs"]):
+            abort(404)
+        encoded = (cache.payload or {}).get(field)
+        if not encoded:
+            abort(404)
+        response = send_file(io.BytesIO(base64.b64decode(encoded)), mimetype="application/pdf")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Disposition"] = f'inline; filename="{kind}.pdf"'
+        return response
+
+    # --- briefing ---------------------------------------------------------
+
+    @bp.route("/leg/<int:leg_id>/briefing")
+    @bp.route("/leg/<int:leg_id>/briefing/<tab>")
+    def briefing(leg_id, tab="overview"):
+        if tab not in ("overview", "flightbox", "weather", "notams", "atc", "bookmarks"):
+            abort(404)
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        leg = _view(row, flight)
+        data = (flight.ofp if flight else None) or {}
+        messages = (Message.query.filter_by(user_id=current_user.id, leg_id=leg_id)
+                    .order_by(Message.created_at.desc()).limit(50).all()) if tab == "flightbox" else []
+        docs = {d["kind"]: d for d in (leg["release"] or {}).get("docs", [])}
+        marks = [docs[_BOOKMARK_KINDS[c]] for c in (row.data or {}).get("bookmarked_docs") or []
+                 if _BOOKMARK_KINDS.get(c) in docs]
+        return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages,
+                       bookmarks=marks, fuel=views.fuel_rows(data))
+
+    # --- pairings ---------------------------------------------------------
+
+    @bp.route("/pairings")
+    def pairings():
+        seqs = sequences()
+        listed = [{**summarize(s), "active": s.get("seq") == current_user.active_seq} for s in seqs]
+        wanted = request.args.get("seq") or current_user.active_seq or (listed[0]["seq"] if listed else None)
+        seq = next((s for s in seqs if s.get("seq") == wanted), None)
+        built, todo = {}, []
+        if seq:
+            for r in Leg.query.filter_by(user_id=current_user.id).all():
+                d = r.data or {}
+                if d.get("seq") == seq["seq"] and d.get("pbs_duty_day"):
+                    built[(int(d["pbs_duty_day"]), int(d.get("pbs_leg_index") or 0))] = r.id
+            todo = [[day["duty_day"], i] for day in seq.get("duty_days") or []
+                    for i, _ in enumerate(day.get("legs") or []) if (day["duty_day"], i) not in built]
+        current = Leg.query.filter_by(id=current_user.current_leg_id, user_id=current_user.id).first() \
+            if current_user.current_leg_id else None
+        return _screen("pairings", "pairings", leg=_view(current, _ofp_for(current.id)) if current else None,
+                       sequences=listed, seq=seq, summary=summarize(seq) if seq else {},
+                       built=built, todo=todo)
+
+    @bp.route("/ofp")
+    def current_ofp():
+        fid = _current_flight_id()
+        return redirect(url_for("aviobook.flight", flight_id=fid) if fid else url_for("aviobook.index"))
+
+    @bp.route("/flight/<int:flight_id>")
+    def flight(flight_id):
+        f = AvioFlight.query.filter_by(id=flight_id, user_id=current_user.id).first()
+        if not f:
+            abort(404)
+        f.opened_at = datetime.now(timezone.utc)
+        db.session.commit()
+        return Response(_home_button(f.html, url_for("aviobook.index")), mimetype="text/html")
+
+    @bp.route("/flight/<int:flight_id>", methods=["DELETE"])
+    def delete_flight(flight_id):
+        f = AvioFlight.query.filter_by(id=flight_id, user_id=current_user.id).first()
+        if not f:
+            abort(404)
+        db.session.delete(f)
+        db.session.commit()
+        return jsonify({"ok": True})
+
+    # --- loading OFPs -----------------------------------------------------
+
+    def _fetch(username):
+        av = _render()
+        xml = av.fetch_xml_from_api(username)
+        data = av.parse_simbrief_xml(xml)
+        try:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(xml)
+            data["units"] = (root.findtext("params/units") or "").strip()
+            data["fixes"] = views.fixes_from_xml(root)
+        except Exception:
+            pass
+        return av, data
+
+    def _store(av, data, leg_id=None):
+        html = av.generate_aviobook_html(data, pilot_name=current_user.username, release_folder=None)
+        g = data.get("general", {}) or {}
+        a = data.get("airports", {}) or {}
+        orig = (a.get("origin", {}) or {}).get("icao") or "----"
+        dest = (a.get("destination", {}) or {}).get("icao") or "----"
+        flt = ((g.get("icao_airline") or "") + (g.get("flight_number") or "")).strip() or "FLT"
+        try:
+            ts = int((data.get("times", {}) or {}).get("sched_off_ts") or 0)
+            dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else datetime.now(timezone.utc)
+        except (TypeError, ValueError):
+            dt = datetime.now(timezone.utc)
+        sched_date, sched_time = dt.strftime("%d %b %Y"), dt.strftime("%H:%M")
+
+        # Reloading the same OFP refreshes it in place rather than stacking duplicates.
+        f = AvioFlight.query.filter_by(user_id=current_user.id, orig=orig, dest=dest,
+                                       flight_no=flt, sched_time=sched_time).first()
+        now = datetime.now(timezone.utc)
+        if f:
+            f.html = html
+            f.ofp = data
+            f.opened_at = now
+            if leg_id:
+                f.leg_id = leg_id
+        else:
+            f = AvioFlight(user_id=current_user.id, leg_id=leg_id, orig=orig, dest=dest,
+                           flight_no=flt, sched_date=sched_date, sched_time=sched_time,
+                           html=html, ofp=data, opened_at=now)
+            db.session.add(f)
+        db.session.commit()
+        LOG.info("Aviobook OFP for %s: %s->%s %s", current_user.username, orig, dest, flt)
+        return f
+
+    _LOAD_ERROR = ("Could not load that flight plan. Check the SimBrief username "
+                   "and that it has a current OFP.")
+
+    @bp.route("/generate", methods=["POST"])
+    def generate():
+        req = request.get_json(silent=True) or {}
+        username = (req.get("username") or "").strip()
+        if not username:
+            return jsonify({"error": "SimBrief username required."}), 400
+        try:
+            av, data = _fetch(username)
+            f = _store(av, data)
+        except Exception:
+            db.session.rollback()
+            LOG.exception("Aviobook OFP load failed for SimBrief user %r", username)
+            return jsonify({"error": _LOAD_ERROR}), 502
+        if username != (current_user.default_simbrief_user or ""):
+            current_user.default_simbrief_user = username
+            db.session.commit()
+        return jsonify({"ok": True, "ofp_url": url_for("aviobook.flight", flight_id=f.id)})
+
+    @bp.route("/leg/<int:leg_id>", methods=["POST"])
+    def open_leg(leg_id):
+        """Open a MobileCCI leg in Aviobook from the pilot's current SimBrief OFP,
+        which has to be the plan for that leg."""
+        row = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+        if not row:
+            abort(404)
+        username = (current_user.default_simbrief_user or "").strip()
+        if not username:
+            return jsonify({"error": "SimBrief username required."}), 400
+        try:
+            av, data = _fetch(username)
+        except Exception:
+            LOG.exception("Aviobook OFP load failed for leg %s", leg_id)
+            return jsonify({"error": _LOAD_ERROR}), 502
+
+        leg = row.data or {}
+        g = data.get("general", {}) or {}
+        a = data.get("airports", {}) or {}
+        ofp_orig = (a.get("origin", {}) or {}).get("icao") or ""
+        ofp_dest = (a.get("destination", {}) or {}).get("icao") or ""
+        if (_norm_flight(g.get("flight_number")) != _norm_flight(leg.get("flight_number"))
+                or ofp_orig != airport_icao(leg.get("origin"))
+                or ofp_dest != airport_icao(leg.get("destination"))):
+            return jsonify({"error": f"Your current SimBrief OFP is {ofp_orig}-{ofp_dest} "
+                                     f"{g.get('flight_number') or ''}, not this flight."}), 409
+        try:
+            f = _store(av, data, leg_id=row.id)
+        except Exception:
+            db.session.rollback()
+            LOG.exception("Aviobook render failed for leg %s", leg_id)
+            return jsonify({"error": _LOAD_ERROR}), 502
+        return jsonify({"ok": True, "ofp_url": url_for("aviobook.ofp", leg_id=row.id)})
+
+    @bp.route("/leg/<int:leg_id>/release", methods=["POST"])
+    def release(leg_id):
+        """MobileCCI's release generation and cache, pinned to RELEASE_CHOICE."""
+        g.release_choice = RELEASE_CHOICE
+        return generate_release(leg_id)
+
+    app.register_blueprint(bp)

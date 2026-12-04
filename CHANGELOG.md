@@ -1,21 +1,9 @@
-## 2026-12-04 — Dedicated Aviobook launch and flight packet screens
+## 2026-12-04 — Aviobook screens at /avio
 
-- Added Avio templates for the flight list, standalone flight form, and per-flight packet. The existing sign-in, flight creation, release generation, and gated downloads serve both interfaces. Advanced dispatch, preflight, pairings, and network screens still use the existing workflows.
-- Changed `server.py`, `aviobook_mode.py`, and `CHANGELOG.md`; local backups are under `.backups/20261204-avio-native/`. Added `templates/avio/` and the `static/avio-workspace.*` files. No database migration. Revert this commit to return to the previous layout.
-- Review branch only. Authenticated workflows have yet to be verified in Railway.
-
-## 2026-12-04 — Aviobook flight deck and hostname selection
-
-- Added an Aviobook flight deck header with direct flight planning actions, a larger flight workspace, and navigation to the shared network and documents. The detailed flight workflows still reuse the CCI screens.
-- Added optional `AVIOBOOK_HOST` hostname selection. With the variable set, the legacy switch URLs are disabled and each hostname selects its interface.
-- Backed up `aviobook_mode.py`, `static/aviobook.css`, and this log locally in `.backups/20261204-aviobook-layout/`. No database changes. Staged for review. The new hostname and UI have yet to be deployed or validated in production.
-
-## 2026-12-04 — Aviobook interface for MobileCCI
-
-- Open Aviobook from the overview or visit `/aviobook`. Return to the MobileCCI interface using the overview link or `/mobilecci`. The choice is remembered on the browser.
-- Both interfaces use the same signed-in account, pairing library, network search, standalone flights, release and TPS generation, cached packet downloads, and simulator endpoints. The interface choice applies only to app pages.
-- Changed `server.py` and `CHANGELOG.md`, backed up locally under `.backups/20261204-aviobook-mode/`. Added `aviobook_mode.py` and `static/aviobook.css`. No schema changes.
-- Prepared against the local FOS backend snapshot. No runtime validation or production deployment from this workspace. Roll back by reverting this commit.
+- New Aviobook front end on MobileCCI's legs, releases, signing, messages and pairings: Flights list, Preflight (schedule arc, checklist rows for Fit for Duty, sign in, OFP load, weather, NOTAMs, release generation and OFP acceptance), OFP (fuel and weights, navlog, release packet with in-app PDF viewer), Briefing (overview, flightbox, weather, NOTAMs, ATC, bookmarks) and Pairings (build legs from a sequence). Every action calls MobileCCI's existing endpoints; releases stay pinned to JetPlan + TLR.
+- New aviobook/views.py, aviobook/static/avio.css and avio.js, and templates _ui, shell, flights, preflight, ofp_*, briefing and pairings. Changed aviobook/__init__.py, models.py (avio_flights.ofp JSON column; the table is new on this branch and not yet in production, so no migration), server.py (registration passes the pairing helpers) and tests/test_aviobook_web.py.
+- Backups: .backups/20261204T233115Z.
+- Validation: tests/test_aviobook_web.py 13 passed. Full suite shows the same 44 failures and 7 collection errors with and without this change. Screens were rendered in Chromium against a local database with the sample JetPlan RLS and TLR PDFs, and FFD signing, OFP acceptance and sign in were exercised through the UI. Not deployed: the branch is unmerged and Railway changes wait for the owner's go-ahead.
 
 ## 2026-12-02 — One release control; stale release opens the regenerate page
 
@@ -1478,6 +1466,22 @@ Changed aircraft_exchange.py and release marker; new tests/test_cci_linked_emp.p
   production scheduling was not exercised. Final documentation backup: .backups/20261025T204401973581Z/.
 
 # Change log
+
+## 2026-12-04 — Aviobook releases are JetPlan with TLR
+
+- `aviobook/__init__.py`: `POST /avio/leg/<id>/release` runs MobileCCI's release generation with the layout pinned to JetPlan + TLR, whatever the operator default or the pilot's MobileCCI format setting.
+- `server.py`: `_release_choice` honours a pinned layout (`g.release_choice`); a release now records its layout in the cached payload (`release_format`), and a pinned request does not serve a cached release made in another layout. MobileCCI's own `/fos/<id>/release` is unchanged.
+- Validation: `tests/test_aviobook_web.py` (9 tests) and `tests/test_delta_format.py` pass; rest of suite unchanged.
+
+## 2026-12-04 — Aviobook served at /avio on the MobileCCI backend
+
+- Reverted the five Codex Aviobook commits (11b5101..a521d80): the `/aviobook` cookie switch, the after-request page rewrite, `static/aviobook.css` and the `templates/avio/` screens. MobileCCI pages return to their prior state.
+- New `aviobook/` package: a Flask blueprint at `/avio` with Aviobook's own sign-in, launcher and OFP page. `aviobook/render.py` is the original `Aviobook.py` from the Avio repo, unchanged. Templates and icons come from the Avio repo; the manifest is scoped to `/avio/`.
+- Shared backend: Aviobook signs in against MobileCCI's `users` table and keeps the SimBrief username in `users.default_simbrief_user`. The launcher lists the pilot's MobileCCI legs; opening one loads the current SimBrief OFP and requires it to match that leg's flight number, origin and destination.
+- `models.py`: new `avio_flights` table (created by `create_all`, no change to existing tables). `server.py`: registers the blueprint, adds its public endpoints, and sends signed-out `/avio` pages to the Aviobook sign-in. `requirements.txt`: adds `pytz`, which the renderer imports.
+- Backups: none locally; this change was made from a fresh clone and Git holds the prior versions. New files have no prior version.
+- Validation: `tests/test_aviobook_web.py` (6 tests) passes. The rest of the Python suite shows the same 28 failures and 7 collection errors with and without this change. The launcher and OFP page were rendered in a local browser against the `tests/fixtures/northjet.xml` OFP. Not yet deployed.
+- Rollback: revert this commit. The `avio_flights` table can be left in place or dropped.
 
 ## 2026-10-25 - Read the Smart Routes master workbook directly
 

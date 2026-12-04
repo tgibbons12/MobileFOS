@@ -1,0 +1,73 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · Pairings{% endblock %}
+{% block body %}
+<div class="split">
+  <aside class="plist">
+    <h3>PAIRINGS</h3>
+    <div class="grp">MY PAIRINGS</div>
+    {% for s in sequences %}
+    <a class="pr{{ ' on' if seq and s.seq == seq.seq }}" href="{{ url_for('aviobook.pairings', seq=s.seq) }}">
+      {% if s.active %}<span class="tag act">ACTIVE</span>{% else %}<span class="tag">{{ s.days }}D</span>{% endif %}
+      <b>{{ s.seq }} {{ s.routing or ((s.origin or '') ~ ' - ' ~ (s.final_destination or '')) }}</b>
+      <div class="s">{% if s.start_date %}{{ s.start_date }} · {% endif %}Rpt {{ s.report }}</div>
+    </a>
+    {% else %}
+    <div class="empty" style="padding:20px 6px">No pairings yet. Import a bid pack or build pairings in <a href="{{ url_for('index') }}">MobileCCI</a>.</div>
+    {% endfor %}
+  </aside>
+  <section class="pdet" data-msg-scope>
+    {% if seq %}
+    <div class="ptop">
+      <div class="h">SEQ {{ seq.seq }}{% if summary.origin %} · {{ summary.origin }}{% endif %}</div>
+      <div class="stats">
+        {% for k, v in [('Credit', seq.tpay), ('Block', seq.block), ('TAFB', seq.tafb), ('Legs', summary.legs), ('Days', summary.days)] if v %}
+        <div><div class="lbl">{{ k }}</div><div class="val">{{ v }}</div></div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="main" style="padding-top:0">
+      {% for day in seq.duty_days %}
+      <div class="dd">DAY {{ day.duty_day }}{% if day.report %} · RPT {{ day.report }}{% endif %}{% if day.release %} · REL {{ day.release }}{% endif %}</div>
+      <table class="t">
+        <thead><tr><th>FLT</th><th style="text-align:left">DEP</th><th style="text-align:left">ARR</th><th>OUT L</th><th>IN L</th><th>BLOCK</th><th>EQP</th><th></th></tr></thead>
+        <tbody>
+        {% for l in day.legs %}
+        {% set have = built.get((day.duty_day, loop.index0)) %}
+        <tr><td class="b">{{ l.flight_number }}</td><td style="text-align:left">{{ l.origin }}</td><td style="text-align:left">{{ l.destination }}</td>
+          <td>{{ l.dep_local }}</td><td>{{ l.arr_local }}</td><td>{{ l.block }}</td><td>{{ l.equipment }}</td>
+          <td style="width:90px">{% if have %}<a href="{{ url_for('aviobook.preflight', leg_id=have) }}">OPEN</a>{% else %}<button class="btn" type="button" data-post="{{ url_for('generate_from_pbs', seq_number=seq.seq) }}" data-body='{"duty_day":{{ day.duty_day }},"leg_index":{{ loop.index0 }}}' data-busy="…">Build</button>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% if day.hotel %}<div class="lbl" style="margin:6px 4px">LAYOVER · {{ day.hotel }}</div>{% endif %}
+      {% endfor %}
+      <div class="msg"></div>
+    </div>
+    <div class="pfoot">
+      <button class="btn pri" type="button" id="build-all" data-seq="{{ seq.seq }}">Generate flights</button>
+    </div>
+    {% else %}
+    <div class="empty">Pick a pairing.</div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block script %}
+{% if seq %}
+<script>
+document.getElementById('build-all').addEventListener('click', function () {
+  var b = this, todo = {{ todo|tojson }}, url = {{ url_for('generate_from_pbs', seq_number=seq.seq)|tojson }};
+  b.disabled = true;
+  var msg = document.querySelector('.pdet .msg');
+  (function next(i) {
+    if (i >= todo.length) { location.href = {{ url_for('aviobook.index')|tojson }}; return; }
+    b.textContent = 'Building ' + (i + 1) + ' of ' + todo.length + '…';
+    avioPost(url, {duty_day: todo[i][0], leg_index: todo[i][1]})
+      .then(function () { next(i + 1); })
+      .catch(function (e) { b.disabled = false; b.textContent = 'Generate flights'; msg.textContent = e.message; });
+  })(0);
+});
+</script>
+{% endif %}
+{% endblock %}

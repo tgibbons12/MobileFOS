@@ -1,0 +1,31 @@
+{% extends 'aviobook/ofp_base.html' %}
+{% block ofp %}
+{% if not leg.release %}
+<div class="empty">
+  <p>No release for {{ leg.flight }} yet.</p>
+  <p style="margin-top:12px"><button class="btn pri" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-busy="GENERATING…">Generate release</button></p>
+  <div class="msg"></div>
+</div>
+{% else %}
+<div class="packet">
+  <div class="list">
+    <h2 class="sec">Release Packet</h2>
+    <div class="lbl" style="margin-bottom:8px">RLS {{ leg.release.number or leg.release.generation }} · Generated {{ leg.release.generated_at }}</div>
+    {% for d in leg.release.docs %}
+    <a class="doc{{ ' on' if d.kind == doc }}" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>
+    {% endfor %}
+    <div class="toolbar" style="margin-top:12px">
+      <button class="btn" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-body='{"force":true}' data-busy="REGENERATING…">{{ ui.ic('redo') }}Regenerate</button>
+    </div>
+    <div class="msg"></div>
+  </div>
+  <div class="viewer">
+    {% set cur = leg.release.docs|selectattr('kind', 'equalto', doc)|first %}
+    <div class="bar"><span class="grow">{{ cur.title if cur else '' }}</span><span class="muted" data-pdf-pages></span>
+      {% if cur %}{% if leg.ffd %}<a class="btn pri" href="{{ url_for('download_release_document', leg_id=leg.id, kind=doc) }}">Export</a>{% else %}<button class="btn" type="button" data-sign="ffd" data-leg="{{ leg.id }}">Export</button>{% endif %}{% endif %}
+    </div>
+    {% if cur %}<div class="pdf" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind=doc) }}" aria-label="{{ cur.title }}"></div>{% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,151 @@
+{% extends "aviobook/layout.html" %}
+{% block title %}Aviobook{% endblock %}
+{% block subtitle %}{{ current_user.username|upper }}{% endblock %}
+{% block headeraction %}
+  <form method="post" action="{{ url_for('aviobook.logout') }}" style="margin-left:auto;"><button class="btn-ghost" type="submit">Sign Out</button></form>
+{% endblock %}
+
+{% block head %}
+<style>
+  .loadbar{padding:16px 20px 4px;}
+  .loadbar .row{display:flex;gap:10px;align-items:stretch;}
+  .loadbar input.fld{margin-bottom:0;flex:1;}
+  .loadbar .btn{width:auto;padding:13px 20px;white-space:nowrap;}
+  .hint{font-size:11px;color:#4a7a96;padding:10px 20px 0;letter-spacing:.3px;}
+
+  .fl-row{display:flex;align-items:center;padding:14px 20px;gap:10px;
+    border-bottom:1px solid rgba(90,174,239,.1);text-decoration:none;color:inherit;}
+  .fl-row:active{background:rgba(90,174,239,.08);}
+  .fl-main{flex:1;min-width:0;text-decoration:none;color:inherit;}
+  .fl-route{font-size:15px;font-weight:600;color:#e8f6ff;letter-spacing:.2px;}
+  .fl-meta{font-size:11px;color:#4a7a96;margin-top:3px;}
+  .fl-current{font-size:10px;color:#0d3550;background:#7ad8fd;border-radius:4px;
+    padding:2px 6px;font-weight:700;letter-spacing:.5px;margin-left:8px;}
+  .fl-del{background:transparent;border:none;color:#3b6f8c;font-size:20px;
+    padding:6px 4px;cursor:pointer;font-family:inherit;line-height:1;}
+  .fl-del:active{color:#e07070;}
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="loadbar">
+  <label class="fld" for="sb">SimBrief username</label>
+  <div class="row">
+    <input class="fld" id="sb" type="text" value="{{ simbrief_user }}"
+           autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+           placeholder="Your SimBrief username">
+    <button class="btn" id="go" onclick="loadOfp()">Load</button>
+  </div>
+  <div class="hint" id="hint">Saved to your account — you only need to enter it once.</div>
+</div>
+
+{% if legs %}
+<div class="section-title">Trip</div>
+{% for l in legs %}
+<div class="fl-row">
+  {% if l.avio_flight_id %}
+  <a class="fl-main" href="{{ url_for('aviobook.flight', flight_id=l.avio_flight_id) }}">
+  {% else %}
+  <a class="fl-main" href="#" onclick="openLeg({{ l.id }}, this); return false;">
+  {% endif %}
+    <div class="fl-route">{{ l.origin }} &rarr; {{ l.destination }} &nbsp; {{ l.airline_icao or '' }}{{ l.flight_number }}</div>
+    <div class="fl-meta">{{ l.dep_date }}{% if l.seq %} &middot; SEQ {{ l.seq }}{% endif %}{% if l.sched_out %} &middot; {{ l.sched_out }}{% endif %}</div>
+  </a>
+</div>
+{% endfor %}
+{% endif %}
+
+<div class="section-title">Your flights</div>
+{% if flights %}
+  {% for f in flights %}
+  <div class="fl-row">
+    <a class="fl-main" href="{{ url_for('aviobook.flight', flight_id=f.id) }}">
+      <div class="fl-route">
+        {{ f.orig }} &rarr; {{ f.dest }} &nbsp; {{ f.flight_no }}
+        {% if f.id == current_flight_id %}<span class="fl-current">CURRENT</span>{% endif %}
+      </div>
+      <div class="fl-meta">{{ f.sched_date }} {{ f.sched_time }}Z</div>
+    </a>
+    <button class="fl-del" title="Delete this flight"
+            onclick="delFlight({{ f.id }}, this)">&times;</button>
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="empty">
+    No flights yet.<br>
+    Enter your SimBrief username above and tap Load to pull your latest OFP.
+  </div>
+{% endif %}
+
+<script>
+function setHint(text, cls) {
+  var h = document.getElementById('hint');
+  h.textContent = text;
+  h.className = 'hint' + (cls ? ' ' + cls : '');
+  h.style.color = cls === 'err' ? '#e07070' : '#4a7a96';
+}
+
+function loadOfp() {
+  var el = document.getElementById('sb');
+  var username = el.value.trim();
+  if (!username) {
+    el.classList.add('error');
+    setTimeout(function () { el.classList.remove('error'); }, 2000);
+    setHint('Enter your SimBrief username first.', 'err');
+    return;
+  }
+  var btn = document.getElementById('go');
+  btn.disabled = true;
+  setHint('Fetching your latest OFP from SimBrief…');
+
+  fetch('{{ url_for('aviobook.generate') }}', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({username: username})
+  })
+    .then(function (r) { return r.json().then(function (j) { return {ok: r.ok, body: j}; }); })
+    .then(function (res) {
+      if (!res.ok) throw new Error(res.body.error || 'Could not load that flight plan.');
+      window.location.href = res.body.ofp_url;
+    })
+    .catch(function (e) {
+      btn.disabled = false;
+      setHint(e.message, 'err');
+    });
+}
+
+function openLeg(id, el) {
+  if (el.dataset.busy) return;
+  el.dataset.busy = '1';
+  setHint('Fetching your latest OFP from SimBrief…');
+  fetch('{{ url_for('aviobook.index') }}leg/' + id, {method: 'POST'})
+    .then(function (r) { return r.json().then(function (j) { return {ok: r.ok, body: j}; }); })
+    .then(function (res) {
+      if (!res.ok) throw new Error(res.body.error || 'Could not load that flight plan.');
+      window.location.href = res.body.ofp_url;
+    })
+    .catch(function (e) {
+      delete el.dataset.busy;
+      setHint(e.message, 'err');
+    });
+}
+
+function delFlight(id, btn) {
+  if (!confirm('Delete this flight?')) return;
+  btn.disabled = true;
+  fetch('{{ url_for('aviobook.index') }}flight/' + id, {method: 'DELETE'})
+    .then(function (r) {
+      if (!r.ok) throw new Error();
+      btn.closest('.fl-row').remove();
+    })
+    .catch(function () {
+      btn.disabled = false;
+      setHint('Could not delete that flight.', 'err');
+    });
+}
+
+document.getElementById('sb').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') loadOfp();
+});
+</script>
+{% endblock %}

@@ -1,0 +1,17 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · OFP · {{ leg.flight }}{% endblock %}
+{% block body %}
+<div class="split">
+  <nav class="side" aria-label="OFP">
+    <a href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}" class="{{ 'on' if section == 'fuel' }}">Fuel and weights</a>
+    <a href="{{ url_for('aviobook.navlog', leg_id=leg.id) }}" class="{{ 'on' if section == 'navlog' }}">Navlog</a>
+    <a href="{{ url_for('aviobook.packet', leg_id=leg.id) }}" class="{{ 'on' if section == 'packet' }}">Release packet</a>
+    {% if flight_id %}<a href="{{ url_for('aviobook.flight', flight_id=flight_id) }}">Full OFP</a>{% endif %}
+  </nav>
+  <main class="main" data-msg-scope style="display:flex;flex-direction:column">
+    {{ ui.banners(leg) }}
+    {% block ofp %}{% endblock %}
+  </main>
+</div>
+{% endblock %}
