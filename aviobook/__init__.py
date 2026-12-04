@@ -71,6 +71,9 @@ def _home_button(html, href):
         '<span class="lbl">Home</span></a>'
     )
     html = html.replace("href='/manifest.json'", "href='/avio/manifest.json'", 1)
+    # The renderer's back chevron points at the Avio launcher, which was "/"
+    # on its own server; here "/" is MobileCCI.
+    html = html.replace("<a href='/' ", f"<a href='{href}' ")
     html = html.replace("</head>", css + "</head>", 1) if "</head>" in html else css + html
     return html.replace("</body>", btn + "</body>", 1) if "</body>" in html else html + btn
 

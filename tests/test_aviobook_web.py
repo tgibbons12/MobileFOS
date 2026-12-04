@@ -62,6 +62,8 @@ class AviobookWeb(unittest.TestCase):
         self.assertIn('id="av-home"', page)
         self.assertIn('bottom-nav', page)
         self.assertNotIn("href='/manifest.json'", page)
+        self.assertNotIn("<a href='/' ", page)
+        self.assertIn("<a href='/avio/' ", page)
         launcher = self.c.get('/avio/').get_data(as_text=True)
         self.assertIn('CURRENT', launcher)
         self.assertIn('value="sbuser"', launcher)
