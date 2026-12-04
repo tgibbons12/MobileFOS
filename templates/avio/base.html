@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0d3550">
 <title>{% block title %}Aviobook{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='avio-workspace.css') }}">
-<script src="{{ url_for('static', filename='avio-workspace.js') }}" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='avio-workspace.css', v=2) }}">
+<script src="{{ url_for('static', filename='avio-workspace.js', v=2) }}" defer></script>
 </head>
 <body>
 <header class="av-bar">
@@ -20,7 +20,7 @@
   </nav>
   <form method="post" action="{{ url_for('logout') }}"><button>Sign out</button></form>
 </header>
-<main>
+<main class="{% block main_class %}{% endblock %}">
   {% if unacked %}
   <section class="av-panel">
     <h1>Document acknowledgement required</h1>

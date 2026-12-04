@@ -1,35 +1,110 @@
 {% extends "avio/base.html" %}
 {% block title %}{{ leg.origin }} → {{ leg.destination }} | Aviobook{% endblock %}
+{% block main_class %}av-deck{% endblock %}
 {% block workspace %}
-<header class="av-route">
-  <h1>{{ leg.origin or '—' }} → {{ leg.destination or '—' }}</h1>
-  <p>{{ leg.airline_iata or leg.airline_icao or '' }} {{ leg.flight_number or '—' }} · {{ leg.dep_date or '—' }}{% if leg.fleet_type %} · {{ leg.fleet_type }}{% endif %}{% if leg.tail_number %} · {{ leg.tail_number }}{% endif %}</p>
-</header>
-<div class="av-grid">
-<section class="av-panel">
-  <h2>Flight packet</h2>
-  {% if release %}
-    <p>Revision {{ release.generation }} · {{ release.generated_at }}</p>
-    {% if leg.fit_for_duty %}
-      {% for kind, label in release.documents %}
-      <a class="av-row" href="{{ url_for('download_release_document', leg_id=leg.id, kind=kind) }}">{{ label }} <span>PDF ↓</span></a>
-      {% endfor %}
-    {% else %}
-      <p>Sign Fit for Duty to download the packet.</p>
-      <a href="{{ url_for('view_fos', leg_id=leg.id, view='confirm') }}">Open preflight</a>
+<div class="deck">
+  <header class="deck-header">
+    <div>
+      <p class="deck-label">Flight {{ leg.airline_iata or leg.airline_icao or '' }} {{ leg.flight_number }}{% if leg.seq %} / SEQ {{ leg.seq }}{% endif %}</p>
+      <h1>{{ leg.origin or '—' }} <span aria-hidden="true">→</span> {{ leg.destination or '—' }}</h1>
+    </div>
+    <dl><dt>Aircraft</dt><dd>{{ leg.fleet_type or '—' }} {{ leg.tail_number or '' }}</dd></dl>
+    <dl><dt>Departure</dt><dd>{{ leg.dep_date or '—' }} {{ leg.sched_out or '' }}</dd></dl>
+    <dl><dt>Release</dt><dd>{{ 'Revision ' ~ release.generation if release else 'Pending' }}</dd></dl>
+  </header>
+  <nav class="deck-modules" aria-label="Flight modules">
+    {% for id, label in (('flight','Flight'),('ofp','OFP'),('performance','Performance'),('crew','Crew')) %}
+    <a href="{{ url_for('view_fos', leg_id=leg.id, deck=id) }}"{% if module == id %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <div class="deck-content">
+    {% if module == 'flight' %}
+    <section class="deck-sheet" aria-labelledby="flight-data">
+      <h2 id="flight-data">Flight summary</h2>
+      <table><thead><tr><th scope="col">Station</th><th scope="col">Gate</th><th scope="col">Scheduled</th><th scope="col">Estimated</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">{{ leg.origin or 'Departure' }}</th><td>{{ leg.dep_gate or '—' }}</td><td>{{ leg.sched_out or '—' }}</td><td>{{ leg.est_out or '—' }}</td></tr>
+          <tr><th scope="row">{{ leg.destination or 'Arrival' }}</th><td>{{ leg.arr_gate or '—' }}</td><td>{{ leg.sched_in or '—' }}</td><td>{{ leg.est_in or '—' }}</td></tr>
+        </tbody>
+      </table>
+      <h3>Route</h3><p class="av-route-text">{{ leg.route or 'No route recorded.' }}</p>
+      {% if leg.flight_status %}<p>{{ leg.flight_status }}</p>{% endif %}
+    </section>
+    <aside class="deck-side">
+      <h2>Preflight</h2>
+      <p>{{ 'Fit for Duty signed' if leg.fit_for_duty else 'Fit for Duty pending' }}</p>
+      <a href="{{ url_for('view_fos', leg_id=leg.id, deck='crew') }}">Crew and signatures</a>
+      <h2>Dispatch</h2>
+      <a href="{{ url_for('view_fos', leg_id=leg.id, deck='ofp') }}">Open OFP module</a>
+      <a href="{{ url_for('view_fos', leg_id=leg.id, view='release') }}">SimBrief dispatch setup</a>
+      <a href="{{ url_for('view_fos', leg_id=leg.id, view='overview') }}">Operational times and flight actions</a>
+    </aside>
+    {% elif module == 'ofp' %}
+    <aside class="deck-side deck-docs" aria-label="Packet documents">
+      <h2>Release packet</h2>
+      {% if release %}
+      <p>{{ release.generated_at }} · Revision {{ release.generation }}</p>
+      {% if leg.fit_for_duty %}
+        {% for kind, label in release.documents %}
+        <a href="{{ url_for('view_fos', leg_id=leg.id, deck='ofp', document=kind) }}"{% if document == kind %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% else %}<p>No PDFs are available for this revision.</p>{% endfor %}
+      {% else %}
+        <p>Sign Fit for Duty to open the packet.</p>
+        <a href="{{ url_for('view_fos', leg_id=leg.id, deck='crew') }}">Open crew and signatures</a>
+      {% endif %}
+      {% else %}<p>No release generated.</p>{% endif %}
+      <form class="av-stack" data-action="release" method="post" action="{{ url_for('generate_release', leg_id=leg.id) }}">
+        <input type="hidden" name="force" value="{{ 'true' if release else 'false' }}">
+        <button type="submit">{{ 'Regenerate release' if release else 'Generate release' }}</button><p role="status"></p>
+      </form>
+    </aside>
+    <section class="deck-sheet deck-pdf" aria-label="Document reader">
+      {% if document and leg.fit_for_duty %}
+      <a class="deck-download" href="{{ url_for('download_release_document', leg_id=leg.id, kind=document) }}">Download PDF</a>
+      <iframe title="Selected flight packet document" src="{{ url_for('download_release_document', leg_id=leg.id, kind=document, display='inline') }}"></iframe>
+      {% elif not release %}<h2>Flight plan</h2><p>Generate the release for this flight to populate the packet.</p>
+      {% else %}<h2>Flight plan</h2><p>Packet documents become available after Fit for Duty is signed.</p>{% endif %}
+    </section>
+    {% elif module == 'performance' %}
+    <section class="deck-sheet">
+      <h2>Departure performance</h2>
+      <form class="av-stack" data-action="release" method="post" action="{{ url_for('generate_release', leg_id=leg.id) }}">
+        <div class="av-fields">
+          <label>Runway
+            <select name="dispatch_tps_runway" id="deck-runway"><option value="">From calculator result</option>
+            {% for runway in runways %}<option>{{ runway }}</option>{% endfor %}</select>
+          </label>
+          <label>Intersection
+            <select name="dispatch_tps_taxiway" id="deck-intersection"><option value="">From calculator result</option>
+            {% for item in intersections %}
+              <option value="{{ item.taxiway }}" data-runway="{{ item.runway }}" hidden disabled>{{ item.taxiway }} · {{ item.tora_ft }} ft</option>
+            {% endfor %}</select>
+          </label>
+        </div>
+        <label>Takeoff calculator results<textarea rows="8" name="dispatch_tps_override" placeholder="Paste up to five takeoff calculator results"></textarea></label>
+        <input type="hidden" name="force" value="true">
+        <button type="submit">Generate release and TPS</button><p role="status"></p>
+      </form>
+    </section>
+    <aside class="deck-side">
+      <h2>Performance packet</h2>
+      <p>Departure {{ leg.origin or '—' }} · {{ leg.fleet_type or '—' }}</p>
+      {% if release %}<a href="{{ url_for('view_fos', leg_id=leg.id, deck='ofp', document='wb') }}">Open current performance sheet</a>{% endif %}
+    </aside>
+    {% elif module == 'crew' %}
+    <section class="deck-sheet">
+      <h2>Crew</h2>
+      {% if leg.crew %}
+      <ul class="deck-crew">{% for member in leg.crew %}<li>{% if member is mapping %}{{ member.get('position') or member.get('role') or '' }} {{ member.get('name') or member.get('full_name') or '' }}{% else %}{{ member }}{% endif %}</li>{% endfor %}</ul>
+      {% else %}<p>No crew listed for this flight.</p>{% endif %}
+    </section>
+    <aside class="deck-side">
+      <h2>Signatures</h2>
+      <p>{{ 'Fit for Duty signed' if leg.fit_for_duty else 'Fit for Duty pending' }}</p>
+      <p>{{ 'Flight plan signed' if leg.eflightplan_signature else 'Flight plan signature pending' }}</p>
+      <a href="{{ url_for('view_fos', leg_id=leg.id, view='confirm') }}">Open preflight signing</a>
+    </aside>
     {% endif %}
-  {% else %}<p>No release has been generated for this flight.</p>{% endif %}
-</section>
-<section class="av-panel">
-  <h2>Dispatch</h2>
-  {% if leg.route %}<p class="av-route-text">{{ leg.route }}</p>{% endif %}
-  <form class="av-stack" data-action="release" method="post" action="{{ url_for('generate_release', leg_id=leg.id) }}">
-    <input type="hidden" name="force" value="{{ 'true' if release else 'false' }}">
-    <button type="submit">{{ 'Regenerate release' if release else 'Generate release' }}</button><p role="status"></p>
-  </form>
-  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id, view='release') }}">SimBrief dispatch</a>
-  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id, view='confirm') }}">Takeoff performance and preflight</a>
-  <a class="av-row" href="{{ url_for('view_fos', leg_id=leg.id, view='overview') }}">Crew, flight status, and operational times</a>
-</section>
+  </div>
 </div>
 {% endblock %}
