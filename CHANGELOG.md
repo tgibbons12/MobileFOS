@@ -1,3 +1,10 @@
+## 2026-12-04 — Aviobook interface for MobileCCI
+
+- Open Aviobook from the overview or visit `/aviobook`. Return to the MobileCCI interface using the overview link or `/mobilecci`. The choice is remembered on the browser.
+- Both interfaces use the same signed-in account, pairing library, network search, standalone flights, release and TPS generation, cached packet downloads, and simulator endpoints. The interface choice applies only to app pages.
+- Changed `server.py` and `CHANGELOG.md`, backed up locally under `.backups/20261204-aviobook-mode/`. Added `aviobook_mode.py` and `static/aviobook.css`. No schema changes.
+- Prepared against the local FOS backend snapshot. No runtime validation or production deployment from this workspace. Roll back by reverting this commit.
+
 ## 2026-12-02 — One release control; stale release opens the regenerate page
 
 - Generate Release and Regenerate Release & TPS are one control. An unforced request returns the cached release, so once one existed the Generate button did nothing while sitting beside the button that did — two controls for one decision. A single button now takes its label and its force flag from whether a release is on file ("Generate Release" / "Regenerate Release & TPS"), set on page load from the same metadata that paints the generated-at line.
