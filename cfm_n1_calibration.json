@@ -1,0 +1,1577 @@
+{
+  "status": "offline calibration only",
+  "notes": [
+    "CFM56 only; LEAP and IAE excluded from this pass.",
+    "Linear surfaces are local approximations, not a replacement for published ODM grids.",
+    "No extrapolation or TPS runtime integration is performed here.",
+    "Holdout tests keep identical physical predictors together; no independent external validation set.",
+    "Repeated MAX conditions are weighted once even when different runways/FLEX settings share them.",
+    "FLEX APU-on normalization uses each engine group median MAX APU delta; all-OFF data cannot validate FLEX bleed effects."
+  ],
+  "source_candidate_count": 40,
+  "deduplicated_condition_count": 27,
+  "engines": [
+    {
+      "aircraft": "A319",
+      "engine": "CFM56-5B6",
+      "condition_count": 13,
+      "max_apu_on_delta_n1": 0.7,
+      "conflicting_predictors_excluded": [],
+      "coverage": {
+        "pressure_altitude_ft": [
+          -400,
+          1113
+        ],
+        "oat_c": [
+          16,
+          28
+        ]
+      },
+      "flex_temperature_range_c": [
+        48,
+        63
+      ],
+      "max_model": {
+        "status": "offline candidate",
+        "sample_count": 12,
+        "feature_order": [
+          "intercept",
+          "OAT_minus_20C",
+          "PA_thousands_ft"
+        ],
+        "coefficients": [
+          86.51242575001562,
+          0.14298311619078516,
+          1.0461334548033854
+        ],
+        "design_condition_number": 9.634753014101557,
+        "training_mae_n1": 0.010686987111843868,
+        "training_max_error_n1": 0.02133243315206812,
+        "held_out_count": 12,
+        "held_out_mae_n1": 0.014737010012154883,
+        "held_out_max_error_n1": 0.03564588152816839,
+        "holdouts": [
+          {
+            "sample_index": 6,
+            "actual": 86.3,
+            "predicted": 86.29770909005552,
+            "error_n1": -0.0022909099444774483
+          },
+          {
+            "sample_index": 2,
+            "actual": 86.2,
+            "predicted": 86.19947410331586,
+            "error_n1": -0.0005258966841381607
+          },
+          {
+            "sample_index": 5,
+            "actual": 85.8,
+            "predicted": 85.81393132604849,
+            "error_n1": 0.013931326048492565
+          },
+          {
+            "sample_index": 8,
+            "actual": 87.2,
+            "predicted": 87.2272110961328,
+            "error_n1": 0.02721109613280248
+          },
+          {
+            "sample_index": 1,
+            "actual": 87.4,
+            "predicted": 87.40633775387191,
+            "error_n1": 0.0063377538719038284
+          },
+          {
+            "sample_index": 10,
+            "actual": 87.5,
+            "predicted": 87.4802672484086,
+            "error_n1": -0.019732751591405417
+          },
+          {
+            "sample_index": 11,
+            "actual": 87.3,
+            "predicted": 87.29140341293153,
+            "error_n1": -0.008596587068467443
+          },
+          {
+            "sample_index": 9,
+            "actual": 87.8,
+            "predicted": 87.79214810631828,
+            "error_n1": -0.00785189368171757
+          },
+          {
+            "sample_index": 4,
+            "actual": 88,
+            "predicted": 87.97498610551047,
+            "error_n1": -0.025013894489532618
+          },
+          {
+            "sample_index": 3,
+            "actual": 87.4,
+            "predicted": 87.38370608377416,
+            "error_n1": -0.016293916225848193
+          },
+          {
+            "sample_index": 7,
+            "actual": 87.4,
+            "predicted": 87.41341221287891,
+            "error_n1": 0.013412212878904484
+          },
+          {
+            "sample_index": 0,
+            "actual": 88.8,
+            "predicted": 88.83564588152817,
+            "error_n1": 0.03564588152816839
+          }
+        ],
+        "predictions": [
+          {
+            "actual": 88.8,
+            "predicted": 88.82063721473808,
+            "error_n1": 0.02063721473808755,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 1113,
+              "oat_c": 28,
+              "max_apu_off": 88.8,
+              "max_apu_on": 89.5,
+              "runway_thrust": 85.1,
+              "selected_temperature_c": 58,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "a319_tps_samples.json#observations/4",
+                "airframes_tps_full_capture.json#message/7816727969"
+              ],
+              "target": 88.8
+            }
+          },
+          {
+            "actual": 87.4,
+            "predicted": 87.40511475408019,
+            "error_n1": 0.005114754080182138,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 990,
+              "oat_c": 19,
+              "max_apu_off": 87.4,
+              "max_apu_on": 88.1,
+              "runway_thrust": 84.7,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "a319_tps_samples.json#observations/6"
+              ],
+              "target": 87.4
+            }
+          },
+          {
+            "actual": 86.2,
+            "predicted": 86.19959721492644,
+            "error_n1": -0.00040278507356106275,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 111,
+              "oat_c": 17,
+              "max_apu_off": 86.2,
+              "max_apu_on": 86.9,
+              "runway_thrust": 83.8,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "a319_tps_samples.json#observations/11"
+              ],
+              "target": 86.2
+            }
+          },
+          {
+            "actual": 87.4,
+            "predicted": 87.3891548493468,
+            "error_n1": -0.010845150653210567,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 18,
+              "oat_c": 26,
+              "max_apu_off": 87.4,
+              "max_apu_on": 88.1,
+              "runway_thrust": 84.2,
+              "selected_temperature_c": 58,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/33",
+                "airframes_tps_log.json#max-n1-screen-20261015-01/observations/1",
+                "airframes_tps_full_capture.json#message/7832480815"
+              ],
+              "target": 87.4
+            }
+          },
+          {
+            "actual": 88,
+            "predicted": 87.97880231863566,
+            "error_n1": -0.021197681364341747,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 855,
+              "oat_c": 24,
+              "max_apu_off": 88,
+              "max_apu_on": 88.7,
+              "runway_thrust": 83.5,
+              "selected_temperature_c": 63,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/34"
+              ],
+              "target": 88
+            }
+          },
+          {
+            "actual": 85.8,
+            "predicted": 85.8080061357127,
+            "error_n1": 0.008006135712705031,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": -400,
+              "oat_c": 18,
+              "max_apu_off": 85.8,
+              "max_apu_on": 86.5,
+              "runway_thrust": 82.2,
+              "selected_temperature_c": 61,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/40"
+              ],
+              "target": 85.8
+            }
+          },
+          {
+            "actual": 86.3,
+            "predicted": 86.29827092679524,
+            "error_n1": -0.0017290732047570145,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 342,
+              "oat_c": 16,
+              "max_apu_off": 86.3,
+              "max_apu_on": 87,
+              "runway_thrust": 84,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "SEA",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7816648293"
+              ],
+              "target": 86.3
+            }
+          },
+          {
+            "actual": 87.4,
+            "predicted": 87.40903138498805,
+            "error_n1": 0.009031384988048785,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 37,
+              "oat_c": 26,
+              "max_apu_off": 87.4,
+              "max_apu_on": 88.1,
+              "runway_thrust": 83.6,
+              "selected_temperature_c": 61,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7832469208"
+              ],
+              "target": 87.4
+            }
+          },
+          {
+            "actual": 87.2,
+            "predicted": 87.22133243315207,
+            "error_n1": 0.02133243315206812,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 951,
+              "oat_c": 18,
+              "max_apu_off": 87.2,
+              "max_apu_on": 87.9,
+              "runway_thrust": 82.7,
+              "selected_temperature_c": 63,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "DSM",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7825255989"
+              ],
+              "target": 87.2
+            }
+          },
+          {
+            "actual": 87.8,
+            "predicted": 87.79326489791521,
+            "error_n1": -0.006735102084789446,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 951,
+              "oat_c": 22,
+              "max_apu_off": 87.8,
+              "max_apu_on": 88.5,
+              "runway_thrust": 86.4,
+              "selected_temperature_c": 48,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7824936883"
+              ],
+              "target": 87.8
+            }
+          },
+          {
+            "actual": 87.5,
+            "predicted": 87.48462089664524,
+            "error_n1": -0.01537910335476056,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 1066,
+              "oat_c": 19,
+              "max_apu_off": 87.5,
+              "max_apu_on": 88.2,
+              "runway_thrust": 84.8,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7821835884"
+              ],
+              "target": 87.5
+            }
+          },
+          {
+            "actual": 87.3,
+            "predicted": 87.29216697306438,
+            "error_n1": -0.007833026935614384,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 472,
+              "oat_c": 22,
+              "max_apu_off": 87.3,
+              "max_apu_on": 88,
+              "runway_thrust": 83.1,
+              "selected_temperature_c": 62,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "SDF",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7821048219"
+              ],
+              "target": 87.3
+            }
+          }
+        ]
+      },
+      "flex_model": {
+        "status": "offline candidate",
+        "sample_count": 13,
+        "feature_order": [
+          "intercept",
+          "OAT_minus_20C",
+          "PA_thousands_ft",
+          "FLEX_minus_50C"
+        ],
+        "coefficients": [
+          84.96003818042033,
+          0.14274043195157798,
+          0.6060360198902232,
+          -0.20188502399319322
+        ],
+        "design_condition_number": 26.57451120586519,
+        "training_mae_n1": 0.05247546364537378,
+        "training_max_error_n1": 0.17437065277452746,
+        "held_out_count": 13,
+        "held_out_mae_n1": 0.07969730260322085,
+        "held_out_max_error_n1": 0.292964619685975,
+        "holdouts": [
+          {
+            "sample_index": 6,
+            "actual": 84,
+            "predicted": 83.9874458781599,
+            "error_n1": -0.012554121840096855
+          },
+          {
+            "sample_index": 2,
+            "actual": 83.8,
+            "predicted": 83.7885631882987,
+            "error_n1": -0.011436811701301508
+          },
+          {
+            "sample_index": 5,
+            "actual": 82.2,
+            "predicted": 82.22055882959621,
+            "error_n1": 0.02055882959621158
+          },
+          {
+            "sample_index": 8,
+            "actual": 82.7,
+            "predicted": 82.54963052380924,
+            "error_n1": -0.15036947619076102
+          },
+          {
+            "sample_index": 1,
+            "actual": 84.7,
+            "predicted": 84.83436882910662,
+            "error_n1": 0.13436882910662007
+          },
+          {
+            "sample_index": 10,
+            "actual": 85,
+            "predicted": 85.07488493490112,
+            "error_n1": 0.07488493490112091
+          },
+          {
+            "sample_index": 11,
+            "actual": 84.8,
+            "predicted": 84.87108045494261,
+            "error_n1": 0.07108045494261717
+          },
+          {
+            "sample_index": 12,
+            "actual": 83.1,
+            "predicted": 83.11078117654611,
+            "error_n1": 0.010781176546117877
+          },
+          {
+            "sample_index": 9,
+            "actual": 86.4,
+            "predicted": 86.10703538031403,
+            "error_n1": -0.292964619685975
+          },
+          {
+            "sample_index": 4,
+            "actual": 83.5,
+            "predicted": 83.39385539342186,
+            "error_n1": -0.10614460657814107
+          },
+          {
+            "sample_index": 3,
+            "actual": 84.2,
+            "predicted": 84.21932827196854,
+            "error_n1": 0.019328271968532817
+          },
+          {
+            "sample_index": 7,
+            "actual": 83.6,
+            "predicted": 83.626730185933,
+            "error_n1": 0.02673018593300469
+          },
+          {
+            "sample_index": 0,
+            "actual": 85.1,
+            "predicted": 85.20486261485136,
+            "error_n1": 0.1048626148513705
+          }
+        ],
+        "predictions": [
+          {
+            "actual": 85.1,
+            "predicted": 85.16139953422523,
+            "error_n1": 0.06139953422523092,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 1113,
+              "oat_c": 28,
+              "max_apu_off": 88.8,
+              "max_apu_on": 89.5,
+              "runway_thrust": 85.1,
+              "selected_temperature_c": 58,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "a319_tps_samples.json#observations/4",
+                "airframes_tps_full_capture.json#message/7816727969"
+              ],
+              "target": 85.1
+            }
+          },
+          {
+            "actual": 84.7,
+            "predicted": 84.81161833618049,
+            "error_n1": 0.11161833618048433,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 990,
+              "oat_c": 19,
+              "max_apu_off": 87.4,
+              "max_apu_on": 88.1,
+              "runway_thrust": 84.7,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "a319_tps_samples.json#observations/6"
+              ],
+              "target": 84.7
+            }
+          },
+          {
+            "actual": 83.8,
+            "predicted": 83.79154678680064,
+            "error_n1": -0.008453213199359766,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 111,
+              "oat_c": 17,
+              "max_apu_off": 86.2,
+              "max_apu_on": 86.9,
+              "runway_thrust": 83.8,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "a319_tps_samples.json#observations/11"
+              ],
+              "target": 83.8
+            }
+          },
+          {
+            "actual": 84.2,
+            "predicted": 84.21230922854228,
+            "error_n1": 0.01230922854227856,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 18,
+              "oat_c": 26,
+              "max_apu_off": 87.4,
+              "max_apu_on": 88.1,
+              "runway_thrust": 84.2,
+              "selected_temperature_c": 58,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/33",
+                "airframes_tps_log.json#max-n1-screen-20261015-01/observations/1",
+                "airframes_tps_full_capture.json#message/7832480815"
+              ],
+              "target": 84.2
+            }
+          },
+          {
+            "actual": 83.5,
+            "predicted": 83.42465539332127,
+            "error_n1": -0.07534460667872622,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 855,
+              "oat_c": 24,
+              "max_apu_off": 88,
+              "max_apu_on": 88.7,
+              "runway_thrust": 83.5,
+              "selected_temperature_c": 63,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/34"
+              ],
+              "target": 83.5
+            }
+          },
+          {
+            "actual": 82.2,
+            "predicted": 82.21140764463595,
+            "error_n1": 0.011407644635951897,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": -400,
+              "oat_c": 18,
+              "max_apu_off": 85.8,
+              "max_apu_on": 86.5,
+              "runway_thrust": 82.2,
+              "selected_temperature_c": 61,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/40"
+              ],
+              "target": 82.2
+            }
+          },
+          {
+            "actual": 84,
+            "predicted": 83.9906856994369,
+            "error_n1": -0.009314300563104894,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 342,
+              "oat_c": 16,
+              "max_apu_off": 86.3,
+              "max_apu_on": 87,
+              "runway_thrust": 84,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "SEA",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7816648293"
+              ],
+              "target": 84
+            }
+          },
+          {
+            "actual": 83.6,
+            "predicted": 83.61816884094061,
+            "error_n1": 0.01816884094061777,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 37,
+              "oat_c": 26,
+              "max_apu_off": 87.4,
+              "max_apu_on": 88.1,
+              "runway_thrust": 83.6,
+              "selected_temperature_c": 61,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "PHL",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7832469208"
+              ],
+              "target": 83.6
+            }
+          },
+          {
+            "actual": 82.7,
+            "predicted": 82.62639225952127,
+            "error_n1": -0.0736077404787352,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 951,
+              "oat_c": 18,
+              "max_apu_off": 87.2,
+              "max_apu_on": 87.9,
+              "runway_thrust": 82.7,
+              "selected_temperature_c": 63,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "DSM",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7825255989"
+              ],
+              "target": 82.7
+            }
+          },
+          {
+            "actual": 86.4,
+            "predicted": 86.22562934722548,
+            "error_n1": -0.17437065277452746,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 951,
+              "oat_c": 22,
+              "max_apu_off": 87.8,
+              "max_apu_on": 88.5,
+              "runway_thrust": 86.4,
+              "selected_temperature_c": 48,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7824936883"
+              ],
+              "target": 86.4
+            }
+          },
+          {
+            "actual": 85,
+            "predicted": 85.05956209768534,
+            "error_n1": 0.05956209768534393,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 1066,
+              "oat_c": 19,
+              "max_apu_off": 87.5,
+              "max_apu_on": 88.2,
+              "runway_thrust": 85,
+              "selected_temperature_c": 52,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7821866469"
+              ],
+              "target": 85
+            }
+          },
+          {
+            "actual": 84.8,
+            "predicted": 84.85767707369214,
+            "error_n1": 0.057677073692147474,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 1066,
+              "oat_c": 19,
+              "max_apu_off": 87.5,
+              "max_apu_on": 88.2,
+              "runway_thrust": 84.8,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7821835884"
+              ],
+              "target": 84.8
+            }
+          },
+          {
+            "actual": 83.1,
+            "predicted": 83.10894775779335,
+            "error_n1": 0.008947757793350775,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B6",
+              "pressure_altitude_ft": 472,
+              "oat_c": 22,
+              "max_apu_off": 87.3,
+              "max_apu_on": 88,
+              "runway_thrust": 83.1,
+              "selected_temperature_c": 62,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "SDF",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7821048219"
+              ],
+              "target": 83.1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "aircraft": "A319",
+      "engine": "CFM56-5B7",
+      "condition_count": 4,
+      "max_apu_on_delta_n1": 0.6,
+      "conflicting_predictors_excluded": [],
+      "coverage": {
+        "pressure_altitude_ft": [
+          64,
+          548
+        ],
+        "oat_c": [
+          15,
+          29
+        ]
+      },
+      "flex_temperature_range_c": [
+        54,
+        76
+      ],
+      "max_model": {
+        "status": "offline candidate",
+        "sample_count": 4,
+        "feature_order": [
+          "intercept",
+          "OAT_minus_20C",
+          "PA_thousands_ft"
+        ],
+        "coefficients": [
+          89.37811279866986,
+          0.15637674420855904,
+          0.7570835607975014
+        ],
+        "design_condition_number": 152.25677976912593,
+        "training_mae_n1": 0.00107553330385457,
+        "training_max_error_n1": 0.002151066607694929,
+        "held_out_count": 4,
+        "held_out_mae_n1": 0.00866699865813203,
+        "held_out_max_error_n1": 0.01660231660231659,
+        "holdouts": [
+          {
+            "sample_index": 2,
+            "actual": 88.7,
+            "predicted": 88.7090526315789,
+            "error_n1": 0.009052631578896353
+          },
+          {
+            "sample_index": 3,
+            "actual": 88.8,
+            "predicted": 88.80603932584273,
+            "error_n1": 0.006039325842735366
+          },
+          {
+            "sample_index": 0,
+            "actual": 89.2,
+            "predicted": 89.19702627939142,
+            "error_n1": -0.0029737206085798107
+          },
+          {
+            "sample_index": 1,
+            "actual": 91.2,
+            "predicted": 91.21660231660232,
+            "error_n1": 0.01660231660231659
+          }
+        ],
+        "predictions": [
+          {
+            "actual": 89.2,
+            "predicted": 89.19784893339231,
+            "error_n1": -0.002151066607694929,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B7",
+              "pressure_altitude_ft": 175,
+              "oat_c": 18,
+              "max_apu_off": 89.2,
+              "max_apu_on": 89.8,
+              "runway_thrust": 85.9,
+              "selected_temperature_c": 59,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "BOS",
+              "sources": [
+                "a319_tps_samples.json#observations/0",
+                "tps_transcription_import_20261015.json#observations/32",
+                "airframes_tps_full_capture.json#message/7836098632",
+                "airframes_tps_full_capture.json#message/7836098267"
+              ],
+              "target": 89.2
+            }
+          },
+          {
+            "actual": 91.2,
+            "predicted": 91.20038528786392,
+            "error_n1": 0.0003852878639207802,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B7",
+              "pressure_altitude_ft": 548,
+              "oat_c": 29,
+              "max_apu_off": 91.2,
+              "max_apu_on": 91.8,
+              "runway_thrust": 84,
+              "selected_temperature_c": 76,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "AUS",
+              "sources": [
+                "a319_tps_samples.json#observations/1",
+                "airframes_tps_full_capture.json#message/7817636597",
+                "airframes_tps_full_capture.json#message/7817636722"
+              ],
+              "target": 91.2
+            }
+          },
+          {
+            "actual": 88.7,
+            "predicted": 88.70070660901713,
+            "error_n1": 0.0007066090171292672,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B7",
+              "pressure_altitude_ft": 138,
+              "oat_c": 15,
+              "max_apu_off": 88.7,
+              "max_apu_on": 89.3,
+              "runway_thrust": 86.5,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "PHL",
+              "sources": [
+                "a319_tps_samples.json#observations/5",
+                "airframes_tps_full_capture.json#message/7814840068",
+                "airframes_tps_full_capture.json#message/7814840362"
+              ],
+              "target": 88.7
+            }
+          },
+          {
+            "actual": 88.8,
+            "predicted": 88.80105916972667,
+            "error_n1": 0.0010591697266733036,
+            "condition": {
+              "aircraft": "A319",
+              "engine": "CFM56-5B7",
+              "pressure_altitude_ft": 64,
+              "oat_c": 16,
+              "max_apu_off": 88.8,
+              "max_apu_on": 89.4,
+              "runway_thrust": 83.9,
+              "selected_temperature_c": 68,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "BOS",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7832026382",
+                "airframes_tps_full_capture.json#message/7832026167"
+              ],
+              "target": 88.8
+            }
+          }
+        ]
+      },
+      "flex_model": {
+        "status": "insufficient independent conditions",
+        "sample_count": 4
+      }
+    },
+    {
+      "aircraft": "A320",
+      "engine": "CFM56-5B4",
+      "condition_count": 6,
+      "max_apu_on_delta_n1": 0.7,
+      "conflicting_predictors_excluded": [],
+      "coverage": {
+        "pressure_altitude_ft": [
+          -54,
+          971
+        ],
+        "oat_c": [
+          11,
+          31
+        ]
+      },
+      "flex_temperature_range_c": [
+        47,
+        65
+      ],
+      "max_model": {
+        "status": "offline candidate",
+        "sample_count": 6,
+        "feature_order": [
+          "intercept",
+          "OAT_minus_20C",
+          "PA_thousands_ft"
+        ],
+        "coefficients": [
+          89.15681163912897,
+          0.14656982657920398,
+          1.1993600356904195
+        ],
+        "design_condition_number": 19.194458174439863,
+        "training_mae_n1": 0.030512277150644234,
+        "training_max_error_n1": 0.07672268181194397,
+        "held_out_count": 6,
+        "held_out_mae_n1": 0.062306717594099816,
+        "held_out_max_error_n1": 0.1432865428591299,
+        "holdouts": [
+          {
+            "sample_index": 2,
+            "actual": 88.5,
+            "predicted": 88.64328654285913,
+            "error_n1": 0.1432865428591299
+          },
+          {
+            "sample_index": 0,
+            "actual": 89.5,
+            "predicted": 89.3974913133974,
+            "error_n1": -0.10250868660260437
+          },
+          {
+            "sample_index": 4,
+            "actual": 90.3,
+            "predicted": 90.31542869806415,
+            "error_n1": 0.01542869806415581
+          },
+          {
+            "sample_index": 1,
+            "actual": 89.4,
+            "predicted": 89.36970681097515,
+            "error_n1": -0.030293189024860112
+          },
+          {
+            "sample_index": 5,
+            "actual": 90.6,
+            "predicted": 90.62877663190575,
+            "error_n1": 0.028776631905756744
+          },
+          {
+            "sample_index": 3,
+            "actual": 90.7,
+            "predicted": 90.7535465571081,
+            "error_n1": 0.053546557108091974
+          }
+        ],
+        "predictions": [
+          {
+            "actual": 89.5,
+            "predicted": 89.42327731818806,
+            "error_n1": -0.07672268181194397,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 711,
+              "oat_c": 16,
+              "max_apu_off": 89.5,
+              "max_apu_on": 90.2,
+              "runway_thrust": 86.3,
+              "selected_temperature_c": 57,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSN",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/23",
+                "airframes_tps_full_capture.json#message/7833782959"
+              ],
+              "target": 89.5
+            }
+          },
+          {
+            "actual": 89.4,
+            "predicted": 89.3851858503601,
+            "error_n1": -0.014814149639903462,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": -54,
+              "oat_c": 22,
+              "max_apu_off": 89.4,
+              "max_apu_on": 90.1,
+              "runway_thrust": 87.4,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "PHL",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/30"
+              ],
+              "target": 89.4
+            }
+          },
+          {
+            "actual": 88.5,
+            "predicted": 88.55250178118763,
+            "error_n1": 0.052501781187629604,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 596,
+              "oat_c": 11,
+              "max_apu_off": 88.5,
+              "max_apu_on": 89.2,
+              "runway_thrust": 87.4,
+              "selected_temperature_c": 47,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSP",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7832906050"
+              ],
+              "target": 88.5
+            }
+          },
+          {
+            "actual": 90.7,
+            "predicted": 90.71510852989414,
+            "error_n1": 0.015108529894135359,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": -45,
+              "oat_c": 31,
+              "max_apu_off": 90.7,
+              "max_apu_on": 91.4,
+              "runway_thrust": 86.8,
+              "selected_temperature_c": 65,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "TPA",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7826212581"
+              ],
+              "target": 90.7
+            }
+          },
+          {
+            "actual": 90.3,
+            "predicted": 90.30939663342747,
+            "error_n1": 0.009396633427471102,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 961,
+              "oat_c": 20,
+              "max_apu_off": 90.3,
+              "max_apu_on": 91,
+              "runway_thrust": 87.7,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7823844034"
+              ],
+              "target": 90.3
+            }
+          },
+          {
+            "actual": 90.6,
+            "predicted": 90.61452988694278,
+            "error_n1": 0.0145298869427819,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 971,
+              "oat_c": 22,
+              "max_apu_off": 90.6,
+              "max_apu_on": 91.3,
+              "runway_thrust": 88.2,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7823823160"
+              ],
+              "target": 90.6
+            }
+          }
+        ]
+      },
+      "flex_model": {
+        "status": "offline candidate",
+        "sample_count": 6,
+        "feature_order": [
+          "intercept",
+          "OAT_minus_20C",
+          "PA_thousands_ft",
+          "FLEX_minus_50C"
+        ],
+        "coefficients": [
+          87.90607377097125,
+          0.16182876134735405,
+          0.5760409962959891,
+          -0.1922956292297014
+        ],
+        "design_condition_number": 29.904047692585802,
+        "training_mae_n1": 0.021292415222504246,
+        "training_max_error_n1": 0.03017775967342118,
+        "held_out_count": 6,
+        "held_out_mae_n1": 0.07906111634130042,
+        "held_out_max_error_n1": 0.12931635512279627,
+        "holdouts": [
+          {
+            "sample_index": 2,
+            "actual": 87.4,
+            "predicted": 87.30925791044618,
+            "error_n1": -0.09074208955382801
+          },
+          {
+            "sample_index": 0,
+            "actual": 86.3,
+            "predicted": 86.4293163551228,
+            "error_n1": 0.12931635512279627
+          },
+          {
+            "sample_index": 4,
+            "actual": 87.7,
+            "predicted": 87.68427686510614,
+            "error_n1": -0.0157231348938609
+          },
+          {
+            "sample_index": 1,
+            "actual": 87.4,
+            "predicted": 87.48781244208716,
+            "error_n1": 0.08781244208715577
+          },
+          {
+            "sample_index": 5,
+            "actual": 88.2,
+            "predicted": 88.23537601560741,
+            "error_n1": 0.03537601560741166
+          },
+          {
+            "sample_index": 3,
+            "actual": 86.8,
+            "predicted": 86.68460333921725,
+            "error_n1": -0.1153966607827499
+          }
+        ],
+        "predictions": [
+          {
+            "actual": 86.3,
+            "predicted": 86.32225446934038,
+            "error_n1": 0.02225446934038189,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 711,
+              "oat_c": 16,
+              "max_apu_off": 89.5,
+              "max_apu_on": 90.2,
+              "runway_thrust": 86.3,
+              "selected_temperature_c": 57,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSN",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/23",
+                "airframes_tps_full_capture.json#message/7833782959"
+              ],
+              "target": 86.3
+            }
+          },
+          {
+            "actual": 87.4,
+            "predicted": 87.42944256294716,
+            "error_n1": 0.029442562947153306,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": -54,
+              "oat_c": 22,
+              "max_apu_off": 89.4,
+              "max_apu_on": 90.1,
+              "runway_thrust": 87.4,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "PHL",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/30"
+              ],
+              "target": 87.4
+            }
+          },
+          {
+            "actual": 87.4,
+            "predicted": 87.36982224032658,
+            "error_n1": -0.03017775967342118,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 596,
+              "oat_c": 11,
+              "max_apu_off": 88.5,
+              "max_apu_on": 89.2,
+              "runway_thrust": 87.4,
+              "selected_temperature_c": 47,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSP",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7832906050"
+              ],
+              "target": 87.4
+            }
+          },
+          {
+            "actual": 86.8,
+            "predicted": 86.7758338625133,
+            "error_n1": -0.024166137486702155,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": -45,
+              "oat_c": 31,
+              "max_apu_off": 90.7,
+              "max_apu_on": 91.4,
+              "runway_thrust": 86.8,
+              "selected_temperature_c": 65,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "TPA",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7826212581"
+              ],
+              "target": 86.8
+            }
+          },
+          {
+            "actual": 87.7,
+            "predicted": 87.69046665149288,
+            "error_n1": -0.009533348507119399,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 961,
+              "oat_c": 20,
+              "max_apu_off": 90.3,
+              "max_apu_on": 91,
+              "runway_thrust": 87.7,
+              "selected_temperature_c": 54,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7823844034"
+              ],
+              "target": 87.7
+            }
+          },
+          {
+            "actual": 88.2,
+            "predicted": 88.21218021338025,
+            "error_n1": 0.012180213380247551,
+            "condition": {
+              "aircraft": "A320",
+              "engine": "CFM56-5B4",
+              "pressure_altitude_ft": 971,
+              "oat_c": 22,
+              "max_apu_off": 90.6,
+              "max_apu_on": 91.3,
+              "runway_thrust": 88.2,
+              "selected_temperature_c": 53,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "MSN",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7823823160"
+              ],
+              "target": 88.2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "aircraft": "A321",
+      "engine": "CFM56-5B3",
+      "condition_count": 4,
+      "max_apu_on_delta_n1": 0.9,
+      "conflicting_predictors_excluded": [],
+      "coverage": {
+        "pressure_altitude_ft": [
+          -90,
+          185
+        ],
+        "oat_c": [
+          13,
+          32
+        ]
+      },
+      "flex_temperature_range_c": [
+        38,
+        57
+      ],
+      "max_model": {
+        "status": "offline candidate",
+        "sample_count": 4,
+        "feature_order": [
+          "intercept",
+          "OAT_minus_20C",
+          "PA_thousands_ft"
+        ],
+        "coefficients": [
+          98.98192886789734,
+          0.12448570294468275,
+          3.999698617736811
+        ],
+        "design_condition_number": 88.56370440830845,
+        "training_mae_n1": 0.06929363732789184,
+        "training_max_error_n1": 0.1385872746559329,
+        "held_out_count": 4,
+        "held_out_mae_n1": 0.7300630111741881,
+        "held_out_max_error_n1": 1.7473333333333159,
+        "holdouts": [
+          {
+            "sample_index": 2,
+            "actual": 98.4,
+            "predicted": 98.7513404825738,
+            "error_n1": 0.35134048257378936
+          },
+          {
+            "sample_index": 3,
+            "actual": 99.4,
+            "predicted": 99.20098709187548,
+            "error_n1": -0.19901290812452999
+          },
+          {
+            "sample_index": 1,
+            "actual": 100.3,
+            "predicted": 100.92256532066511,
+            "error_n1": 0.6225653206651174
+          },
+          {
+            "sample_index": 0,
+            "actual": 100.1,
+            "predicted": 101.84733333333331,
+            "error_n1": 1.7473333333333159
+          }
+        ],
+        "predictions": [
+          {
+            "actual": 100.1,
+            "predicted": 100.11578442763722,
+            "error_n1": 0.01578442763722876,
+            "condition": {
+              "aircraft": "A321",
+              "engine": "CFM56-5B3",
+              "pressure_altitude_ft": -90,
+              "oat_c": 32,
+              "max_apu_off": 100.1,
+              "max_apu_on": 101,
+              "runway_thrust": 91.9,
+              "selected_temperature_c": 55,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "TPA",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/14",
+                "airframes_tps_full_capture.json#message/7833226819"
+              ],
+              "target": 100.1
+            }
+          },
+          {
+            "actual": 100.3,
+            "predicted": 100.34430162690205,
+            "error_n1": 0.044301626902054636,
+            "condition": {
+              "aircraft": "A321",
+              "engine": "CFM56-5B3",
+              "pressure_altitude_ft": 185,
+              "oat_c": 25,
+              "max_apu_off": 100.3,
+              "max_apu_on": 101.2,
+              "runway_thrust": 90.8,
+              "selected_temperature_c": 57,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "01",
+              "origin": "MCO",
+              "sources": [
+                "tps_transcription_import_20261015.json#observations/20"
+              ],
+              "target": 100.3
+            }
+          },
+          {
+            "actual": 98.4,
+            "predicted": 98.47850122011636,
+            "error_n1": 0.07850122011635108,
+            "condition": {
+              "aircraft": "A321",
+              "engine": "CFM56-5B3",
+              "pressure_altitude_ft": 92,
+              "oat_c": 13,
+              "max_apu_off": 98.4,
+              "max_apu_on": 99.3,
+              "runway_thrust": 94.7,
+              "selected_temperature_c": 38,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "LAX",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7822757727"
+              ],
+              "target": 98.4
+            }
+          },
+          {
+            "actual": 99.4,
+            "predicted": 99.26141272534407,
+            "error_n1": -0.1385872746559329,
+            "condition": {
+              "aircraft": "A321",
+              "engine": "CFM56-5B3",
+              "pressure_altitude_ft": 101,
+              "oat_c": 19,
+              "max_apu_off": 99.4,
+              "max_apu_on": 100.3,
+              "runway_thrust": 95.4,
+              "selected_temperature_c": 39,
+              "mode": "FLEX",
+              "apu": "OFF",
+              "configuration": "02",
+              "origin": "LAX",
+              "sources": [
+                "airframes_tps_full_capture.json#message/7820017069"
+              ],
+              "target": 99.4
+            }
+          }
+        ]
+      },
+      "flex_model": {
+        "status": "insufficient independent conditions",
+        "sample_count": 4
+      }
+    }
+  ]
+}

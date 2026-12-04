@@ -112,32 +112,79 @@ def _parse_leg_line(line):
     }
 
 
-def sequence_calendar_days(s):
-    """Real calendar-day span of the trip, including any fully "dead" day
-    with no duty at all. A duty_days entry only exists where there's an
-    RPT line, so a layover long enough to swallow a whole calendar day
-    (24+ hours — the crew simply has a reserve day at the layover
-    station with nothing scheduled) leaves no trace in duty_days itself:
-    len(duty_days) silently undercounts the trip by one or more days.
+def _clock_minutes(value):
+    value = str(value or "")
+    if not re.fullmatch(r"[0-9]{4}", value):
+        return None
+    hour, minute = int(value[:2]), int(value[2:])
+    return hour * 60 + minute if hour < 24 and minute < 60 else None
 
-    Each leg's own "da" field ("duty_day/calendar_day", e.g. "2/3" — see
-    _parse_leg_line) already carries the true calendar day the airline's
-    own pairing builder assigned that leg to, dead days included, since
-    it jumps (2 -> 3, not 2 -> 2) across one. This is just the max of
-    that second number across every leg in the trip — falls back to
-    len(duty_days) only if no leg has a parseable "da" (shouldn't happen
-    with real data, but a duty day with zero legs is technically
-    possible if a day's legs failed to parse)."""
-    max_day = 0
+
+def _leg_departure_day(leg, fallback):
+    try:
+        return int(str(leg.get("da") or "").split("/")[1])
+    except (IndexError, ValueError):
+        return fallback
+
+
+def _arrival_day_offset(leg, departure, arrival):
+    if departure is None or arrival is None:
+        return 0
+    dep_hbt = _clock_minutes(leg.get("dep_z"))
+    arr_hbt = _clock_minutes(leg.get("arr_z"))
+    if dep_hbt is not None and arr_hbt is not None:
+        elapsed = (arr_hbt - dep_hbt) % 1440
+    else:
+        try:
+            hours, _, minutes = str(leg.get("block") or "").partition(".")
+            elapsed = int(hours) * 60 + int(minutes or "0")
+        except ValueError:
+            elapsed = (arrival - departure) % 1440
+    # Choose the arrival clock occurrence nearest the expected local time
+    # before the timezone change. This distinguishes midnight from a westward
+    # clock change that puts arrival before departure on the same date.
+    return (departure + elapsed - arrival + 720) // 1440
+
+
+def duty_leg_calendar_days(day):
+    """Resolve each leg in order, including midnight during a connection."""
+    duty_day = day.get("duty_day") or 1
+    previous_day = duty_day
+    previous_arrival = previous_station = None
+    for leg in day.get("legs") or []:
+        departure = _clock_minutes(leg.get("dep_local"))
+        arrival = _clock_minutes(leg.get("arr_local"))
+        departure_day = _leg_departure_day(leg, duty_day)
+        if previous_station and previous_station == leg.get("origin"):
+            rollover = previous_arrival is not None and departure is not None and departure < previous_arrival
+            # Connected legs share a station clock. Follow that chronology: an
+            # imported day marker may already reflect the overnight arrival.
+            # Applying it as a new departure date counts midnight twice.
+            departure_day = previous_day + int(rollover)
+        arrival_day = departure_day + _arrival_day_offset(leg, departure, arrival)
+        yield departure_day, arrival_day
+        previous_day, previous_arrival, previous_station = arrival_day, arrival, leg.get("destination")
+
+
+def duty_release_calendar_day(day):
+    """Return the local calendar day of release, using the whole duty chain."""
+    legs = day.get("legs") or []
+    if not legs:
+        return day.get("duty_day") or 1
+    _, arrival_day = list(duty_leg_calendar_days(day))[-1]
+    arrival = _clock_minutes(legs[-1].get("arr_local"))
+    release = _clock_minutes(day.get("release"))
+    return arrival_day + int(release is not None and arrival is not None and release < arrival)
+
+
+def sequence_calendar_days(s):
+    """Inclusive calendar span through release, including gaps and red-eyes."""
+    span = 0
     for day in s["duty_days"]:
-        for leg in day["legs"]:
-            da = leg.get("da") or ""
-            if "/" in da:
-                try:
-                    max_day = max(max_day, int(da.split("/")[1]))
-                except ValueError:
-                    pass
-    return max_day or len(s["duty_days"])
+        span = max(span, duty_release_calendar_day(day))
+        for departure_day, arrival_day in duty_leg_calendar_days(day):
+            span = max(span, departure_day, arrival_day)
+    return span
 
 
 def parse_pbs(text):
@@ -164,10 +211,12 @@ def parse_pbs(text):
         if not header_match:
             continue
 
+        qual = re.search(r"\bQUAL ([A-Z]+(?:,[A-Z]+)*)", header_match.string)
         seq = {
             "seq": header_match.group("seq"),
             "ops_per_period": header_match.group("ops"),
             "positions": header_match.group("positions").split(),
+            "qualifications": qual.group(1).split(",") if qual else [],
             "block": None, "tpay": None, "tafb": None,
             "duty_days": [],
         }
@@ -251,6 +300,14 @@ def _dec_to_hhmm(dec):
     return f"{h % 24:02d}{m:02d}"
 
 
+def _pbs_duration_hours(value):
+    """PBS durations use H.MM (hours/minutes), not decimal hours."""
+    hours, minutes = str(value).split(".")
+    if len(minutes) != 2 or not 0 <= int(minutes) < 60:
+        raise ValueError("Invalid PBS duration")
+    return int(hours) + int(minutes) / 60
+
+
 def mot_for_leg(day, leg_index, report_override=None):
     """Mandatory Off Time for one leg — the latest the CURRENT duty day
     could still release and stay inside the legal FAR 117 duty period,
@@ -295,7 +352,7 @@ def mot_for_leg(day, leg_index, report_override=None):
     if fdp_end is None:
         return None
     try:
-        duty_total = float(day.get("duty"))
+        duty_total = _pbs_duration_hours(day.get("duty"))
     except (TypeError, ValueError):
         duty_total = None
 
@@ -324,13 +381,13 @@ def mot_for_leg(day, leg_index, report_override=None):
         # No published departure for this leg — fall through to the older
         # count-back rather than returning nothing.
         time_used = sum(
-            float(l.get("block") or 0) + float(l.get("ground") or 0)
+            _pbs_duration_hours(l.get("block") or "0.00") + _pbs_duration_hours(l.get("ground") or "0.00")
             for l in legs[:leg_index]
         )
         return _dec_to_hhmm(fdp_end - (duty_total - time_used))
 
     time_remaining = sum(
-        float(l.get("block") or 0) + float(l.get("ground") or 0)
+        _pbs_duration_hours(l.get("block") or "0.00") + _pbs_duration_hours(l.get("ground") or "0.00")
         for l in legs[leg_index:]
     )
     return _dec_to_hhmm(fdp_end - time_remaining)
@@ -429,7 +486,8 @@ def pbs_leg_to_fos_leg(meta, seq, day, leg, position):
         "pairing_sched_out": _fmt_time(leg["dep_local"]), "pairing_sched_in": _fmt_time(leg["arr_local"]),
         "est_out": _fmt_time(leg["dep_local"]), "est_in": _fmt_time(leg["arr_local"]),
         "dep_gate": "", "arr_gate": "",
-        "fleet_type": leg["equipment"], "equipment_type": meta.get("fleet", ""),
+        "fleet_type": leg["equipment"], "pairing_fleet_type": leg["equipment"],
+        "equipment_type": meta.get("fleet", ""),
         "tail_number": "", "tail_routing": "",
         "status": "", "customer_load": "",
         "position": position, "crew": [],

@@ -1,0 +1,935 @@
+{
+  "version": 1,
+  "name": "JetPlan custom",
+  "presentation": {
+    "fontSize": 11
+  },
+  "sections": [
+    {
+      "path": "/OFP",
+      "label": "DISPATCH RELEASE",
+      "breakBefore": false,
+      "display": "grid3",
+      "fields": [
+        {
+          "path": "/OFP/general/icao_airline",
+          "label": "Airline",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/general/flight_number",
+          "label": "Flight",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/general/release",
+          "label": "Release",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/origin/icao_code",
+          "label": "From",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/destination/icao_code",
+          "label": "To",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/aircraft/fin",
+          "label": "Fin",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/aircraft/reg",
+          "label": "Registration",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/aircraft/icao_code",
+          "label": "Aircraft",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/times/sched_out",
+          "label": "Scheduled OUT",
+          "format": "date_time_utc"
+        },
+        {
+          "path": "/OFP/times/sched_in",
+          "label": "Scheduled IN",
+          "format": "date_time_utc"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/weights",
+      "label": "WEIGHTS",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/weights/est_ramp",
+          "label": "RAMP WT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/payload",
+          "label": "PAYLOAD",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/est_zfw",
+          "label": "ZFW",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/max_zfw",
+          "label": "MAX ZFW",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/est_tow",
+          "label": "TOW",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/max_tow",
+          "label": "MAX TOW",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/est_ldw",
+          "label": "LDW",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/weights/max_ldw",
+          "label": "MAX LDW",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/fuel",
+      "label": "RELEASE FUEL",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/fuel/enroute_burn",
+          "label": "TRIP",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/contingency",
+          "label": "CONT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/alternate_burn",
+          "label": "ALTN",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/reserve",
+          "label": "RESERVE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/etops",
+          "label": "ETOPS",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/extra",
+          "label": "EXTRA",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/min_takeoff",
+          "label": "MIN TO",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/plan_takeoff",
+          "label": "TO FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/taxi",
+          "label": "TAXI",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/plan_ramp",
+          "label": "RLS FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/fuel/plan_landing",
+          "label": "ARR FUEL",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/alternate",
+      "label": "ALTERNATE",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/alternate/icao_code",
+          "label": "AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/route",
+          "label": "ROUTE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/cruise_altitude",
+          "label": "ALTITUDE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/ete",
+          "label": "TIME",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/burn",
+          "label": "FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/distance",
+          "label": "DIST",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/general",
+      "label": "REMARKS",
+      "breakBefore": false,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/general/dx_rmk",
+          "label": "DISPATCH REMARKS",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/general/sys_rmk",
+          "label": "SYSTEM REMARKS",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/crew",
+      "label": "DISPATCH / CREW",
+      "breakBefore": false,
+      "display": "inline",
+      "fields": [
+        {
+          "path": "/OFP/crew/dx",
+          "label": "DISPATCHER",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/crew/cpt",
+          "label": "CAPTAIN",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/crew/fo",
+          "label": "FIRST OFFICER",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/general",
+      "label": "FLIGHT PLAN",
+      "breakBefore": true,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/general/route",
+          "label": "ROUTE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/general/initial_altitude",
+          "label": "ALT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/general/cruise_tas",
+          "label": "TAS",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/general/costindex",
+          "label": "CI",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/navlog/fix",
+      "label": "TIME / DIST / FUEL",
+      "breakBefore": false,
+      "display": "table",
+      "fields": [
+        {
+          "path": "/OFP/navlog/fix/ident",
+          "label": "FIX",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/time_leg",
+          "label": "TIME",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/navlog/fix/distance",
+          "label": "DIST",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/fuel_leg",
+          "label": "FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/fuel_plan_onboard",
+          "label": "REM FUEL",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/atc",
+      "label": "ROUTE / ATC FLIGHT PLAN",
+      "breakBefore": false,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/atc/flightplan_text",
+          "label": "ICAO Flight Plan",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/navlog/fix",
+      "label": "FORECAST WINDS",
+      "breakBefore": true,
+      "display": "table",
+      "fields": [
+        {
+          "path": "/OFP/navlog/fix/ident",
+          "label": "FIX",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/altitude_feet",
+          "label": "ALT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/wind_dir",
+          "label": "DIR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/wind_spd",
+          "label": "SPEED",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/navlog/fix/oat",
+          "label": "OAT",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/etops",
+      "label": "ETOPS RULE",
+      "breakBefore": true,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/etops/rule",
+          "label": "DIVERSION RULE",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/etops/entry",
+      "label": "ETOPS ENTRY",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/etops/entry/pos_lat_fix",
+          "label": "LAT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/pos_long_fix",
+          "label": "LON",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/elapsed_time",
+          "label": "EET",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/entry/min_fob",
+          "label": "MIN FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/est_fob",
+          "label": "EST FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/etops_condition",
+          "label": "SCENARIO",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/div_time",
+          "label": "DIV TIME",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/entry/div_burn",
+          "label": "DIV FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/div_ice",
+          "label": "ICING FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/critical_fuel",
+          "label": "CRITICAL FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/div_altitude",
+          "label": "DIV ALT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/div_airport/icao_code",
+          "label": "DIV AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/entry/div_airport/distance",
+          "label": "DIV DISTANCE",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/etops/equal_time_point",
+      "label": "EQUAL TIME POINT",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/etops/equal_time_point/pos_lat",
+          "label": "LAT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/pos_long",
+          "label": "LON",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/elapsed_time",
+          "label": "EET",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/min_fob",
+          "label": "MIN FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/est_fob",
+          "label": "EST FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/etops_condition",
+          "label": "SCENARIO",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/div_time",
+          "label": "DIV TIME",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/div_burn",
+          "label": "DIV FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/div_ice",
+          "label": "ICING FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/critical_fuel",
+          "label": "CRITICAL FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/div_altitude",
+          "label": "DIV ALT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/div_airport/icao_code",
+          "label": "DIV AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/equal_time_point/div_airport/distance",
+          "label": "DIV DISTANCE",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/etops/exit",
+      "label": "ETOPS EXIT",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/etops/exit/pos_lat_fix",
+          "label": "LAT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/pos_long_fix",
+          "label": "LON",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/elapsed_time",
+          "label": "EET",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/exit/min_fob",
+          "label": "MIN FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/est_fob",
+          "label": "EST FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/etops_condition",
+          "label": "SCENARIO",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/div_time",
+          "label": "DIV TIME",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/exit/div_burn",
+          "label": "DIV FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/div_ice",
+          "label": "ICING FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/critical_fuel",
+          "label": "CRITICAL FUEL",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/div_altitude",
+          "label": "DIV ALT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/div_airport/icao_code",
+          "label": "DIV AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/exit/div_airport/distance",
+          "label": "DIV DISTANCE",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/etops/critical_point",
+      "label": "CRITICAL POINT",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/etops/critical_point/pos_lat",
+          "label": "LAT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/critical_point/pos_long",
+          "label": "LON",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/critical_point/elapsed_time",
+          "label": "EET",
+          "format": "duration_hhmm"
+        },
+        {
+          "path": "/OFP/etops/critical_point/est_fob",
+          "label": "EST FOB",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/critical_point/critical_fuel",
+          "label": "CRITICAL FUEL",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/etops/suitable_airport",
+      "label": "ETOPS SUITABLE AIRPORTS",
+      "breakBefore": false,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/etops/suitable_airport/icao_code",
+          "label": "AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/suitable_airport/suitability_start",
+          "label": "WINDOW START",
+          "format": "date_time_utc"
+        },
+        {
+          "path": "/OFP/etops/suitable_airport/suitability_end",
+          "label": "WINDOW END",
+          "format": "date_time_utc"
+        },
+        {
+          "path": "/OFP/etops/suitable_airport/metar",
+          "label": "METAR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/etops/suitable_airport/taf",
+          "label": "TAF",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/origin",
+      "label": "DEPARTURE WEATHER",
+      "breakBefore": true,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/origin/icao_code",
+          "label": "AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/origin/metar",
+          "label": "METAR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/origin/taf",
+          "label": "TAF",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/destination",
+      "label": "ARRIVAL WEATHER",
+      "breakBefore": false,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/destination/icao_code",
+          "label": "AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/destination/metar",
+          "label": "METAR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/destination/taf",
+          "label": "TAF",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/alternate",
+      "label": "ALTERNATE WEATHER",
+      "breakBefore": false,
+      "display": "grid2",
+      "fields": [
+        {
+          "path": "/OFP/alternate/icao_code",
+          "label": "AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/metar",
+          "label": "METAR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/taf",
+          "label": "TAF",
+          "format": "raw"
+        }
+      ],
+      "width": "half"
+    },
+    {
+      "path": "/OFP/origin/notam",
+      "label": "DEPARTURE NOTAMS",
+      "breakBefore": true,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/origin/notam/notam_id",
+          "label": "ID",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/origin/notam/date_effective",
+          "label": "EFFECTIVE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/origin/notam/date_expire",
+          "label": "EXPIRES",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/origin/notam/notam_text",
+          "label": "TEXT",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/destination/notam",
+      "label": "ARRIVAL NOTAMS",
+      "breakBefore": true,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/destination/notam/notam_id",
+          "label": "ID",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/destination/notam/date_effective",
+          "label": "EFFECTIVE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/destination/notam/date_expire",
+          "label": "EXPIRES",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/destination/notam/notam_text",
+          "label": "TEXT",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/alternate/notam",
+      "label": "ALTERNATE NOTAMS",
+      "breakBefore": true,
+      "display": "fields",
+      "fields": [
+        {
+          "path": "/OFP/alternate/notam/notam_id",
+          "label": "ID",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/notam/date_effective",
+          "label": "EFFECTIVE",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/notam/date_expire",
+          "label": "EXPIRES",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/alternate/notam/notam_text",
+          "label": "TEXT",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/tlr/takeoff/conditions",
+      "label": "TAKEOFF CONDITIONS",
+      "breakBefore": true,
+      "display": "grid3",
+      "fields": [
+        {
+          "path": "/OFP/tlr/takeoff/conditions/airport_icao",
+          "label": "AIRPORT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/planned_runway",
+          "label": "RUNWAY",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/planned_weight",
+          "label": "WEIGHT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/wind_direction",
+          "label": "WIND DIR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/wind_speed",
+          "label": "WIND SPEED",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/temperature",
+          "label": "OAT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/altimeter",
+          "label": "ALTIMETER",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/conditions/surface_condition",
+          "label": "SURFACE",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    },
+    {
+      "path": "/OFP/tlr/takeoff/runway",
+      "label": "TAKEOFF RUNWAY DATA",
+      "breakBefore": false,
+      "display": "table",
+      "fields": [
+        {
+          "path": "/OFP/tlr/takeoff/runway/identifier",
+          "label": "RWY",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/length_tora",
+          "label": "TORA",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/flap_setting",
+          "label": "FLAP",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/thrust_setting",
+          "label": "THRUST",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/max_weight",
+          "label": "MAX WT",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/speeds_v1",
+          "label": "V1",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/speeds_vr",
+          "label": "VR",
+          "format": "raw"
+        },
+        {
+          "path": "/OFP/tlr/takeoff/runway/speeds_v2",
+          "label": "V2",
+          "format": "raw"
+        }
+      ],
+      "width": "full"
+    }
+  ]
+}

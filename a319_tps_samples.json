@@ -1,0 +1,140 @@
+{
+  "status": "calibration_only",
+  "aircraft": "A319",
+  "source": "Airframes historical ACARS search, browser observations",
+  "search_url": "https://app.airframes.io/messages/historical?text=***+A319&timeframe=last-week&exclude_errors=3&exclude_labels=_d,Q0",
+  "notes": [
+    "Union of both observed result sets from the user's A319 search; 16 receptions grouped into 14 TPS records.",
+    "The visible timeframe control showed Within Last 3 Months while the URL said last-week; coverage is limited to observed results, not an exhaustive three-month archive export.",
+    "Reception timestamps are retained as displayed; timezone is unconfirmed. TPS issue times and flight days are retained literally.",
+    "Missing fields are unknown, never zero or inferred from another reception/flight.",
+    "Header-only records are retained for follow-up but are not usable thrust calibration samples.",
+    "-A5 banners identify IAE V2500, not CFM56-5A5. N1 and EPR observations remain separate.",
+    "No active thrust lookup or recurring collection is configured by this log."
+  ],
+  "observations": [
+    {
+      "flight": "2159", "flight_day": "14", "origin": "BOS", "destination": "DCA",
+      "tail": "N9008U", "aircraft_number": "008", "tps_issue_time_text": "14/0932Z",
+      "aircraft_banner": "A319 -5B7 SHARKLET DRY", "engine": "CFM56-5B7", "param": "N1",
+      "pressure_altitude_ft": 175, "oat_c": 18, "max_apu_off": 89.2, "max_apu_on": 89.8,
+      "runway": "15R", "configuration": "02", "apu": "OFF", "selected_temperature_c": 59,
+      "runway_thrust": 85.9, "v1": 123, "vr": 131, "v2": 136,
+      "usable_for_calibration": true,
+      "receptions": [{"message_id": "7836098632", "display_time": "Oct 14 2026, 23:09:32", "station": "RK-KBOS_TRENTON-VDL2"}]
+    },
+    {
+      "flight": "1146", "flight_day": "12", "origin": "AUS", "destination": "DFW",
+      "tail": "N9019F", "aircraft_number": "019", "tps_issue_time_text": "13/0055Z",
+      "aircraft_banner": "A319 -5B7 SHARKLET DRY", "engine": "CFM56-5B7", "param": "N1",
+      "pressure_altitude_ft": 548, "oat_c": 29, "max_apu_off": 91.2, "max_apu_on": 91.8,
+      "runway": "18R", "configuration": "02", "apu": "OFF", "selected_temperature_c": 76,
+      "runway_thrust": 84.0, "v1": 121, "vr": 126, "v2": 131,
+      "usable_for_calibration": true, "notes": "Partial after analysis section; all thrust fields visible. Selected 76C transcribed as shown.",
+      "receptions": [{"message_id": "7817636597", "display_time": "Oct 12 2026, 20:55:22", "station": "BS-KAUS-VDL2"}]
+    },
+    {
+      "flight": "1227", "flight_day": "12", "origin": "AUS", "destination": "MIA",
+      "tail": "N755US", "aircraft_number": "755", "tps_issue_time_text": "12/2349Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6",
+      "pressure_altitude_ft": 557, "usable_for_calibration": false, "notes": "Header only; thrust and OAT missing. Second reception reports two errors.",
+      "receptions": [
+        {"message_id": "7817297311", "display_time": "Oct 12 2026, 19:49:53", "station": "BS-KAUS-ACARS"},
+        {"message_id": "7817297309", "display_time": "Oct 12 2026, 19:49:53", "station": "TC-KAUS1-ACARS", "reported_errors": 2}
+      ]
+    },
+    {
+      "flight": "3125", "flight_day": "12", "origin": "MSN", "destination": "CLT",
+      "tail": "N767UW", "aircraft_number": "767", "tps_issue_time_text": "12/2247Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6",
+      "pressure_altitude_ft": 1113, "usable_for_calibration": false, "notes": "Header only; thrust and OAT missing.",
+      "receptions": [{"message_id": "7816949452", "display_time": "Oct 12 2026, 18:47:45", "station": "Benniedroid-KMSN-ACARS"}]
+    },
+    {
+      "flight": "1660", "flight_day": "12", "origin": "MSN", "destination": "DFW",
+      "tail": "N708UW", "aircraft_number": "708", "tps_issue_time_text": "12/2214Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6", "param": "N1",
+      "pressure_altitude_ft": 1113, "oat_c": 28, "max_apu_off": 88.8, "max_apu_on": 89.5,
+      "runway": "18", "configuration": "01", "apu": "OFF", "selected_temperature_c": 58,
+      "runway_thrust": 85.1, "v1": 138, "vr": 140, "v2": 144, "usable_for_calibration": true,
+      "receptions": [{"message_id": "7816727969", "display_time": "Oct 12 2026, 18:15:18", "station": "KB-KMSN1-ACARS"}]
+    },
+    {
+      "flight": "1047", "flight_day": "12", "origin": "PHL", "destination": "ORD",
+      "tail": "N9010R", "aircraft_number": "010", "tps_issue_time_text": "12/1327Z",
+      "aircraft_banner": "A319 -5B7 SHARKLET WET", "engine": "CFM56-5B7", "param": "N1",
+      "pressure_altitude_ft": 138, "oat_c": 15, "max_apu_off": 88.7, "max_apu_on": 89.3,
+      "runway": "27LZ", "configuration": "02", "apu": "OFF", "selected_temperature_c": 54,
+      "runway_thrust": 86.5, "v1": 129, "vr": 137, "v2": 141, "usable_for_calibration": true,
+      "receptions": [{"message_id": "7814840362", "display_time": "Oct 12 2026, 13:30:26", "station": "PhillyRox-VDLM"}]
+    },
+    {
+      "flight": "0797", "flight_day": "12", "origin": "MSN", "destination": "DFW",
+      "tail": "N708UW", "aircraft_number": "708", "tps_issue_time_text": "12/1106Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6", "param": "N1",
+      "pressure_altitude_ft": 990, "oat_c": 19, "max_apu_off": 87.4, "max_apu_on": 88.1,
+      "runway": "18", "configuration": "01", "apu": "OFF", "selected_temperature_c": 53,
+      "runway_thrust": 84.7, "v1": 134, "vr": 140, "v2": 145, "usable_for_calibration": true,
+      "receptions": [{"message_id": "7812457489", "display_time": "Oct 12 2026, 07:06:44", "station": "KB-KMSN1-ACARS"}]
+    },
+    {
+      "flight": "1227", "flight_day": "11", "origin": "AUS", "destination": "MIA",
+      "tail": "N812AW", "aircraft_number": "812", "tps_issue_time_text": "11/2148Z",
+      "aircraft_banner": "A319 -A5 DRY", "engine": "V2500", "param": "EPR",
+      "pressure_altitude_ft": 379, "oat_c": 33, "max_apu_off": 1.39, "max_apu_on": 1.40,
+      "runway": "18R", "configuration": "01", "apu": "OFF", "selected_temperature_c": 66,
+      "runway_thrust": 1.33, "v1": 133, "vr": 135, "v2": 140, "usable_for_calibration": true,
+      "receptions": [{"message_id": "7807957089", "display_time": "Oct 11 2026, 17:48:53", "station": "BS-KAUS-ACARS"}]
+    },
+    {
+      "flight": "2388", "flight_day": "11", "origin": "MSN", "destination": "DFW",
+      "tail": "N837AW", "aircraft_number": "837", "tps_issue_time_text": "11/1715Z",
+      "aircraft_banner": "A319 -A5 DRY", "engine": "V2500",
+      "pressure_altitude_ft": 865, "usable_for_calibration": false, "notes": "Header only; thrust and OAT missing.",
+      "receptions": [{"message_id": "7806194840", "display_time": "Oct 11 2026, 13:15:53", "station": "Benniedroid-KMSN-ACARS"}]
+    },
+    {
+      "flight": "2388", "flight_day": "12", "origin": "MSN", "destination": "DFW",
+      "tail": "N746UW", "aircraft_number": "746", "tps_issue_time_text": "12/1557Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6",
+      "pressure_altitude_ft": 990, "usable_for_calibration": false, "notes": "Header-only duplicate receptions; thrust and OAT missing.",
+      "receptions": [
+        {"message_id": "7814281957", "display_time": "Oct 12 2026, 11:57:19", "station": "KB-KMSN1-ACARS"},
+        {"message_id": "7814281952", "display_time": "Oct 12 2026, 11:57:19", "station": "Benniedroid-KMSN-ACARS"}
+      ]
+    },
+    {
+      "flight": "1328", "flight_day": "12", "origin": "PHL", "destination": "CHS",
+      "tail": "N700UW", "aircraft_number": "700", "tps_issue_time_text": "12/1440Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6",
+      "pressure_altitude_ft": 111, "usable_for_calibration": false, "notes": "Header only; thrust and OAT missing.",
+      "receptions": [{"message_id": "7813783725", "display_time": "Oct 12 2026, 10:40:24", "station": "PhillyRox-ACARS"}]
+    },
+    {
+      "flight": "2122", "flight_day": "12", "origin": "PHL", "destination": "AUS",
+      "tail": "N769US", "aircraft_number": "769", "tps_issue_time_text": "12/1440Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6", "param": "N1",
+      "pressure_altitude_ft": 111, "oat_c": 17, "max_apu_off": 86.2, "max_apu_on": 86.9,
+      "runway": "27L", "configuration": "01", "apu": "OFF", "selected_temperature_c": 54,
+      "runway_thrust": 83.8, "v1": 141, "vr": 144, "v2": 149, "usable_for_calibration": true,
+      "notes": "Part 01 of 02 contains all logged thrust fields.",
+      "receptions": [{"message_id": "7813783563", "display_time": "Oct 12 2026, 10:40:22", "station": "PhillyRox-ACARS"}]
+    },
+    {
+      "flight": "0797", "flight_day": "12", "origin": "MSN", "destination": "DFW",
+      "tail": "N708UW", "aircraft_number": "708", "tps_issue_time_text": "12/1153Z",
+      "aircraft_banner": "A319 -5B6 DRY", "engine": "CFM56-5B6",
+      "pressure_altitude_ft": 990, "usable_for_calibration": false,
+      "notes": "Header-only revision; not merged with earlier 12/1106Z TPS. Airframes associated flight AA0000.",
+      "receptions": [{"message_id": "7812752896", "display_time": "Oct 12 2026, 07:53:38", "station": "KB-KMSN1-ACARS"}]
+    },
+    {
+      "flight": null, "flight_day": "12", "origin": null, "destination": null,
+      "tail": "N805AW", "aircraft_number": "805", "tps_issue_time_text": "12/1152Z",
+      "aircraft_banner": "A319 -A5 WET", "engine": "V2500", "oat_c": 16,
+      "usable_for_calibration": false,
+      "notes": "Fragment begins 39/12; full flight identity, PA and thrust missing. Performance adjustments header visible. Airframes associated flight US0000.",
+      "receptions": [{"message_id": "7812747951", "display_time": "Oct 12 2026, 07:52:50", "station": "PhillyRox-ACARS"}]
+    }
+  ]
+}

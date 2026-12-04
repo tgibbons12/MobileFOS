@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from pdf_text_layout import prepare_pdf_lines, minimum_block_lines
 import io
 from PIL import Image
 from reportlab.lib.utils import ImageReader
@@ -1014,6 +1015,8 @@ def save_as_pdf(filename, content):
     else:
         lines = str(content).split('\n')
     
+    lines = prepare_pdf_lines(lines)
+
     if not lines:
         print("WARNING: No lines to write after processing")
         return
@@ -1037,16 +1040,16 @@ def save_as_pdf(filename, content):
         _RAINBOW_MODE = (user_choice == "4")
         _SEMI_BOLD_MODE_FONT = False  # kept for draw logic compatibility
 
+        font_name = "Courier" if user_choice == "1" else None
         if user_choice == "2":
             user_font_path = "/System/Library/Fonts/Menlo.ttc"
         elif user_choice == "3":
             user_font_path = "/Users/tobygibbons/Library/Fonts/couriernew.ttf"
         elif user_choice == "4":
             user_font_path = "/System/Library/Fonts/Supplemental/Comic Sans MS.ttf"
-        else:  # "1" Courier Normal
-            user_font_path = "/Users/tobygibbons/Library/Fonts/CourierPrime-Regular.ttf"
+        else:  # "1": built-in thin Courier (the JetPlan default)
+            user_font_path = None
 
-        font_name = None
         if user_font_path and os.path.exists(user_font_path):
             try:
                 pdfmetrics.registerFont(TTFont("CustomFont", user_font_path))
@@ -1127,6 +1130,10 @@ def save_as_pdf(filename, content):
 
         while i < len(lines):
             line = lines[i]
+            # Empty spacing at a page edge is not a new page of content.
+            if not str(line).strip() and (y >= height - page_margin or y - line_height < page_margin):
+                i += 1
+                continue
 
             # ── NOTAM section: landscape two-column coloured layout ────────────
             if "[NOTAM_START]" in str(line):
@@ -1335,6 +1342,8 @@ def save_as_pdf(filename, content):
                 if block_size < 3:  # Small block, try to keep together
                     lines_needed = max(lines_needed, block_size)
             
+            # Keep column headings with their first data row.
+            lines_needed = max(lines_needed, minimum_block_lines(line))
             # Calculate space needed
             space_needed = lines_needed * line_height
             
@@ -1748,6 +1757,11 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
         sched_enroute_time_sec = int(get_text("times/sched_time_enroute", "0")) % 86400
 
         # Time formatting - ADD ERROR HANDLING
+        from release_schedule import published_timing
+        _published = published_timing(root)
+        sched_out_sec, sched_in_sec = _published['out'], _published['into']
+        sched_block_sec, sched_enroute_time_sec = _published['block'], _published['air']
+
         def safe_format_time_elapsed(seconds):
             """Safely format time elapsed, handling None/invalid values."""
             try:
@@ -2157,29 +2171,17 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
         # ============================================================================
 
         # Function to convert UTC time to local time
-        def convert_to_local_time(utc_time_str, timezone_offset):
-            """
-            Convert UTC time (HHMMZ format) to local time with timezone offset
-            timezone_offset: hours difference from UTC (e.g., -4, -5)
-            """
-            if utc_time_str.endswith('Z'):
-                utc_time_str = utc_time_str[:-1]  # Remove Z
-            hours = int(utc_time_str[:2])
-            minutes = int(utc_time_str[2:])
-            local_hours = (hours + timezone_offset) % 24
-            if local_hours < 0:
-                local_hours += 24
-            return f"{local_hours:02d}{minutes:02d}"
+        from release_schedule import local_clock as convert_to_local_time
 
         # Get timezone offsets and convert times to local BEFORE using them
         orig_timezone = get_text('times/orig_timezone')  # e.g., -4
         dest_timezone = get_text('times/dest_timezone')  # e.g., -5
 
         # Convert times to local
-        sched_out_local = convert_to_local_time(sched_out_fmt, int(orig_timezone))
-        sched_in_local = convert_to_local_time(sched_in_fmt, int(dest_timezone))
-        est_out_local = convert_to_local_time(est_out_hhmm, int(orig_timezone))
-        est_in_local = convert_to_local_time(est_in_fmt, int(dest_timezone))
+        sched_out_local = convert_to_local_time(sched_out_fmt, orig_timezone)
+        sched_in_local = convert_to_local_time(sched_in_fmt, dest_timezone)
+        est_out_local = convert_to_local_time(est_out_hhmm, orig_timezone)
+        est_in_local = convert_to_local_time(est_in_fmt, dest_timezone)
 
         header_line = "       TXO   AIR   TXI  TOTAL    DEP GMT/LCL  ARR GMT/LCL"
         line_skdblk = (
@@ -5264,7 +5266,7 @@ def write_takeoff_performance_string(flight_info, valid_runways, anti_ice_on,
                 else:
                     if at_numeric is not None and effective_thrust is not None:
                         reduced_n1_data = get_reduced_thrust_n1(
-                            icaocode, effective_thrust, int(at_numeric), alt_val
+                            icaocode, effective_thrust, int(at_numeric), alt_val, oat=temp
                         )
                         if reduced_n1_data and 'n1' in reduced_n1_data:
                             thr_display = str(reduced_n1_data['n1'])
@@ -5672,6 +5674,8 @@ def write_takeoff_performance_string(flight_info, valid_runways, anti_ice_on,
 
             output += "END\n"
 
+        from takeoff_payload import capture
+        capture(locals())
         return output
 
     except Exception as e:

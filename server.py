@@ -14,6 +14,7 @@ call to /generate. See build_leg_from_sources() below for the seam.
 """
 
 import base64
+import hashlib
 import copy
 import csv
 import html
@@ -29,24 +30,33 @@ from datetime import datetime, timedelta, timezone
 
 import airportsdata
 import requests
-from flask import Flask, request, jsonify, Response, redirect, url_for
+from flask import Flask, request, jsonify, Response, redirect, url_for, send_from_directory, send_file, g
 from flask_login import LoginManager, current_user, login_user, logout_user
 from string import Template
 import aeroapi
 import delay_codes
+import fleet_catalog
+from aim_cg import build_a321_target
 import pairing_edit
 import pairing_engine
 import turn_times
 import pbs_build
+import schedule_source
+from flask import has_app_context
 import pbs_format
 import pbs_parser
+from eqp_codes import scheduling_eqp
+from nac_qualifications import can_cover, position
 import release_engine
+from dispatch_tps_override import (OverrideError, parse_many as parse_many_dispatch_tps_overrides,
+                                   parse as parse_dispatch_tps_override)
 from fos_pages import AIRLINE_IATA, synthesize_crew
 from models import (
     db, User, Leg, PbsImport, PairingPack, SignatureLog, ReleaseCache, TripCheckIn,
-    Document, DocumentAck, Message,
+    Document, DocumentAck, Message, ScheduleWorkbook,
 )
 import simbrief_ofp
+import loadplan_engine
 from security import init_security, safe_login_destination
 
 # ICAO -> IANA timezone name (e.g. "America/Phoenix"), used to convert a PBS
@@ -71,6 +81,18 @@ def _display_airline_iata(code):
     """
     code = (code or "").strip().upper()
     return AIRLINE_IATA.get(code, code)
+
+
+def _fleet_operator_code(record):
+    """Resolve a roster operator without confusing IATA and ICAO labels."""
+    for raw in (record.get("airline_icao"), record.get("airline_iata")):
+        code = (raw or "").strip().upper()
+        if code in fleet_catalog.SUPPORTED_OPERATORS:
+            return code
+        mapped = _IATA_TO_ICAO.get(code, code)
+        if mapped in fleet_catalog.SUPPORTED_OPERATORS:
+            return mapped
+    return ""
 
 # PBS station codes are 3-letter IATA (e.g. LAX); SimBrief's orig/dest params
 # need the 4-letter ICAO identifier instead. Lazily built from OurAirports'
@@ -159,6 +181,52 @@ def _airport_icao(code):
     return found or _bundled_iata_to_icao_airports().get(code, code)
 
 
+RELEASE_RETENTION_DAYS = 30
+
+
+def _release_identity(leg_data):
+    """What makes a cached release belong to a leg: the flight it is for.
+
+    Deliberately NOT the whole leg record. Estimates, gates, signatures and
+    turn times all move during normal use without making a generated release
+    wrong, so keying on the record as a whole threw releases away constantly.
+    These four fields are what the release is built from and what
+    _ofp_is_this_leg() matches an OFP against.
+    """
+    leg_data = leg_data or {}
+    return (
+        (leg_data.get("flight_number") or "").strip().upper(),
+        _airport_icao(leg_data.get("origin") or ""),
+        _airport_icao(leg_data.get("destination") or ""),
+        (leg_data.get("dep_date") or "").strip(),
+    )
+
+
+def _prune_expired_releases():
+    """Drop this pilot's cached releases older than the retention window.
+
+    Retention is a FLOOR, not an expiry applied at read time: a release
+    inside the window must never disappear, so nothing here filters what a
+    lookup returns. It only clears rows that are genuinely past the window,
+    and only for this user. Any failure is swallowed — housekeeping must
+    never be the reason a release generation fails.
+    """
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=RELEASE_RETENTION_DAYS)
+        stale = (ReleaseCache.query
+                 .join(Leg, Leg.id == ReleaseCache.leg_id)
+                 .filter(Leg.user_id == current_user.id)
+                 .filter(ReleaseCache.generated_at < cutoff)
+                 .all())
+        for row in stale:
+            db.session.delete(row)
+        if stale:
+            LOG.info(f"[RELEASE] pruned {len(stale)} cached release(s) older than "
+                     f"{RELEASE_RETENTION_DAYS} days")
+    except Exception as exc:
+        LOG.warning(f"Release retention prune skipped: {type(exc).__name__}")
+
+
 def _airport_iata(code):
     """Pilot-facing three-letter station code from IATA or ICAO input."""
     code = (code or "").strip().upper()
@@ -222,14 +290,15 @@ _FLEET_TYPE_ICAO = {
     # engine/winglet sub-variants, which the ICAO type code doesn't
     # distinguish. Worth knowing if SimBrief airframe selection ever needs
     # to tell a CFM56 A320 from a V2500 one: that detail is lost here.
-    "320S": "A320", "F320": "A320", "H205": "A320",
+    "320S": "A320", "F320": "A320", "H205": "A320", "H320": "A320",
     "320N": "A20N",
     "321F": "A321", "321K": "A321", "321R": "A321", "321T": "A321",
     "F321": "A321",
     "321E": "A21N", "321L": "A21N", "321N": "A21N", "321X": "A21N",
-    "330N": "A339",
+    "330N": "A339", "339N": "A339",
     "738K": "B738", "738R": "B738",
     "738M": "B38M",
+    "772E": "B772", "S80": "MD80",
     "E4X": "E45X",
     "EMJ": "E145", "ERD": "E145",
 }
@@ -238,6 +307,27 @@ _FLEET_TYPE_ICAO = {
 def _fleet_type_icao(code):
     code = (code or "").strip().upper()
     return _FLEET_TYPE_ICAO.get(code, code)
+
+
+_CABIN_ZONE_EJET_TYPES = {
+    "E170", "E70L", "E70S", "E70W",
+    "E175", "E75L", "E75S", "E75W", "E17X",
+    "E190", "E90L", "E90S", "E19X", "E290",
+    "E195", "E95L", "E95S", "E295",
+}
+
+
+def _cabin_zone_allowed(record, payload):
+    leg_aircraft = _fleet_type_icao(
+        record.get("fleet_type") or record.get("icaocode")
+        or record.get("pairing_fleet_type") or record.get("equipment_type")
+    )
+    # Older releases only have the aircraft stored on the leg.
+    release_aircraft = payload.get("release_aircraft_icao", leg_aircraft)
+    return (
+        (not leg_aircraft or leg_aircraft in _CABIN_ZONE_EJET_TYPES)
+        and release_aircraft in _CABIN_ZONE_EJET_TYPES
+    )
 
 
 def _minutes_late(sched, est):
@@ -266,43 +356,107 @@ def _minutes_late(sched, est):
 
 
 def _station_time_html(pairing_sched, current_sched, est):
-    """Overview's flight card, mobileCCI-style: the current known time in
-    front, the pairing's original published time struck through next to it
-    — but only when they actually differ. "Current known time" is a
-    priority chain, not just est: est_out/est_in (a live SimBrief estimate)
-    wins when present, otherwise current_sched (the generic sched_out/
-    sched_in — whichever source wrote it last, so it reflects a redispatch
-    even before SimBrief has a fresh estimate) wins over pairing_sched
-    (the ORIGINAL PBS-pairing time, frozen the moment it was imported —
-    see DEFAULT_LEG's pairing_sched_out/in comment). Getting this chain
-    wrong is what silently kept showing the original pre-delay time after
-    a redispatch: falling back straight to pairing_sched instead of
-    current_sched skipped right past a newly-generated OFP's own updated
-    schedule whenever it hadn't yet gotten a separate est_out."""
+    """Show the latest known time above the flight's scheduled time.
+
+    Use the pairing schedule only when the flight has no schedule of its own.
+    Estimates and recorded times never replace the small scheduled label.
+    """
     pairing_sched = (pairing_sched or "").strip()
     current_sched = (current_sched or "").strip()
     est = (est or "").strip()
+    # PBS/recovery estimates can use compact HHMM; compare the same clock
+    # representation for delay colour and the superseded schedule label.
+    def normalize(value):
+        return value[:2] + ":" + value[2:] if len(value) == 4 and value.isdigit() else value
+    pairing_sched, current_sched, est = map(normalize, (pairing_sched, current_sched, est))
     shown = est or current_sched or pairing_sched
     if not shown:
         return ""
-    minutes_late = _minutes_late(pairing_sched, shown) if (pairing_sched and shown) else None
+    scheduled = current_sched or pairing_sched
+    minutes_late = _minutes_late(scheduled, shown) if scheduled else None
     late = bool(minutes_late and minutes_late > 0)
     css_class = "est-time late" if late else "est-time"
     html_out = f'<span class="{css_class}">{html.escape(_clock_12h(shown))}</span>'
-    # Always render the second line when a pairing time exists — even when
-    # it matches (on time) — instead of only when it differs. A card that
-    # sometimes has one line and sometimes two threw off vertical alignment
-    # against neighboring cards; struck-through only applies when the two
-    # values actually diverge.
-    if pairing_sched:
-        superseded = " superseded" if shown != pairing_sched else ""
-        html_out += f'<span class="sched-time{superseded}">{html.escape(_clock_12h(pairing_sched))}</span>'
+    # Keep the scheduled line visible even when the flight is on time.
+    if scheduled:
+        superseded = " superseded" if shown != scheduled else ""
+        html_out += f'<span class="sched-time{superseded}">{html.escape(_clock_12h(scheduled))}</span>'
     return html_out
 
 
+def _recorded_arrival(record):
+    events = _history_oooi(record)
+    out, incoming = (_ffd_instant(events.get(key)) for key in ("out", "in"))
+    return incoming if out and incoming and incoming > out else None
+
+
+def _actual_station_clock(record, event, station):
+    from zoneinfo import ZoneInfo
+    stamp = (_recorded_arrival(record) if event == "in" else
+             _ffd_instant((record.get("actual_times") or {}).get(event)))
+    zone = (_AIRPORT_TZ.get(_airport_icao(record.get(station, ""))) or {}).get("tz")
+    return stamp.astimezone(ZoneInfo(zone)).strftime("%H:%M") if stamp and zone else None
+
+
+def _departure_time_html(record):
+    """Overview departure display, with recorded OUT as highest priority."""
+    pairing = record.get("pairing_sched_out") or record.get("sched_out")
+    shown = _actual_station_clock(record, "out", "origin") or record.get("actual_out_local") or record.get("est_out")
+    output = _station_time_html(pairing, record.get("sched_out"), shown)
+    if not record.get("actual_out_local") and record.get("auto_turn"):
+        reason = record["auto_turn"].get(
+            "turn_reason", "30-minute turn after inbound")
+        output += ('<small style="display:block;color:var(--label);font-size:11px;">'
+                   + html.escape(reason) + '</small>')
+    return output
+
+
+def _arrival_card_date(record):
+    """Date at the destination for the arrival currently shown on the card."""
+    from zoneinfo import ZoneInfo
+    try:
+        destination = ZoneInfo(_AIRPORT_TZ[_airport_icao(record.get("destination", ""))]["tz"])
+        events = record.get("actual_times") or record.get("completed_flight") or {}
+        incoming = _recorded_arrival(record)
+        if incoming:
+            return incoming.astimezone(destination).strftime("%m/%d/%y")
+        shown = record.get("actual_arrival_projection_local") or record.get("est_in")
+        if not shown:
+            return record.get("arr_date") or ""
+        origin = ZoneInfo(_AIRPORT_TZ[_airport_icao(record.get("origin", ""))]["tz"])
+        out = _ffd_instant(events.get("out"))
+        if not out:
+            date = datetime.strptime(record.get("dep_date") or "", "%m/%d/%y")
+            dep = turn_times.minutes(record.get("est_out") or record.get("sched_out"))
+            if dep is None:
+                return record.get("arr_date") or ""
+            out = (date + timedelta(minutes=dep)).replace(tzinfo=origin)
+            out += timedelta(days=(date.date()-out.astimezone(timezone.utc).date()).days)
+            out += timedelta(days=(record.get("auto_turn") or {}).get("departure_day_offset", 0))
+        minutes = turn_times.minutes(shown)
+        arrival = out.astimezone(destination).replace(hour=minutes//60, minute=minutes%60, second=0, microsecond=0)
+        if arrival.astimezone(timezone.utc) < out.astimezone(timezone.utc):
+            arrival += timedelta(days=1)
+        return arrival.strftime("%m/%d/%y")
+    except (KeyError, ValueError, TypeError):
+        return record.get("arr_date") or ""
+
+
+def _arrival_time_html(record):
+    """Overview arrival display, with an OUT-based projection first."""
+    current = record.get("sched_in") or record.get("arr_local") or ""
+    if len(current) == 4 and current.isdigit():
+        current = current[:2] + ":" + current[2:]
+    pairing = record.get("pairing_sched_in") or current
+    shown = _actual_station_clock(record, "in", "destination") or record.get("actual_arrival_projection_local") or record.get("est_in")
+    return _station_time_html(pairing, current, shown)
+
+
 def _clock_12h(value):
-    """Convert an HH:MM flight-card clock to MobileCCI's h:MM AM/PM."""
+    """Convert an HH:MM or HHMM flight-card clock to h:MM AM/PM."""
     value = (value or "").strip()
+    if len(value) == 4 and value.isdigit():
+        value = value[:2] + ":" + value[2:]
     try:
         hour, minute = (int(part) for part in value.split(":"))
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
@@ -350,11 +504,22 @@ LOG = logging.getLogger(__name__)
 
 
 def _resolve_app_version():
-    """Short git commit hash for whatever's actually running — Railway sets
-    RAILWAY_GIT_COMMIT_SHA on every deploy automatically, so this updates
-    itself with no manual bump. Falls back to asking git directly for local
-    dev, where that env var isn't set. Git archives carry the revision in
-    .build-revision so direct Railway uploads retain the same version."""
+    """Release label or short commit hash for whatever is actually running.
+
+    Git-backed Railway deploys still identify themselves by commit. A direct
+    archive overlay has no new commit SHA, so it may carry a short, explicit
+    `.release-version` label rather than misleadingly displaying the base
+    archive's older revision.
+    """
+    release_label = os.environ.get("FOS_RELEASE_VERSION", "").strip()
+    if not release_label:
+        try:
+            with open(os.path.join(os.path.dirname(__file__), ".release-version"), encoding="ascii") as f:
+                release_label = f.read().strip()
+        except (OSError, UnicodeError):
+            release_label = ""
+    if re.fullmatch(r"[A-Za-z0-9._-]{1,32}", release_label):
+        return release_label
     sha = os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")
     if not sha:
         try:
@@ -529,7 +694,7 @@ with app.app_context():
 # Auth — this is a personal/crew tool, not a public site, so the whole app
 # sits behind a login rather than decorating each of the ~18 routes below.
 # ---------------------------------------------------------------------------
-_PUBLIC_ENDPOINTS = {"login", "register", "health", "static"}
+_PUBLIC_ENDPOINTS = {"login", "register", "health", "static", "plugin_load_target", "aircraft_exchange.exchange", "aircraft_exchange.login_token", "aircraft_exchange.device"}
 
 
 # How stale users.last_seen is allowed to get before a request rewrites it.
@@ -569,7 +734,7 @@ def _require_login():
     # expects JSON — only the full-page GETs (opening a URL directly) should
     # redirect; POST/etc (all the in-app API calls) get a plain 401 instead.
     if request.method == "GET":
-        return redirect(url_for("login", next=request.path))
+        return redirect(url_for("login", next=request.full_path.rstrip("?")))
     return jsonify({"error": "login required"}), 401
 
 
@@ -684,7 +849,7 @@ if (window.matchMedia) {
   .msg{margin-top:8px;font-size:13px;color:var(--red);}
   .switch{margin-top:14px;font-size:13px;color:var(--value);}
   .switch a{color:var(--blue);}
-</style></head><body>
+</style><link rel="stylesheet" href="/static/overview.css?v=17"></head><body class="auth">
 <h1>$title</h1>
 <div class="panel">
   <form method="POST">
@@ -755,16 +920,13 @@ def logout():
 
 DEFAULT_LEG = {
     "seq": "", "date": "", "base": "", "flight_number": "", "origin": "", "destination": "",
-    "route": "", "dep_date": "", "arr_date": "", "sched_out": "", "sched_in": "",
-    # pairing_sched_out/in are the PBS pairing's own published times — set
-    # only by pbs_leg_to_fos_leg, never by SimBrief. sched_out/sched_in get
-    # written by both sources, so once a SimBrief generate merges onto a
-    # PBS-sourced leg (see _store_leg/_find), SimBrief's own self-reported
-    # "sched_out" silently wins and the on-time comparison in
-    # _station_time_html ends up checking SimBrief's estimate against
-    # SimBrief's own schedule — never actually catching a real delay
-    # against what was published. Keeping the pairing's time in a separate,
-    # SimBrief-untouched field is what render_fos_html now compares against.
+    "route": "", "foreflight_route": "", "dep_date": "", "arr_date": "",
+    "sched_out": "", "sched_in": "",
+    "cruise_tas": "", "avg_fuel_flow": "", "fuel_flow_units": "",
+    "cruise_altitude": "", "etd_zulu": "",
+    # Published pairing clocks are immutable across delays and redispatch.
+    # _store_leg keeps sched_out/in aligned with these baselines and places
+    # SimBrief's updated dispatch clocks in est_out/in.
     "pairing_sched_out": "", "pairing_sched_in": "",
     "airline_iata": "", "airline_icao": "",
     "pending_date_slip": None,
@@ -773,7 +935,7 @@ DEFAULT_LEG = {
     # re-opening or regenerating a leg can repaint the panel from what is
     # already on file instead of spending another (paid) API call.
     "aero_suggestion": None,
-    "fleet_type": "", "equipment_type": "", "tail_number": "", "tail_routing": "",
+    "fleet_type": "", "pairing_fleet_type": "", "equipment_type": "", "tail_number": "", "tail_routing": "",
     "aircraft_name": "", "fin": "", "engines": "", "selcal": "", "seat_capacity": "",
     "oew": "", "max_zfw": "", "max_tow_struct": "", "max_ldw": "",
     "bookmarked_docs": [],
@@ -883,9 +1045,23 @@ def _find(flight_number, dep_date, origin=None, destination=None, seq=None, duty
     query = Leg.query.filter_by(user_id=current_user.id, flight_number=flight_number)
     def same_day(row):
         return duty_day is None or row.data.get("pbs_duty_day") in (None, duty_day)
-    exact = query.filter_by(dep_date=dep_date).first()
-    if exact and same_day(exact) and (not seq or not exact.data.get("seq") or exact.data.get("seq") == seq):
-        return exact
+    # There may be more than one same-number flight on the same date (even
+    # within one duty day). Checking only .first() here used to merge the
+    # second city pair into the first row and silently replace that leg.
+    # Treat the route as part of the identity whenever the caller supplied
+    # it, and inspect every exact-date candidate so an earlier unrelated row
+    # cannot hide the correct one later in the result set.
+    origin_icao = _airport_icao(origin) if origin else ""
+    dest_icao = _airport_icao(destination) if destination else ""
+    for exact in query.filter_by(dep_date=dep_date).all():
+        same_route = (
+            not origin or not destination
+            or (_airport_icao(exact.data.get("origin", "")) == origin_icao
+                and _airport_icao(exact.data.get("destination", "")) == dest_icao)
+        )
+        if same_route and same_day(exact) \
+                and (not seq or not exact.data.get("seq") or exact.data.get("seq") == seq or _retained_pairing_row(seq, exact)):
+            return exact
     if not origin or not destination:
         return None
     # origin/destination live inside the JSON data blob, not as real
@@ -901,18 +1077,18 @@ def _find(flight_number, dep_date, origin=None, destination=None, seq=None, duty
                 and _airport_icao(row.data.get("destination", "")) == dest_icao \
                 and _dates_match(row.dep_date, dep_date) \
                 and same_day(row) \
-                and (not seq or not row.data.get("seq") or row.data.get("seq") == seq):
+                and (not seq or not row.data.get("seq") or row.data.get("seq") == seq or _retained_pairing_row(seq, row)):
             return row
     return None
 
 
 def _get_leg_row(leg_id):
-    return Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+    row = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+    return _fill_simbrief_departure_date(row)
 
 
 def _get_leg(leg_id):
-    """Plain dict (with "id") for a read-only route — see _get_leg_row for
-    routes that need to mutate it."""
+    """Plain owned record, after filling a missing matching SimBrief date."""
     row = _get_leg_row(leg_id)
     return {**row.data, "id": row.id} if row else None
 
@@ -968,7 +1144,39 @@ def _recovery_route_data(seq):
     base, _, qualification = fleet.partition("/")
     if base in {"320", "737"}:
         fleet = base + "/D" + ("," + base + "/I" if qualification == "I" else "")
-    return pairing_engine.get_route_data(fleet=fleet, opr=opr)
+    network, ap = pairing_engine.get_route_data(fleet=fleet, opr=opr)
+    if current_user and current_user.is_authenticated:
+        def qualified(value):
+            value = str(value or '').upper().replace(' ', '')
+            if '/' not in value and len(value) > 1 and value[-1] in 'DI':
+                value = value[:-1] + '/' + value[-1]
+            if value in {'320', '737'}:
+                value += '/D'
+            return value
+        allowed = {qualified(value) for value in fleet.split(',')}
+        donors = []
+        for other in _pbs_sequences():
+            if str(other.get('seq')) == str(seq.get('seq')):
+                continue
+            other_meta = _seq_pack_meta(other)
+            other_fleet = qualified(other_meta.get('fleet'))
+            if other_meta.get('operator', '').upper() == opr and other_fleet in allowed:
+                donors.append((other, other_fleet, opr, other_meta.get('base') or ''))
+        aliases = allowed | {value.replace('/', '') for value in allowed}
+        aliases |= {value.split('/')[0] for value in allowed
+                    if value in {'320/D', '737/D'}}
+        packs = (PairingPack.query.filter_by(opr=opr)
+                 .filter(PairingPack.fleet.in_(sorted(aliases)))
+                 .order_by(PairingPack.id).all())
+        for pack in packs:
+            pack_fleet = qualified(pack.fleet)
+            if pack_fleet in allowed:
+                donors.extend((other, pack_fleet, opr, pack.base)
+                              for other in (pack.sequences or [])
+                              if str(other.get('seq')) != str(seq.get('seq')))
+        network = pairing_edit.add_pairing_flights(network, ap, donors)
+    assigned_fleet = base + ('/' + qualification if qualification else '')
+    return pairing_edit.with_pairing_legs(seq, ap, network, assigned_fleet, opr), ap
 
 
 def _pairing_baseline_for_leg(leg):
@@ -1053,15 +1261,73 @@ def _cached_ofp_fields(simbrief_user):
     return fields
 
 
+_simbrief_date_failures = {}
+
+
+def _fill_simbrief_departure_date(row):
+    """Give an undated owned pairing flight its matching SimBrief date."""
+    if row is None or (row.data or {}).get('dep_date'):
+        return row
+    user = str(current_user.default_simbrief_user or '').strip()
+    if not user or time.monotonic() < _simbrief_date_failures.get(user, 0):
+        return row
+    record = row.data or {}
+    try:
+        fields = _cached_ofp_fields(user) or {}
+    except Exception:
+        _simbrief_date_failures[user] = time.monotonic() + _OFP_CACHE_TTL
+        return row
+    number = lambda value: str(value or '').strip().lstrip('0') or '0'
+    if (not record.get('flight_number') or not record.get('origin') or not record.get('destination')
+            or number(fields.get('flight_number')) != number(record['flight_number'])
+            or _airport_icao(fields.get('origin')) != _airport_icao(record['origin'])
+            or _airport_icao(fields.get('destination')) != _airport_icao(record['destination'])):
+        return row
+    raw = str(fields.get('dep_date') or '').strip()
+    for fmt in ('%m/%d/%y', '%Y-%m-%d', '%m/%d/%Y'):
+        try:
+            departure = datetime.strptime(raw, fmt).strftime('%m/%d/%y')
+            break
+        except ValueError:
+            continue
+    else:
+        return row
+    row.data = {**record, 'dep_date': departure, 'date': departure,
+                'departure_date_source': 'simbrief'}
+    row.dep_date = departure
+    db.session.commit()
+    return row
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
-def _store_leg(leg):
+def _keep_published_schedule(record, previous=None):
+    """A redispatch updates estimates; it never replaces the schedule."""
+    previous = previous or {}
+    for scheduled, pairing, estimated in (
+        ("sched_out", "pairing_sched_out", "est_out"),
+        ("sched_in", "pairing_sched_in", "est_in"),
+    ):
+        baseline = previous.get(pairing) or record.get(pairing) or previous.get(scheduled)
+        if baseline:
+            # Some OFPs supply only scheduled clocks for the new dispatch.
+            if not record.get(estimated):
+                record[estimated] = record.get(scheduled) or baseline
+            record[scheduled] = baseline
+            if previous.get(pairing):
+                record[pairing] = previous[pairing]
+
+
+def _store_leg(leg, *, new_leg=False, existing=None):
     """Shared by /generate and the PBS import path: dedupe-or-insert + archive."""
     leg = {**DEFAULT_LEG, **leg}
     leg.pop("id", None)
-    existing = _find(leg.get("flight_number"), leg.get("dep_date"), leg.get("origin"), leg.get("destination"), leg.get("seq"), leg.get("pbs_duty_day"))
+    if existing is None and not new_leg:
+        existing = _find(leg.get("flight_number"), leg.get("dep_date"), leg.get("origin"),
+                         leg.get("destination"), leg.get("seq"), leg.get("pbs_duty_day"))
     if existing:
+        _keep_published_schedule(leg, existing.data)
         # Merge, don't overwrite: neither a PBS re-import nor a SimBrief
         # regenerate carries every field the other source does (PBS has
         # seq/position/hotel/gates-from-AeroAPI; SimBrief has tail/crew/
@@ -1085,8 +1351,12 @@ def _store_leg(leg):
         # existing.data's own value for a False leg.get() and never let a
         # fresh sign-in actually clear an old one, which is fine, but was
         # already explicit here before the refactor — kept explicit).
+        if "ofp_est_out_utc" in leg or "ofp_est_in_utc" in leg:
+            for key in ("ofp_est_out_utc", "ofp_est_in_utc"):
+                merged[key] = leg.get(key, "")
         merged["signed_in"] = existing.data.get("signed_in") or leg.get("signed_in", False)
         merged["fit_for_duty"] = existing.data.get("fit_for_duty") or leg.get("fit_for_duty", False)
+        _keep_published_schedule(merged, existing.data)
         # A genuine date slip: this merge just moved dep_date off whatever
         # it was a moment ago (both sides real dates, not "" -> a date,
         # which is just the leg's first-ever date assignment, not a
@@ -1101,8 +1371,11 @@ def _store_leg(leg):
         if old_dep_date and new_dep_date and old_dep_date != new_dep_date:
             merged["pending_date_slip"] = {
                 "old_dep_date": old_dep_date, "new_dep_date": new_dep_date,
-                "new_sched_out": merged.get("sched_out", ""), "new_sched_in": merged.get("sched_in", ""),
+                "new_sched_out": merged.get("est_out", ""), "new_sched_in": merged.get("est_in", ""),
             }
+        if existing.data.get("seq") != merged.get("seq") and _retained_pairing_row(merged.get("seq"), existing):
+            merged["seq"] = existing.data["seq"]
+        _release_identity_before = _release_identity(existing.data)
         existing.data = merged
         existing.flight_number = merged.get("flight_number")
         existing.dep_date = merged.get("dep_date")
@@ -1110,15 +1383,27 @@ def _store_leg(leg):
         # PBS-sourced legs always start with dep_date="" (a bid pack is a
         # schedule pattern, never a real calendar date — see
         # pbs_leg_to_fos_leg), so two genuinely different pairings sharing a
-        # flight number dedupe onto this same row via _find() above. Its
-        # cached release (keyed only on leg id) belongs to whatever content
-        # was here before this overwrite — stale now, not just for this
-        # flight_number/dep_date collision case but any time a leg's
-        # content changes under an existing id.
-        cached = ReleaseCache.query.filter_by(leg_id=row.id).first()
-        if cached:
-            db.session.delete(cached)
+        # flight number dedupe onto this same row via _find() above, and the
+        # cached release (keyed only on leg id) would then belong to the
+        # wrong flight.
+        #
+        # Scoped to a change of IDENTITY. This used to drop the cache on every
+        # regeneration, so a release vanished as soon as the leg was rebuilt
+        # for any reason at all — opening the flight on a second device, or
+        # Pick Up re-caching the whole sequence — even though the flight was
+        # unchanged. Identity is what the release is actually built from and
+        # what _ofp_is_this_leg() checks; a different flight number, city pair
+        # or date means a different flight and a genuinely stale release,
+        # while a refreshed estimate or a signature does not.
+        if _release_identity(merged) != _release_identity_before:
+            cached = ReleaseCache.query.filter_by(leg_id=row.id).first()
+            if cached:
+                LOG.info(f"[RELEASE] leg {row.id} changed flight identity "
+                         f"{_release_identity_before} -> {_release_identity(merged)}; "
+                         f"dropping its cached release")
+                db.session.delete(cached)
     else:
+        _keep_published_schedule(leg)
         row = Leg(
             user_id=current_user.id, flight_number=leg.get("flight_number"),
             dep_date=leg.get("dep_date"), data=leg,
@@ -1129,6 +1414,53 @@ def _store_leg(leg):
     _refresh_turn_estimates(row.data.get("seq"))
     db.session.commit()
     return {**row.data, "id": row.id}
+
+
+@app.route("/fleet/catalog")
+def fleet_catalog_api():
+    operator = (request.args.get("operator") or "NAC").strip().upper()
+    if operator not in fleet_catalog.SUPPORTED_OPERATORS:
+        return jsonify({"error": "fleet directory is available for NAC and EMY"}), 400
+    query = (request.args.get("q") or "").strip()
+    fleet_code = (request.args.get("fleet_code") or "").strip().upper()
+    if fleet_code:
+        items = fleet_catalog.aircraft_for_fleet(operator, fleet_code)
+        mode = "aircraft"
+    else:
+        items = fleet_catalog.search(operator, query) if query else fleet_catalog.groups(operator)
+        mode = "aircraft" if query else "groups"
+    return jsonify({
+        "operator": operator,
+        "mode": mode,
+        "fleet_code": fleet_code,
+        "items": items,
+    })
+
+
+@app.route("/fleet/match")
+def fleet_match_api():
+    operator = (request.args.get("operator") or "").strip().upper()
+    match = fleet_catalog.match_aircraft(
+        operator,
+        fin=request.args.get("fin") or "",
+        registration=request.args.get("registration") or "",
+        fleet_code=request.args.get("fleet_code") or "",
+        icao_type=request.args.get("icao_type") or "",
+    )
+    if not match:
+        return jsonify({"error": "No NAC/EMY fleet record matched this aircraft."}), 404
+    match = dict(match)
+    if request.args.get("selcal_code"):
+        match["selcal_code"] = (request.args.get("selcal_code") or "").strip().upper()
+    return jsonify(match)
+
+
+@app.route("/fleet/images/<path:filename>")
+def fleet_image(filename):
+    allowed = fleet_catalog.allowed_image(filename)
+    if not allowed:
+        return Response(status=404)
+    return send_from_directory(fleet_catalog.FLEET_DIR, allowed, conditional=True)
 
 
 @app.route("/generate", methods=["POST"])
@@ -1152,6 +1484,7 @@ def generate():
     ofp_error = leg.pop("_ofp_error", None)
     if ofp_error and not leg.get("flight_number"):
         return jsonify({"error": f"couldn't load SimBrief OFP: {ofp_error}"}), 502
+    standalone = None
     if carry_from:
         try:
             src_row = _get_leg_row(int(carry_from))
@@ -1173,12 +1506,17 @@ def generate():
             and _airport_icao(src_row.data.get("origin", "")) == _airport_icao(leg.get("origin", ""))
             and _airport_icao(src_row.data.get("destination", "")) == _airport_icao(leg.get("destination", ""))
         ):
+            if (src_row.data.get("standalone_flight")
+                    and _dates_match(src_row.dep_date, leg.get("dep_date"))
+                    and _display_airline_iata(src_row.data.get("airline_iata") or src_row.data.get("airline_icao"))
+                    in ("", _display_airline_iata(leg.get("airline_iata") or leg.get("airline_icao")))):
+                standalone = src_row
             for key in (
                 "seq", "position", "base", "duty_time", "ground_time",
                 "hotel_details", "limo_details", "dep_gate", "arr_gate",
                 "aero_suggestion",
                 "bookmarked_docs", "signed_in", "fit_for_duty",
-                "pairing_sched_out", "pairing_sched_in",
+                "pairing_sched_out", "pairing_sched_in", "pairing_fleet_type",
                 "pbs_duty_day", "pbs_leg_index", "ffd_first_signed_at",
             ):
                 if src_row.data.get(key) and not leg.get(key):
@@ -1189,7 +1527,7 @@ def generate():
     # up in the pilot's own sequences instead — a re-imported leg belongs to
     # its trip just as much as a freshly generated one does, and the OFP it
     # was rebuilt from has no field that could say so.
-    if from_simbrief and not leg.get("seq"):
+    if from_simbrief and not standalone and not leg.get("seq"):
         pairing = _pairing_baseline_for_leg(leg)
         if pairing:
             # Only the fields a pairing owns and a SimBrief OFP has no
@@ -1199,14 +1537,84 @@ def generate():
             # sources describe (times, tail, load, fleet) is left to SimBrief:
             # it's the fresher one, and having it is why the pilot re-imported.
             for key in (
-                "seq", "position", "base", "airline_iata", "equipment_type",
+                "seq", "position", "base", "airline_iata", "equipment_type", "pairing_fleet_type",
                 "duty_time", "ground_time", "mot", "hotel_details", "limo_details",
                 "pairing_sched_out", "pairing_sched_in",
             ):
                 if pairing.get(key) and not leg.get(key):
                     leg[key] = pairing[key]
-    record = _store_leg(leg)
+    record = _store_leg(leg, existing=standalone)
     return jsonify({"fos_url": f"/fos/{record['id']}", "id": record["id"]})
+
+
+# ---------------------------------------------------------------------------
+# Standalone flights
+# ---------------------------------------------------------------------------
+@app.post("/flights/standalone")
+def create_standalone_flight():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="Enter the flight details."), 400
+
+    def field(key):
+        value = body.get(key)
+        return value.strip().upper() if isinstance(value, str) else ""
+
+    origin, destination = field("origin"), field("destination")
+    flight_number, airline = field("flight_number"), field("airline")
+    fleet_type, tail = field("fleet_type"), field("tail_number")
+    clock, date = field("sched_out"), field("dep_date")
+    route = " ".join(field("route").split())
+    if not all(re.fullmatch(r"[A-Z0-9]{3,4}", code) for code in (origin, destination)):
+        return jsonify(error="Enter a three-letter IATA or four-character ICAO airport code."), 400
+
+    def resolve_airport(code):
+        if len(code) == 4:
+            return code
+        return _bundled_iata_to_icao_airports().get(code) or _airport_icao(code)
+
+    origin, destination = resolve_airport(origin), resolve_airport(destination)
+    if len(origin) != 4 or len(destination) != 4:
+        return jsonify(error="An airport could not be resolved. Try entering its ICAO code."), 400
+    if origin == destination:
+        return jsonify(error="Departure and arrival airports must be different."), 400
+    if not re.fullmatch(r"[0-9]{1,4}[A-Z]?", flight_number):
+        return jsonify(error="Enter a flight number with up to four digits and an optional suffix."), 400
+    if not re.fullmatch(r"[A-Z0-9]{2,4}", fleet_type):
+        return jsonify(error="Enter an aircraft type code such as MD11 or B738."), 400
+    if airline and not re.fullmatch(r"[A-Z0-9]{2,3}", airline):
+        return jsonify(error="Enter a two- or three-character airline code."), 400
+    if tail and not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,11}", tail):
+        return jsonify(error="Check the aircraft registration."), 400
+    if route and not re.fullmatch(r"[A-Z0-9 .+/\-]{1,1024}", route):
+        return jsonify(error="Check the route for unsupported characters."), 400
+    if clock and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+        return jsonify(error="Enter a valid local departure time."), 400
+    try:
+        if not re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}", date):
+            raise ValueError
+        dep_date = datetime.strptime(date, "%Y-%m-%d").strftime("%m/%d/%y")
+    except ValueError:
+        return jsonify(error="Enter a valid departure date."), 400
+
+    airline_key = "airline_icao" if len(airline) == 3 else "airline_iata"
+    candidates = Leg.query.filter_by(user_id=current_user.id, flight_number=flight_number,
+                                     dep_date=dep_date).all()
+    for row in candidates:
+        saved = row.data
+        saved_airline = _display_airline_iata(saved.get("airline_iata") or saved.get("airline_icao"))
+        if (not saved.get("seq") and _airport_icao(saved.get("origin")) == origin
+                and _airport_icao(saved.get("destination")) == destination
+                and saved_airline == _display_airline_iata(airline)):
+            current_user.current_leg_id = row.id
+            db.session.commit()
+            return jsonify(id=row.id, fos_url=f"/fos/{row.id}", existing=True)
+
+    record = _store_leg(dict(origin=origin, destination=destination, flight_number=flight_number,
+                             dep_date=dep_date, sched_out=clock, route=route, standalone_flight=True,
+                             fleet_type=fleet_type, tail_number=tail, **{airline_key: airline}),
+                        new_leg=True)
+    return jsonify(id=record["id"], fos_url=f"/fos/{record['id']}"), 201
 
 
 # ---------------------------------------------------------------------------
@@ -1219,6 +1627,8 @@ def import_pbs():
         return jsonify({"error": "empty body — POST the raw PBS bid-pack text"}), 400
     meta = pbs_parser.parse_pbs_meta(text)
     sequences = pbs_parser.parse_pbs(text)
+    if not sequences:
+        return jsonify(error="No pairings found. Upload or paste a PBS text export; your existing trips have been kept."), 400
     row = _pbs_row()
     if not row:
         row = PbsImport(user_id=current_user.id)
@@ -1301,12 +1711,15 @@ def _summarize_sequence(s):
     num_days = pbs_parser.sequence_calendar_days(s)
     return {
         "seq": s["seq"], "days": num_days,
+        "legs": sum(len(day["legs"]) for day in duty_days),
+        "start_date": s.get("start_date"),
         "positions": s["positions"], "ops_per_period": s["ops_per_period"],
         "report": first_day["report"],
         # Last day's release, alongside first day's report above — lets the
         # pairing list show "on duty from X to Y" without opening the detail
         # view for every candidate.
         "release": last_day["release"],
+        "release_day": pbs_parser.duty_release_calendar_day(last_day),
         "origin": first_leg["origin"] if first_leg else None,
         "final_destination": last_leg["destination"] if last_leg else None,
         "routing": _sequence_routing(s),
@@ -1331,7 +1744,7 @@ def _decorate_sequence(seq, operator_iata):
     # len(duty_days) (a 24+ hour layover can hide a whole dead day).
     out["days"] = pbs_parser.sequence_calendar_days(seq)
     out["duty_days"] = [
-        {**day, "legs": [
+        {**day, "release_day": pbs_parser.duty_release_calendar_day(day), "legs": [
             {
                 **leg,
                 "origin_icao": _airport_icao(leg["origin"]),
@@ -1342,6 +1755,10 @@ def _decorate_sequence(seq, operator_iata):
         ]}
         for day in seq["duty_days"]
     ]
+    if seq.get("start_date"):
+        start = datetime.strptime(seq["start_date"], "%Y-%m-%d").date()
+        for day in out["duty_days"]:
+            day["date"] = (start + timedelta(days=_trip_calendar_day(day) - 1)).isoformat()
     return out
 
 
@@ -1458,18 +1875,8 @@ def _layer_matches(seq, summary, properties):
     return True
 
 
-# One bid layer = an ORDERED STACK of individual criteria, matching how a
-# real PBS bid is built: each numbered layer states exactly one thing
-# ("Layer 1: 1 day", "Layer 2: min block 7 hours", "Layer 3: include STT",
-# "Layer 4: release before 2240"), rather than one flat form holding every
-# filter at once. A sequence must satisfy every layer to match; the layer
-# NUMBERING is what makes the stack readable and gives _layer_funnel()
-# somewhere meaningful to report "your bid got too narrow at Layer 3".
-#
-# Numeric fields carry an op (min/max/exact); the rest are their own field
-# types whose value shape is specific to them (a mode string, or a station
-# list). Legacy `properties`-dict layers keep working untouched — see
-# _layer_matches_any below for how the two coexist.
+# Each rule evaluates one field. Legacy rules without a separator use AND,
+# and properties-only bids continue to use the original flat filter.
 _CRITERION_VALUE_FOR = {
     "days": lambda seq, summary: summary["days"],
     "block": lambda seq, summary: _num_or_none(summary.get("block")) or 0.0,
@@ -1559,6 +1966,33 @@ def _criterion_matches(seq, summary, criterion):
         has_red_eye = _seq_has_red_eye(seq)
         return has_red_eye if mode == "only" else not has_red_eye
 
+    if field in {"qualification_held", "qualification_tag"}:
+        selected = value if isinstance(value, list) else ([value] if value else [])
+        if not selected:
+            return True
+        tags = summary.get("qualifications") or []
+        if field == "qualification_tag":
+            return bool(set(selected) & set(tags))
+        tier = summary.get("qualification_tier")
+        requirements = [*tags, *([tier] if tier else [])]
+        return bool(requirements and can_cover(requirements, selected))
+
+    if field in {"fleet_division", "qualification_path"}:
+        wanted = {str(code).replace(" ", "").upper() for code in (value or [])}
+        if field == "fleet_division":
+            return not wanted or "ALL" in wanted or summary.get("division_code") in wanted
+        tier = summary.get("qualification_tier")
+        available = {str(tier)} if tier else set()
+        available.update(f"{tier}>{tag}" for tag in summary.get("qualifications", []) if tier)
+        return not wanted or "ALL" in wanted or bool(available & wanted)
+
+    if field in {"division", "qualification"}:
+        wanted = {str(code).strip().upper() for code in (value or []) if str(code).strip()}
+        available = {summary.get(field)}
+        if field == "qualification":
+            available.update(str(code).upper() for code in seq.get("qualifications") or [])
+        return not wanted or bool(available & wanted)
+
     if field in _STATION_CRITERIA:
         wanted = {s.strip().upper() for s in (value or []) if s and s.strip()}
         if not wanted:
@@ -1598,8 +2032,28 @@ def _criterion_matches(seq, summary, criterion):
     return actual >= threshold
 
 
+def _criterion_is_active(criterion):
+    return criterion.get("value", True) not in (None, "", [], "any")
+
+
+def _criterion_groups(criteria):
+    """AND binds within each alternative. Incomplete rows add no constraint."""
+    group = []
+    for criterion in criteria or []:
+        if criterion.get("join") == "or" and group:
+            yield group
+            group = []
+        if _criterion_is_active(criterion):
+            group.append(criterion)
+    if group:
+        yield group
+
+
 def _criteria_matches(seq, summary, criteria):
-    return all(_criterion_matches(seq, summary, c) for c in (criteria or []))
+    groups = list(_criterion_groups(criteria))
+    return not groups or any(
+        all(_criterion_matches(seq, summary, c) for c in group) for group in groups
+    )
 
 
 def _layer_matches_any(seq, summary, layer_or_props):
@@ -1614,17 +2068,24 @@ def _layer_matches_any(seq, summary, layer_or_props):
 
 
 def _layer_funnel(sequences_by_pack, criteria):
-    """Per-layer match counts down the stack: how many survive Layer 1, then
-    Layers 1-2, then 1-3... The whole point of numbering the layers — it
-    shows exactly which layer took the bid from "plenty" to "nothing", which
-    a single final count never can."""
+    """Match counts for each prefix, reusing survivors within each alternative."""
     counts = []
-    for depth in range(1, len(criteria or []) + 1):
-        prefix = criteria[:depth]
-        counts.append(sum(
-            1 for seq, summary in sequences_by_pack
-            if _criteria_matches(seq, summary, prefix)
-        ))
+    candidates = list(enumerate(sequences_by_pack))
+    survivors = candidates
+    completed = set()
+    active = has_alternative = False
+    for criterion in criteria or []:
+        if criterion.get("join") == "or" and active:
+            has_alternative = True
+            completed.update(index for index, _ in survivors)
+            survivors = [(index, pair) for index, pair in candidates if index not in completed]
+            active = False
+        if _criterion_is_active(criterion):
+            survivors = [(index, (seq, summary)) for index, (seq, summary) in survivors
+                         if _criterion_matches(seq, summary, criterion)]
+            active = True
+        counts.append(len(completed) + (len(survivors) if active else 0)
+                      if has_alternative or active else len(candidates))
     return counts
 
 
@@ -1647,8 +2108,31 @@ def _packs_for_scope(opr, base, fleet):
     if base and base != ALL_SCOPE:
         q = q.filter_by(base=base.upper())
     if fleet and fleet != ALL_SCOPE:
-        q = q.filter_by(fleet=fleet.upper())
+        family, _, division = fleet.upper().partition("/")
+        if division in {"D", "I", ALL_SCOPE}:
+            eqp, _ = scheduling_eqp(family)
+            codes = []
+            for (code,) in q.with_entities(PairingPack.fleet).distinct():
+                code_eqp, code_division = scheduling_eqp(code)
+                if (family == ALL_SCOPE or eqp == code_eqp) and (division == ALL_SCOPE or division == code_division):
+                    codes.append(code)
+            q = q.filter(PairingPack.fleet.in_(codes))
+        else:
+            q = q.filter_by(fleet=fleet.upper())
     return q.all()
+
+
+def _bid_sequence_summary(seq, pack):
+    summary = _summarize_sequence(seq)
+    eqp, division = scheduling_eqp(pack.fleet)
+    package = position(pack.base, pack.fleet) if pack.opr.upper() == "NAC" else None
+    tags = list(dict.fromkeys(tag.upper() for tag in (seq.get("qualifications") or [])))
+    if pack.opr.upper() == "NAC" and "HND" in summary.get("routing", []) and "AP" not in tags:
+        tags.append("AP")
+    return {**summary, "opr": pack.opr, "base": pack.base, "fleet": pack.fleet,
+            "division": pack.opr.upper(), "qualification": division,
+            "eqp": eqp, "division_code": division, "qualification_tier": package[0] if package else None,
+            "qualifications": tags}
 
 
 def _scope_sequences(opr, base, fleet):
@@ -1656,10 +2140,15 @@ def _scope_sequences(opr, base, fleet):
     resolves to no packs at all. Summaries are built once here so a funnel
     pass (which re-tests the same sequences at every depth) never re-runs
     _summarize_sequence per layer."""
+    cache = g.setdefault("bid_scope_sequences", {})
+    key = (opr, base, fleet)
+    if key in cache:
+        return cache[key]
     packs = _packs_for_scope(opr, base, fleet)
     if not packs:
         return None
-    return [(s, _summarize_sequence(s)) for pack in packs for s in (pack.sequences or [])]
+    cache[key] = [(s, _bid_sequence_summary(s, pack)) for pack in packs for s in (pack.sequences or [])]
+    return cache[key]
 
 
 def _count_layer_matches(opr, base, fleet, layer_or_props):
@@ -1675,11 +2164,7 @@ def _count_layer_matches(opr, base, fleet, layer_or_props):
 
 @app.route("/pbs/layers/preview", methods=["POST"])
 def preview_bid_layer():
-    """Live count for the form, before a layer is saved. POST (not GET with
-    query params like the old flat-properties version) because a layer is
-    now an ordered list of criterion objects — a shape that doesn't survive
-    a query string cleanly. Returns the per-layer funnel alongside the final
-    count so the form can show exactly where the stack narrows to nothing."""
+    """Count matching pairings for each rule prefix in the unsaved bid."""
     body = request.get_json(silent=True) or {}
     opr = (body.get("opr") or "").strip().upper()
     base = (body.get("base") or "").strip().upper()
@@ -1690,17 +2175,23 @@ def preview_bid_layer():
     scoped = _scope_sequences(opr, base, fleet)
     if scoped is None:
         return jsonify({"error": "no pack found for that operator/base/fleet"}), 404
-    count = sum(1 for seq, summary in scoped if _criteria_matches(seq, summary, criteria))
+    funnel = _layer_funnel(scoped, criteria)
     return jsonify({
-        "count": count,
-        "funnel": _layer_funnel(scoped, criteria),
+        "count": funnel[-1] if funnel else len(scoped),
+        "funnel": funnel,
         "total_in_scope": len(scoped),
     })
 
 
 @app.route("/pbs/layers")
 def list_bid_layers():
-    layers = current_user.bid_layers or []
+    layers = [{**layer, "eqp": scheduling_eqp(layer["fleet"])[0],
+               "division": scheduling_eqp(layer["fleet"])[1]}
+              for layer in (current_user.bid_layers or [])]
+    # The navigation list should be available without scanning every bid
+    # pack. Exact live counts are still requested by legacy/API clients.
+    if request.args.get("counts") == "0":
+        return jsonify([{**layer, "count": None} for layer in layers])
     out = []
     for layer in layers:
         count = _count_layer_matches(layer["opr"], layer["base"], layer["fleet"], layer)
@@ -1787,7 +2278,7 @@ def delete_bid_layer(layer_id):
     return jsonify({"ok": True})
 
 
-_SORT_KEYS = {"seq", "days", "block", "tafb", "tpay", "report", "release", "dacv"}
+_SORT_KEYS = {"seq", "days", "block", "tafb", "tpay", "report", "release", "dacv", "legs"}
 
 
 def _sort_summaries(summaries, sort):
@@ -1816,26 +2307,13 @@ def list_bid_layer_pairings(layer_id):
     layer = _bid_layer(layer_id)
     if not layer:
         return jsonify({"error": "not found"}), 404
-    packs = _packs_for_scope(layer["opr"], layer["base"], layer["fleet"])
-    if not packs:
+    scoped = _scope_sequences(layer["opr"], layer["base"], layer["fleet"])
+    if scoped is None:
         return jsonify({"error": "no pack found for that operator/base/fleet"}), 404
-    # Search narrows the RESULTS, not the funnel: total_in_scope and the
-    # per-layer counts below still describe what the stack itself does, so
-    # typing in the box cannot make a layer look like it filters differently
-    # than it does.
     _q = request.args.get("q") or ""
-    matches, scoped = [], []
-    for pack in packs:
-        for s in (pack.sequences or []):
-            summary = _summarize_sequence(s)
-            scoped.append((s, summary))
-            if _layer_matches_any(s, summary, layer) and _sequence_matches_query(s, summary, _q):
-                # Tagged per-match rather than trusting the layer's own
-                # opr/base/fleet — those can be ALL_SCOPE, spanning
-                # several packs, so each result needs its own real pack
-                # identity for detail/promote navigation.
-                summary["opr"], summary["base"], summary["fleet"] = pack.opr, pack.base, pack.fleet
-                matches.append(summary)
+    matches = [summary for seq, summary in scoped
+               if _layer_matches_any(seq, summary, layer)
+               and _sequence_matches_query(seq, summary, _q)]
     matches = _sort_summaries(matches, request.args.get("sort"))
     return jsonify({
         "layer": layer,
@@ -2253,8 +2731,12 @@ def get_pbs_sequence(seq_number):
     projections = _refresh_turn_estimates(seq_number)
     db.session.commit()
     out = copy.deepcopy(out)
+    logged = _logged_pairing_positions(seq)
+    cutoff = max(logged) if logged else None
     for day in out.get("duty_days") or []:
         for index, leg in enumerate(day.get("legs") or []):
+            leg["logged"] = (day["duty_day"], index) in logged
+            leg["edit_locked"] = bool(cutoff and (day["duty_day"], index) <= cutoff)
             estimate = projections.get((day["duty_day"], index))
             if estimate:
                 leg.update(estimate)
@@ -2262,6 +2744,35 @@ def get_pbs_sequence(seq_number):
     checkin = TripCheckIn.query.filter_by(user_id=current_user.id, seq=seq_number).order_by(TripCheckIn.id.desc()).first()
     out["checked_in_at"] = checkin.signed_at if checkin and out["active"] else None
     return jsonify(out)
+
+
+def _block_arrival_delay(leg, data):
+    """Carry departure delay once, then add the flight's duration in UTC."""
+    from zoneinfo import ZoneInfo
+    dep, arr = turn_times.minutes(leg.get("dep_local")), turn_times.minutes(leg.get("arr_local"))
+    origin = (_AIRPORT_TZ.get(_airport_icao(leg.get("origin", ""))) or {}).get("tz")
+    destination = (_AIRPORT_TZ.get(_airport_icao(leg.get("destination", ""))) or {}).get("tz")
+    if dep is None or arr is None or not origin or not destination:
+        return None
+    try:
+        date = datetime.strptime(data.get("dep_date") or "", "%m/%d/%y")
+    except ValueError:
+        date = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    departure = (date + timedelta(minutes=dep)).replace(tzinfo=ZoneInfo(origin))
+    arrival = (date + timedelta(minutes=arr)).replace(tzinfo=ZoneInfo(destination))
+    scheduled_block = round((arrival.astimezone(timezone.utc)-departure.astimezone(timezone.utc)).total_seconds()/60) % 1440
+    # An OFP has dated estimates. Preserve their elapsed block across
+    # midnight when projecting the arrival from the current OUT.
+    ofp_out = _ffd_instant(data.get("ofp_est_out_utc"))
+    ofp_in = _ffd_instant(data.get("ofp_est_in_utc"))
+    block = round((ofp_in - ofp_out).total_seconds() / 60) if ofp_out and ofp_in and ofp_in > ofp_out else None
+    if not block:
+        block = turn_times.minutes(data.get("flight_time"))
+    if not block:
+        published = re.fullmatch(r"(\d+)\.([0-5]\d)", str(leg.get("block") or "").strip())
+        block = int(published[1])*60 + int(published[2]) if published else scheduled_block
+    delay = data.get("actual_departure_delay", turn_times.shift(leg.get("dep_local"), data.get("est_out") or data.get("sched_out") or leg.get("dep_local")))
+    return delay + block - scheduled_block
 
 
 def _refresh_turn_estimates(seq_number):
@@ -2285,33 +2796,67 @@ def _refresh_turn_estimates(seq_number):
                 if previous and data.get(key) == previous.get(key):
                     data[key] = previous.get("base_" + key, "")
             completed = data.get("completed_flight") or {}
-            actual = _ffd_instant(completed.get("in"))
-            tz = (_AIRPORT_TZ.get(_airport_icao(leg.get("destination", ""))) or {}).get("tz")
-            if actual and tz:
-                data["actual_arrival_local"] = actual.astimezone(ZoneInfo(tz)).strftime("%H%M")
-                # Despite their legacy names, dep_z/arr_z contain HOME-BASE
-                # clocks (DLCL/DHBT, ALCL/AHBT), not UTC. Build scheduled
-                # instants from station-local clocks and airport timezones.
-                dep_local = turn_times.minutes(leg.get("dep_local"))
-                arr_local = turn_times.minutes(leg.get("arr_local"))
-                origin_tz = (_AIRPORT_TZ.get(_airport_icao(leg.get("origin", ""))) or {}).get("tz")
-                actual_out = _ffd_instant(completed.get("out"))
-                if dep_local is not None and arr_local is not None and actual_out and origin_tz:
-                    baseline = actual_out.astimezone(ZoneInfo(origin_tz)).replace(hour=0, minute=0, second=0, microsecond=0)
-                    planned_out = (baseline + timedelta(minutes=dep_local)).astimezone(timezone.utc)
-                    try:
-                        scheduled_date = datetime.strptime(data.get("dep_date") or "", "%m/%d/%y").date()
-                        baseline += timedelta(days=(scheduled_date-planned_out.date()).days)
-                    except ValueError:
-                        if planned_out - actual_out > timedelta(hours=12):
-                            baseline -= timedelta(days=1)
-                    planned_out = (baseline + timedelta(minutes=dep_local)).astimezone(timezone.utc)
-                    arrival_date = planned_out.astimezone(ZoneInfo(tz)).replace(hour=0, minute=0, second=0, microsecond=0)
-                    planned_in = (arrival_date + timedelta(minutes=arr_local)).astimezone(timezone.utc)
-                    if planned_in < planned_out:
-                        planned_in = (arrival_date + timedelta(days=1, minutes=arr_local)).astimezone(timezone.utc)
-                    data["actual_departure_delay"] = round((actual_out-planned_out).total_seconds()/60)
-                    data["actual_arrival_delay"] = round((actual-planned_in).total_seconds()/60)
+            actual_times = data.get("actual_times") or {}
+            actual_out = _ffd_instant(actual_times.get("out") or completed.get("out"))
+            actual_in = _recorded_arrival(data)
+            if not actual_in:
+                data.pop("completed_flight", None)
+                completed = {}
+            destination_tz = (_AIRPORT_TZ.get(
+                _airport_icao(leg.get("destination", ""))) or {}).get("tz")
+            origin_tz = (_AIRPORT_TZ.get(
+                _airport_icao(leg.get("origin", ""))) or {}).get("tz")
+            dep_local = turn_times.minutes(leg.get("dep_local"))
+            arr_local = turn_times.minutes(leg.get("arr_local"))
+            if actual_in and destination_tz:
+                data["actual_arrival_local"] = actual_in.astimezone(
+                    ZoneInfo(destination_tz)).strftime("%H%M")
+            else:
+                data.pop("actual_arrival_local", None)
+
+            # OUT is operational as soon as it is entered; it must not wait
+            # for an IN time before delaying this flight and its connections.
+            # Despite their legacy names, dep_z/arr_z contain HOME-BASE clocks,
+            # so scheduled instants are built from station-local clocks.
+            if dep_local is not None and actual_out and origin_tz:
+                baseline = actual_out.astimezone(ZoneInfo(origin_tz)).replace(
+                    hour=0, minute=0, second=0, microsecond=0)
+                planned_out = (baseline + timedelta(
+                    minutes=dep_local)).astimezone(timezone.utc)
+                try:
+                    scheduled_date = datetime.strptime(
+                        data.get("dep_date") or "", "%m/%d/%y").date()
+                    baseline += timedelta(
+                        days=(scheduled_date-planned_out.date()).days)
+                except ValueError:
+                    if planned_out - actual_out > timedelta(hours=12):
+                        baseline -= timedelta(days=1)
+                planned_out = (baseline + timedelta(
+                    minutes=dep_local)).astimezone(timezone.utc)
+                departure_delay = round(
+                    (actual_out-planned_out).total_seconds()/60)
+                data["actual_departure_delay"] = departure_delay
+
+                if arr_local is not None:
+                    if actual_in and destination_tz:
+                        arrival_date = planned_out.astimezone(
+                            ZoneInfo(destination_tz)).replace(
+                                hour=0, minute=0, second=0, microsecond=0)
+                        planned_in = (arrival_date + timedelta(
+                            minutes=arr_local)).astimezone(timezone.utc)
+                        if planned_in < planned_out:
+                            planned_in = (arrival_date + timedelta(
+                                days=1, minutes=arr_local)).astimezone(timezone.utc)
+                        data["actual_arrival_delay"] = round(
+                            (actual_in-planned_in).total_seconds()/60)
+                    else:
+                        # Until IN is known, preserve the published block and
+                        # carry the observed OUT delay to estimated arrival.
+                        data["actual_arrival_delay"] = departure_delay
+            if not actual_in and not completed and (actual_out or data.get("est_out") or previous):
+                arrival_delay = _block_arrival_delay(leg, data)
+                if arrival_delay is not None:
+                    data["actual_arrival_delay"] = arrival_delay
             current[index], rows[index] = data, row
         all_current[day["duty_day"]], all_rows[day["duty_day"]] = current, rows
     projections = turn_times.project_sequence(seq.get("duty_days") or [], all_current,
@@ -2321,21 +2866,40 @@ def _refresh_turn_estimates(seq_number):
     for (day_number, index), estimate in projections.items():
         current, rows = all_current[day_number], all_rows[day_number]
         row = rows.get(index)
-        if row is None or current[index].get("completed_flight"):
+        current_data = current.get(index, {})
+        actual_times = current_data.get("actual_times") or {}
+        estimate["actual_out_recorded"] = bool(
+            _ffd_instant(actual_times.get("out")))
+        if row is None:
             continue
         data = dict(row.data)
+        if estimate["actual_out_recorded"]:
+            data["actual_out_local"] = estimate["est_out"]
+            data["actual_departure_delay"] = estimate["departure_delay_minutes"]
+            data["actual_arrival_projection_local"] = estimate["est_in"]
+        else:
+            data.pop("actual_out_local", None)
+            data.pop("actual_departure_delay", None)
+            data.pop("actual_arrival_projection_local", None)
+        if current_data.get("completed_flight"):
+            if data != row.data:
+                row.data = data
+                # Actual-time projections do not revise the issued paperwork.
+                # Preserve the DECS release/takeoff packet after completion.
+            continue
         previous = data.get("auto_turn")
         if estimate["turn_delay_minutes"]:
-            data["auto_turn"] = {**estimate, "base_est_out": current[index].get("est_out", ""),
-                                 "base_est_in": current[index].get("est_in", "")}
+            data["auto_turn"] = {**estimate, "base_est_out": current_data.get("est_out", ""),
+                                 "base_est_in": current_data.get("est_in", "")}
             data.update({key: estimate[key] for key in ("est_out", "est_in")})
         elif previous:
             data.pop("auto_turn", None)
-            data.update({key: current[index].get(key, "") for key in ("est_out", "est_in")})
+            data.update({key: current_data.get(key, "") for key in ("est_out", "est_in")})
+        data["est_in"] = estimate["est_in"]
         if data != row.data:
             row.data = data
             cached = ReleaseCache.query.filter_by(leg_id=row.id).first()
-            if cached:
+            if cached and not estimate["actual_out_recorded"]:
                 db.session.delete(cached)
     return projections
 
@@ -2360,13 +2924,50 @@ def _day_ffd_start(day, rows):
     return min((s for s in stamps if s), default=None)
 
 
+def _retained_pairing_row(seq_number, row):
+    seq = next((s for s in _pbs_sequences() if s.get("seq") == seq_number), None)
+    return bool(seq and _sequence_keeps_row(seq, row))
+
+
+def _sequence_keeps_row(seq, row):
+    """A repaired trip shares records only along its unchanged original prefix."""
+    source_number = (row.data or {}).get("seq")
+    if source_number == seq.get("seq"):
+        return True
+    if not str(seq.get("seq", "")).endswith("*") or source_number != seq["seq"][:-1]:
+        return False
+    original = next((s for s in _pbs_sequences() if s.get("seq") == source_number), None)
+    if not original or original.get("start_date") != seq.get("start_date"):
+        return False
+    target = _duty_day_for_leg(seq, row)
+    if target[0] is None:
+        return False
+    def entries(trip):
+        return [((d["duty_day"], i), leg) for d in trip.get("duty_days") or []
+                for i, leg in enumerate(d.get("legs") or [])]
+    def identity(leg):
+        return (str(leg.get("flight_number") or ""),
+                _airport_icao(leg.get("origin", "")),
+                _airport_icao(leg.get("destination", "")))
+    for (old_key, old), (new_key, new) in zip(entries(original), entries(seq)):
+        if old_key != new_key or identity(old) != identity(new):
+            return False
+        if new_key == target:
+            return True
+    return False
+
+
 def _mot_rows_for_sequence(seq):
     by_day_leg = {}
     for row in Leg.query.filter_by(user_id=current_user.id).order_by(Leg.id).all():
-        if (row.data or {}).get("seq") == seq["seq"]:
+        if _sequence_keeps_row(seq, row):
             day, index = _duty_day_for_leg(seq, row)
             if day is not None:
                 by_day_leg.setdefault((day, index), []).append(row)
+    # Older repairs may already have generated an empty duplicate. Recorded
+    # operational history takes precedence over that later blank record.
+    for rows in by_day_leg.values():
+        rows.sort(key=lambda r: (bool(_history_oooi(r.data or {})), r.id))
     return by_day_leg
 
 
@@ -2394,7 +2995,11 @@ def _day_report_override(day, row_for_leg):
     duty_started = any(bool(r and (r.data or {}).get("fit_for_duty")) for r in rows)
     first = rows[0]
     first_data = (first.data or {}) if first else {}
-    actual = re.sub(r"[^0-9]", "", (first_data.get("est_out") if first_data.get("auto_turn") else first_data.get("sched_out")) or "")
+    # Use the same latest estimate displayed on the flight card. Manual
+    # delays have est_out too, without an auto_turn marker. A pairing can
+    # also be delayed before a generated row exists.
+    actual = re.sub(r"[^0-9]", "", (first_data.get("est_out")
+        or legs[0].get("est_out") or first_data.get("sched_out")) or "")
     if len(actual) < 4:
         return None
     return pbs_parser.shifted_report_for_day(day, actual[:4], duty_started)
@@ -2433,16 +3038,37 @@ def _signed_mot_details(seq, day, index, groups):
              if report_hour % 24 >= 23 else pairing_engine.table_b(report_hour, segments))
     deadline = start + timedelta(hours=limit)
     blocks = []
+    recorded_minutes = 0
+    recorded_count = 0
     for leg, row in zip(legs, rows):
         data = row.data if row else {}
         actual = data.get("completed_flight") or {}
         out, incoming = _ffd_instant(actual.get("out")), _ffd_instant(actual.get("in"))
         if out and incoming and incoming > out:
-            blocks.append(round((incoming-out).total_seconds()/60))
+            minutes = round((incoming-out).total_seconds()/60)
+            blocks.append(minutes)
+            recorded_minutes += minutes
+            recorded_count += 1
+            continue
+        # Published block is a duration (H.MM), not the elapsed span of
+        # revised departure/arrival estimates, which can include delays.
+        published = re.fullmatch(r"(\d+)\.([0-5]\d)", str(leg.get("block") or "").strip())
+        planned_minutes = (int(published[1])*60 + int(published[2])) if published else None
+        if not planned_minutes:
+            planned_minutes = turn_times.minutes(data.get("flight_time"))
+        if planned_minutes and planned_minutes > 0:
+            blocks.append(planned_minutes)
             continue
         origin_zone, dest_zone = zone(leg.get("origin", "")), zone(leg.get("destination", ""))
-        dep = turn_times.minutes(data.get("est_out") or data.get("sched_out") or leg.get("dep_local"))
-        arr = turn_times.minutes(data.get("est_in") or data.get("sched_in") or leg.get("arr_local"))
+        # Never combine a delayed departure with an unrelated scheduled
+        # arrival: modulo-midnight would turn a short flight into ~24 hours.
+        if data.get("est_out") and data.get("est_in"):
+            departure, arrival = data["est_out"], data["est_in"]
+        elif data.get("sched_out") and data.get("sched_in"):
+            departure, arrival = data["sched_out"], data["sched_in"]
+        else:
+            departure, arrival = leg.get("dep_local"), leg.get("arr_local")
+        dep, arr = turn_times.minutes(departure), turn_times.minutes(arrival)
         if origin_zone is None or dest_zone is None or dep is None or arr is None:
             return None
         out = start.astimezone(origin_zone).replace(hour=dep//60, minute=dep%60, second=0, microsecond=0)
@@ -2455,16 +3081,47 @@ def _signed_mot_details(seq, day, index, groups):
     block_limit = pairing_engine.table_a(report_hour)*60
     display = local.strftime("%H:%M %Z · %b %d") + " / " + latest.strftime("%H:%MZ")
     overview_display = local.strftime("%H:%M (L)")
-    if total_block > block_limit:
-        display = "Flight-time limit exceeded"
-        overview_display = display
     return dict(mot_display=display, mot_overview_display=overview_display,
                 duty_started_at=start.isoformat(),
                 duty_start_display=start.astimezone(first_zone).strftime("%b %d %H:%M %Z") + " / " + start.strftime("%H:%MZ"),
                 fdp_deadline=deadline.isoformat(), fdp_limit_hours=limit,
                 deadline_display=deadline.strftime("%b %d %H:%MZ"),
                 remaining_minutes=remaining, planned_block_minutes=total_block,
-                flight_limit_minutes=block_limit)
+                flight_limit_minutes=block_limit, flight_limit_exceeded=total_block > block_limit,
+                recorded_block_minutes=recorded_minutes,
+                projected_block_minutes=total_block-recorded_minutes,
+                recorded_legs=recorded_count, total_legs=len(legs))
+
+
+def _dated_fdp_status(day, groups, details, now=None):
+    """Elapsed calendar days are not evidence of a completed FDP exceedance."""
+    deadline = _ffd_instant(details.get("fdp_deadline"))
+    if not deadline:
+        return None
+    legs = day.get("legs") or []
+    final_rows = groups.get((day["duty_day"], len(legs)-1)) or []
+    final_in = next((stamp for row in reversed(final_rows)
+                     if (stamp := _recorded_arrival(row.data or {}))), None)
+    reference = final_in or now or datetime.now(timezone.utc)
+    minutes = round((deadline-reference).total_seconds()/60)
+    amount = f"{abs(minutes)//60}h {abs(minutes)%60:02d}m"
+    if final_in:
+        return "Final IN " + amount + (" before FDP deadline" if minutes >= 0 else " after FDP deadline")
+    if minutes < 0:
+        return "FDP deadline passed · final IN not recorded"
+    return amount + " remaining"
+
+
+def _history_oooi(data):
+    if "actual_times" in data:
+        return data["actual_times"] or {}
+    if data.get("completed_flight"):
+        return data["completed_flight"]
+    saved = (data.get("aircraft_state") or {}).get("oooi") or data.get("oooi") or {}
+    return {key.lower(): stamp.isoformat()
+            for key in ("OUT", "OFF", "ON", "IN")
+            if isinstance(saved.get(key), dict)
+            and (stamp := _ffd_instant(saved[key].get("occurredAt")))}
 
 
 def _flight_time_scorecard(rows, now=None):
@@ -2472,12 +3129,13 @@ def _flight_time_scorecard(rows, now=None):
     now = now or datetime.now(timezone.utc)
     flights, seen = [], set()
     for row in rows:
-        record = (row.data or {}).get("completed_flight") or {}
+        data = row.data or {}
+        record = data.get("completed_flight") or _history_oooi(data)
         start, end = _ffd_instant(record.get("out")), _ffd_instant(record.get("in"))
         if not start or not end or end <= start or end > now:
             continue
-        key = (row.flight_number, _airport_icao(record.get("origin", "")),
-               _airport_icao(record.get("destination", "")), start, end)
+        key = (row.flight_number, _airport_icao(record.get("origin") or data.get("origin")),
+               _airport_icao(record.get("destination") or data.get("destination")), start, end)
         if key in seen:
             continue
         seen.add(key)
@@ -2495,6 +3153,21 @@ def _flight_time_scorecard(rows, now=None):
     return dict(windows=windows, completed_legs=len(flights), as_of=now.isoformat())
 
 
+@app.route("/flight-time/legs")
+def flight_time_legs():
+    """Owned saved flights selectable for per-leg OOOI corrections."""
+    flights = []
+    for row in Leg.query.filter_by(user_id=current_user.id).order_by(Leg.id.desc()).all():
+        data = row.data or {}
+        events = _history_oooi(data)
+        flights.append(dict(id=row.id, flight_number=row.flight_number,
+                            origin=data.get("origin", ""), destination=data.get("destination", ""),
+                            seq=data.get("seq", ""), duty_day=data.get("pbs_duty_day"),
+                            date=(events.get("out") or "")[:10] or row.dep_date or "Undated",
+                            recorded=bool(events)))
+    return jsonify(legs=flights)
+
+
 @app.route("/fos/<int:leg_id>/completion", methods=["GET", "POST", "DELETE"])
 def completed_flight(leg_id):
     row = _get_leg_row(leg_id)
@@ -2503,7 +3176,8 @@ def completed_flight(leg_id):
     data = dict(row.data)
     if request.method == "DELETE":
         data.pop("completed_flight", None)
-        data.pop("actual_times", None)
+        data["actual_times"] = {}
+        data.pop("flight_status", None)
         _save_leg(row, data)
     elif request.method == "POST":
         body = request.get_json(silent=True) or {}
@@ -2511,7 +3185,21 @@ def completed_flight(leg_id):
         now = datetime.now(timezone.utc)
         if not start or start > now or (body.get("in") and not end) or (end and (end <= start or end > now)):
             return jsonify(error="Check the Zulu dates and times. OUT cannot be in the future; IN must follow OUT and cannot be in the future."), 400
-        data["actual_times"] = dict(out=start.isoformat(), **{"in": end.isoformat() if end else ""})
+        events = {"out": start, "in": end}
+        for key in ("off", "on"):
+            events[key] = _ffd_instant(body.get(key))
+            if body.get(key) and not events[key]:
+                return jsonify(error="OOOI times must include a UTC date and timezone."), 400
+        previous = None
+        for key in ("out", "off", "on", "in"):
+            event = events[key]
+            if event and (event > now or (previous and event < previous)):
+                return jsonify(error="OOOI times must be in OUT, OFF, ON, IN order and cannot be in the future."), 400
+            if event:
+                previous = event
+        data["actual_times"] = {key: value.isoformat() if value else "" for key, value in events.items()}
+        data["flight_status"] = ("arrived" if end else "landed" if events["on"] else
+                                 "airborne" if events["off"] else "departed")
         if end:
             data["completed_flight"] = dict(out=start.isoformat(), **{"in": end.isoformat()},
                                       origin=data.get("origin", ""), destination=data.get("destination", ""))
@@ -2519,8 +3207,33 @@ def completed_flight(leg_id):
             data.pop("completed_flight", None)
         _save_leg(row, data)
     projections = _refresh_turn_estimates(data.get("seq"))
+    out_delay_minutes = 0
+    if data.get("seq"):
+        seq = next((item for item in _pbs_sequences()
+                    if item.get("seq") == data.get("seq")), None)
+        if seq:
+            duty_day, leg_index = _duty_day_for_leg(seq, row)
+            estimate = projections.get((duty_day, leg_index))
+            if estimate and estimate.get("actual_out_recorded"):
+                out_delay_minutes = max(
+                    0, estimate.get("departure_delay_minutes", 0))
     db.session.commit()
-    return jsonify(completion=data.get("actual_times") or data.get("completed_flight"),
+    saved_events = _history_oooi(data)
+    status = data.get("flight_status", "planned")
+    if saved_events.get("in") and not _recorded_arrival(data):
+        status = "IN needs review · a valid earlier OUT is missing"
+    return jsonify(fit_for_duty=bool(data.get("fit_for_duty")),
+                   ffd_signed_at=data.get("ffd_signed_at"),
+                   ffd_signed_by=data.get("ffd_signed_by"),
+                   ffd_source=data.get("ffd_source"),
+                   flight_status=status,
+                   completion=saved_events,
+                   out_delay_minutes=out_delay_minutes,
+                   departure_time_html=_departure_time_html(row.data),
+                   arrival_time_html=_arrival_time_html(row.data),
+                   arrival_date_display=_fmt_display_date(_arrival_card_date(row.data)),
+                   arrival_timezone=(_AIRPORT_TZ.get(
+                       _airport_icao(row.data.get("destination", ""))) or {}).get("tz"),
                    adjusted_legs=[dict(duty_day=key[0], leg_index=key[1], **value)
                                   for key, value in projections.items() if value["turn_delay_minutes"]],
                    scorecard=_flight_time_scorecard(Leg.query.filter_by(user_id=current_user.id).all()))
@@ -2565,7 +3278,7 @@ def sequence_mot_log(seq_number):
                 "origin": leg.get("origin"), "destination": leg.get("destination"),
                 "mot_display": details["mot_display"] if details else _mot_display(mot or "", leg.get("origin") or "", current_user.timezone),
                 "mot_basis": details,
-                "fdp_remaining": fdp_remaining,
+                "fdp_remaining": _dated_fdp_status(day, rows_by_key, details) if details else fdp_remaining,
                 "generated": row is not None,
                 "signed_at": (row.data.get("ffd_signed_at") if row else "") or "",
                 "signed_by": (row.data.get("ffd_signed_by") if row else "") or "",
@@ -2605,10 +3318,56 @@ def pick_up_sequence(seq_number):
 def network_search():
     from network_search import search_network
     try:
-        return jsonify(search_network(request.args))
-    except ValueError:
-        return jsonify({"error": "Invalid page number"}), 400
+        result = search_network(request.args)
+        for flight in result["results"]:
+            for field in ("origin", "destination"):
+                airport = _AIRPORT_TZ.get(_airport_icao(flight[field])) or {}
+                flight[field + "_name"] = airport.get("name") or flight[field]
+                flight[field + "_city"] = airport.get("city") or ""
+                flight[field + "_timezone"] = airport.get("tz") or ""
+        return jsonify(result)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
     except OSError:
+        return jsonify({"error": "The network timetable is currently unavailable"}), 503
+
+
+@app.route("/network/pairings")
+def network_flight_pairings():
+    from network_map import carrier_codes
+    fields = ("operator", "flight", "origin", "destination")
+    operator, flight, origin, destination = (
+        request.args.get(field, "").strip().upper() for field in fields
+    )
+    operator, _ = carrier_codes(operator)
+    if not all((operator, flight, origin, destination)):
+        return jsonify(error="Operator, flight number, and both airports are required"), 400
+    identity = (flight.lstrip("0"), origin, destination)
+    matches = []
+    for pack in _packs_for_scope(operator, ALL_SCOPE, ALL_SCOPE):
+        for seq in pack.sequences or []:
+            days = [
+                day["duty_day"] for day in seq.get("duty_days", [])
+                if any(
+                    (str(leg.get("flight_number", "")).lstrip("0"),
+                     leg.get("origin"), leg.get("destination")) == identity
+                    for leg in day.get("legs", [])
+                )
+            ]
+            if days:
+                matches.append(dict(opr=pack.opr, base=pack.base, fleet=pack.fleet,
+                                    seq=seq["seq"], days=days))
+    return jsonify(matches)
+
+
+@app.route("/network/map")
+def network_map():
+    from network_map import route_map_data
+    try:
+        response = jsonify(route_map_data(_AIRPORT_TZ, _bundled_iata_to_icao_airports()))
+        response.cache_control.no_store = True
+        return response
+    except (OSError, ValueError):
         return jsonify({"error": "The network timetable is currently unavailable"}), 503
 
 
@@ -2619,6 +3378,41 @@ def close_sequence(seq_number):
     current_user.active_seq = None
     db.session.commit()
     return jsonify({"ok": True})
+
+
+def _trip_calendar_day(day, leg=None):
+    legs = day.get("legs") or []
+    da = str((leg or (legs[0] if legs else {})).get("da") or "")
+    return int(da.split("/")[-1]) if "/" in da else int(day["duty_day"])
+
+
+@app.route("/pbs/sequences/<seq_number>/start-date", methods=["POST"])
+def set_trip_start_date(seq_number):
+    row = _pbs_row()
+    sequences = copy.deepcopy(row.sequences or []) if row else []
+    seq = next((s for s in sequences if s.get("seq") == seq_number), None)
+    if not seq:
+        return jsonify(error="sequence not found"), 404
+    raw = (request.get_json(silent=True) or {}).get("start_date")
+    try:
+        start = datetime.strptime(raw, "%Y-%m-%d").date()
+        if start.isoformat() != raw:
+            raise ValueError()
+    except (ValueError, TypeError):
+        return jsonify(error="Choose a valid start date"), 400
+    if seq.get("start_date") != raw and _logged_pairing_positions(seq):
+        return jsonify(error="Recorded flights lock this trip's start date. Correct actual dates in HI117."), 409
+    if seq.get("start_date") != raw and any(
+        r.data.get("seq") == seq_number and r.dep_date
+        for r in Leg.query.filter_by(user_id=current_user.id).all()
+    ):
+        return jsonify(error="This trip already has dated flight records. Keep its existing dates or load a new trip for another start date."), 409
+    seq["start_date"] = raw
+    for day in seq.get("duty_days") or []:
+        day["date"] = (start + timedelta(days=_trip_calendar_day(day) - 1)).isoformat()
+    row.sequences = sequences
+    db.session.commit()
+    return jsonify(ok=True, start_date=raw)
 
 
 # ---------------------------------------------------------------------------
@@ -2677,6 +3471,89 @@ def import_pack():
     })
 
 
+def _uploaded_schedule_digest():
+    if has_app_context():
+        return db.session.query(ScheduleWorkbook.digest).filter_by(id=1).scalar()
+    return None
+
+
+def _uploaded_schedule_rows(digest):
+    contents = db.session.query(ScheduleWorkbook.contents).filter_by(id=1, digest=digest).scalar()
+    if contents is None:
+        return schedule_source.schedule_rows()
+    return schedule_source.workbook_rows(contents)
+
+
+schedule_source.uploaded_digest = _uploaded_schedule_digest
+schedule_source.uploaded_rows = _uploaded_schedule_rows
+
+
+@app.route("/pbs/packs/replace", methods=["POST"])
+@app.route("/pbs/packs/replace-with-workbook", methods=["POST"])
+def replace_packs():
+    """Replace the uploader's packs for the operators represented in the batch."""
+    body = request.get_json(silent=True)
+    packs = body.get("packs") if isinstance(body, dict) else None
+    if not isinstance(packs, list) or not packs:
+        return jsonify({"error": "A nonempty pack batch is required"}), 400
+
+    if request.path.endswith("/replace-with-workbook") and "workbook" not in body:
+        return jsonify({"error": "A timetable workbook is required"}), 400
+    workbook = body.get("workbook")
+    contents = None
+    if "workbook" in body:
+        denied = _admin_required("sync the master timetable")
+        if denied:
+            return denied
+        if not isinstance(workbook, str) or len(workbook) > 16 * 1024 * 1024:
+            return jsonify({"error": "Missing or oversized timetable workbook"}), 400
+        try:
+            contents = base64.b64decode(workbook, validate=True)
+            schedule_source.workbook_rows(contents)
+        except Exception:
+            return jsonify({"error": "Invalid timetable workbook or Smart Routes tab"}), 400
+
+    replacements = {}
+    for pack in packs:
+        if not isinstance(pack, dict):
+            return jsonify({"error": "Invalid pack entry"}), 400
+        key = tuple(str(pack.get(field) or "").strip().upper()
+                    for field in ("opr", "base", "fleet"))
+        pack_text = pack.get("text")
+        if not all(key) or key in replacements or not isinstance(pack_text, str):
+            return jsonify({"error": "Missing or duplicate pack information"}), 400
+        sequences = pbs_parser.parse_pbs(pack_text)
+        if not sequences:
+            return jsonify({"error": f"No sequences in {'/'.join(key)}"}), 400
+        replacements[key] = (pbs_parser.parse_pbs_meta(pack_text), sequences)
+
+    operators = {key[0] for key in replacements}
+    old_packs = PairingPack.query.filter(
+        PairingPack.user_id == current_user.id, PairingPack.opr.in_(operators)
+    ).all()
+    existing = {(row.opr, row.base, row.fleet): row for row in old_packs}
+    removed = 0
+    for key, row in existing.items():
+        if key not in replacements:
+            db.session.delete(row)
+            removed += 1
+    for (opr, base, fleet), (meta, sequences) in replacements.items():
+        row = existing.get((opr, base, fleet))
+        if row is None:
+            row = PairingPack(user_id=current_user.id, opr=opr, base=base, fleet=fleet)
+            db.session.add(row)
+        row.meta = meta
+        row.sequences = sequences
+        row.seq_count = len(sequences)
+    result = {"packs_imported": len(replacements), "packs_removed": removed}
+    if contents is not None:
+        digest = hashlib.sha256(contents).hexdigest()
+        db.session.merge(ScheduleWorkbook(id=1, digest=digest, contents=contents))
+        result["workbook_sha256"] = digest
+    db.session.commit()
+    return jsonify(result)
+
+
 @app.route("/pbs/packs")
 def list_packs():
     """Every pack on the instance, not just this pilot's own uploads —
@@ -2688,24 +3565,46 @@ def list_packs():
         .order_by(PairingPack.opr, PairingPack.base, PairingPack.fleet)
         .all()
     )
-    return jsonify([{"opr": r[0], "base": r[1], "fleet": r[2], "seq_count": r[3]} for r in rows])
+    return jsonify([{"opr": r[0], "base": r[1], "fleet": r[2], "seq_count": r[3],
+                     "eqp": scheduling_eqp(r[2])[0], "division": scheduling_eqp(r[2])[1]} for r in rows])
 
 
-@app.route("/pbs/packs/<opr>/<base>/<fleet>/sequences")
+@app.route("/pbs/library/pairings")
+def browse_library_pairings():
+    family = (request.args.get("fleet") or ALL_SCOPE).strip().upper()
+    division = (request.args.get("division") or ALL_SCOPE).strip().upper()
+    fleet = ALL_SCOPE if family == division == ALL_SCOPE else f"{family}/{division}"
+    q = request.args.get("q") or ""
+    days = _num_or_none(request.args.get("days"))
+    page = max(1, request.args.get("page", default=1, type=int))
+    packs = _packs_for_scope(ALL_SCOPE, ALL_SCOPE, fleet)
+    matches = []
+    for pack in sorted(packs, key=lambda pack: (pack.opr, pack.base, pack.fleet)):
+        for seq in pack.sequences or []:
+            summary = _bid_sequence_summary(seq, pack)
+            if (days is None or summary["days"] == days) and _sequence_matches_query(seq, summary, q):
+                matches.append(summary)
+    ordered = _sort_summaries(matches, request.args.get("sort"))
+    offset = (page - 1) * 100
+    return jsonify({"pairings": ordered[offset:offset + 100], "total": len(ordered)})
+
+
+@app.route("/pbs/packs/<opr>/<base>/<path:fleet>/sequences")
 def list_pack_sequences(opr, base, fleet):
     row = _pack_row(opr, base, fleet)
     if not row:
         return jsonify({"error": "pack not found"}), 404
     q = request.args.get("q") or ""
+    days = _num_or_none(request.args.get("days"))
     summaries = []
     for seq in (row.sequences or []):
-        summary = _summarize_sequence(seq)
-        if _sequence_matches_query(seq, summary, q):
+        summary = _bid_sequence_summary(seq, row)
+        if (days is None or summary["days"] == days) and _sequence_matches_query(seq, summary, q):
             summaries.append(summary)
     return jsonify(_sort_summaries(summaries, request.args.get("sort")))
 
 
-@app.route("/pbs/packs/<opr>/<base>/<fleet>/sequences/<seq_number>")
+@app.route("/pbs/packs/<opr>/<base>/<path:fleet>/sequences/<seq_number>")
 def get_pack_sequence(opr, base, fleet, seq_number):
     row = _pack_row(opr, base, fleet)
     if not row:
@@ -2713,10 +3612,82 @@ def get_pack_sequence(opr, base, fleet, seq_number):
     seq = next((s for s in (row.sequences or []) if s["seq"] == seq_number), None)
     if not seq:
         return jsonify({"error": "not found"}), 404
-    return jsonify(_decorate_sequence(seq, opr.upper()))
+    details = _decorate_sequence(seq, opr.upper())
+    summary = _bid_sequence_summary(seq, row)
+    details.update(qualification_tier=summary["qualification_tier"], qualifications=summary["qualifications"])
+    return jsonify(details)
 
 
-@app.route("/pbs/packs/<opr>/<base>/<fleet>/sequences/<seq_number>/promote", methods=["POST"])
+@app.route("/pbs/layers/<layer_id>/schedule", methods=["POST"])
+def schedule_bid_draft(layer_id):
+    # Serialize draft submissions for one pilot, including the first import.
+    User.query.filter_by(id=current_user.id).with_for_update().one()
+    layer = _bid_layer(layer_id)
+    if not layer:
+        return jsonify(error="Bid not found"), 404
+    entries = (request.get_json(silent=True) or {}).get("entries")
+    if not isinstance(entries, list) or not entries or len(entries) > 62:
+        return jsonify(error="Add between 1 and 62 pairings to the draft"), 400
+    row = _pbs_row()
+    existing = copy.deepcopy(row.sequences or []) if row else []
+    by_number = {seq["seq"]: seq for seq in existing}
+    additions, spans, seen = [], [], set()
+    scoped = _scope_sequences(layer["opr"], layer["base"], layer["fleet"]) or []
+    sources = {(summary["opr"], summary["base"], summary["fleet"], str(summary["seq"])): (seq, summary)
+               for seq, summary in scoped}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return jsonify(error="Invalid draft pairing"), 400
+        key = tuple(str(entry.get(field) or "").upper() for field in ("opr", "base", "fleet", "seq"))
+        source = sources.get(key)
+        if not source:
+            return jsonify(error="A draft pairing is no longer in this bid's scope"), 409
+        seq, summary = source
+        if not _layer_matches_any(seq, summary, layer):
+            return jsonify(error="SEQ " + key[3] + " no longer meets this bid's rules"), 409
+        raw = entry.get("start")
+        try:
+            start = datetime.strptime(raw, "%Y-%m-%d").date()
+            if start.isoformat() != raw:
+                raise ValueError()
+            end = start + timedelta(days=summary["days"] - 1)
+        except (ValueError, TypeError, OverflowError):
+            return jsonify(error="Choose a valid start date for each pairing"), 400
+        if key[3] in seen:
+            return jsonify(error="The same sequence can only be scheduled once in My Trip"), 409
+        seen.add(key[3])
+        for other_start, other_end in spans:
+            if start <= other_end and end >= other_start:
+                return jsonify(error="Draft pairing dates overlap"), 409
+        spans.append((start, end))
+        prior = by_number.get(key[3])
+        if prior:
+            prior_key = tuple(str(prior.get(field) or "").upper()
+                              for field in ("_pack_opr", "_pack_base", "_pack_fleet"))
+            if prior_key != key[:3] or prior.get("start_date") != raw:
+                return jsonify(error="SEQ " + key[3] + " is already in My Trip with another date or source"), 409
+            continue
+        for other in existing:
+            if not other.get("start_date"):
+                continue
+            other_start = datetime.strptime(other["start_date"], "%Y-%m-%d").date()
+            other_end = other_start + timedelta(days=pbs_parser.sequence_calendar_days(other) - 1)
+            if start <= other_end and end >= other_start:
+                return jsonify(error="Draft dates overlap SEQ " + str(other["seq"]) + " in My Trip"), 409
+        promoted = copy.deepcopy(seq)
+        promoted.update(_pack_opr=key[0], _pack_base=key[1], _pack_fleet=key[2], start_date=raw)
+        for day in promoted.get("duty_days") or []:
+            day["date"] = (start + timedelta(days=_trip_calendar_day(day) - 1)).isoformat()
+        additions.append(promoted)
+    if not row:
+        row = PbsImport(user_id=current_user.id, meta={})
+        db.session.add(row)
+    row.sequences = existing + additions
+    db.session.commit()
+    return jsonify(ok=True, added=len(additions), scheduled=len(entries))
+
+
+@app.route("/pbs/packs/<opr>/<base>/<path:fleet>/sequences/<seq_number>/promote", methods=["POST"])
 def promote_pack_sequence(opr, base, fleet, seq_number):
     pack = _pack_row(opr, base, fleet)
     if not pack:
@@ -2775,6 +3746,10 @@ def generate_from_pbs(seq_number):
         meta["base"] = seq.get("_pack_base") or meta.get("base")
         meta["fleet"] = seq.get("_pack_fleet") or meta.get("fleet")
     fos_leg = pbs_parser.pbs_leg_to_fos_leg(meta, seq, day, leg, position)
+    if seq.get("start_date"):
+        departure = datetime.strptime(seq["start_date"], "%Y-%m-%d").date() + timedelta(days=_trip_calendar_day(day, leg) - 1)
+        fos_leg["dep_date"] = departure.strftime("%m/%d/%y")
+        fos_leg["date"] = fos_leg["dep_date"]
     fos_leg["pbs_duty_day"] = duty_day
     fos_leg["pbs_leg_index"] = leg_index
     # Operational status belongs to this published sequence leg and must
@@ -2811,6 +3786,7 @@ def generate_from_pbs(seq_number):
             and ofp_fields.get("flight_number") == fos_leg.get("flight_number")
             and _airport_icao(ofp_fields.get("origin", "")) == _airport_icao(fos_leg.get("origin", ""))
             and _airport_icao(ofp_fields.get("destination", "")) == _airport_icao(fos_leg.get("destination", ""))
+            and (not seq.get("start_date") or ofp_fields.get("dep_date") == fos_leg.get("dep_date"))
         ):
             ofp_match = ofp_fields
 
@@ -2826,6 +3802,9 @@ def generate_from_pbs(seq_number):
         # Cache All Legs") silently reverted an already-redispatched leg
         # to its original pre-delay schedule.
         existing.data = {**existing.data, "pbs_duty_day": duty_day, "pbs_leg_index": leg_index}
+        if seq.get("start_date") and not existing.dep_date:
+            existing.dep_date = fos_leg["dep_date"]
+            existing.data = {**existing.data, "dep_date": fos_leg["dep_date"], "date": fos_leg["date"]}
         _refresh_turn_estimates(seq_number)
         current_user.current_leg_id = existing.id
         db.session.commit()
@@ -2864,6 +3843,19 @@ def _next_generated_seq_number(existing_seqs):
     return str(n)
 
 
+_GENERATED_PAIRING_FLEETS = {"NAC": "320", "CARGO": "B756"}
+
+
+def _generated_pairing_network(body):
+    operator = str(body.get("operator", "NAC")).strip().upper()
+    fleet = _GENERATED_PAIRING_FLEETS.get(operator)
+    if fleet is None:
+        raise ValueError("Choose a supported pairing operator")
+    legs, airports = pairing_engine.get_route_data(fleet=fleet, opr=operator)
+    revision = hashlib.sha256(json.dumps(legs, sort_keys=True).encode()).hexdigest()
+    return operator, fleet, legs, airports, revision
+
+
 @app.route("/pairings/generate", methods=["POST"])
 def generate_pairings():
     body = request.get_json(silent=True) or {}
@@ -2885,7 +3877,10 @@ def generate_pairings():
     except (TypeError, ValueError):
         limit = 5
 
-    legs, ap = pairing_engine.get_route_data()
+    try:
+        operator, fleet, legs, ap, revision = _generated_pairing_network(body)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
     if not any(l["o"] == base for l in legs):
         return jsonify({"error": f"no departures from {base} in the route network"}), 400
 
@@ -2911,7 +3906,7 @@ def generate_pairings():
     # pick the longest constructible trip regardless of how much dead time
     # it carried.
     candidates.sort(key=lambda c: -c["dacv"])
-    return jsonify({"base": base, "days": days, "candidates": candidates[:limit]})
+    return jsonify({"base": base, "days": days, "operator": operator, "revision": revision, "candidates": candidates[:limit]})
 
 
 @app.route("/pairings/accept", methods=["POST"])
@@ -2926,7 +3921,14 @@ def accept_pairing():
     except (TypeError, ValueError):
         return jsonify({"error": "chain must be a list of leg indices"}), 400
 
-    legs, ap = pairing_engine.get_route_data()
+    try:
+        operator, fleet, legs, ap, revision = _generated_pairing_network(body)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    if (operator != "NAC" or "revision" in body) and body.get("revision") != revision:
+        return jsonify({"error": "The schedule changed. Generate the pairing again."}), 409
+    if any(index < 0 or index >= len(legs) for index in chain):
+        return jsonify({"error": "Chain references an unknown leg"}), 400
     try:
         steps, _ = pairing_engine.walk(legs, ap, chain)
     except (IndexError, KeyError):
@@ -2938,10 +3940,10 @@ def accept_pairing():
 
     row = _pbs_row()
     if not row:
-        row = PbsImport(user_id=current_user.id, meta={"operator": "NAC", "fleet": "320", "base": base})
+        row = PbsImport(user_id=current_user.id, meta={"operator": operator, "fleet": fleet, "base": base})
         db.session.add(row)
     elif not row.meta:
-        row.meta = {"operator": "NAC", "fleet": "320", "base": base}
+        row.meta = {"operator": operator, "fleet": fleet, "base": base}
 
     seq_no = _next_generated_seq_number(row.sequences or [])
     now = datetime.now(timezone.utc)
@@ -2953,10 +3955,91 @@ def accept_pairing():
     parsed = pbs_parser.parse_pbs(text)
     if not parsed:
         return jsonify({"error": "internal error: could not build sequence text"}), 500
-    new_sequence = parsed[0]
+    new_sequence = {**parsed[0], "_pack_opr": operator, "_pack_fleet": fleet, "_pack_base": base}
     row.sequences = (row.sequences or []) + [new_sequence]
     db.session.commit()
     return jsonify(new_sequence)
+
+
+def _pairing_edit_revision(seq):
+    return hashlib.sha256(json.dumps(seq, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _logged_pairing_positions(seq):
+    positions = set()
+    for row in Leg.query.filter_by(user_id=current_user.id).all():
+        data = row.data or {}
+        if not _sequence_keeps_row(seq, row) or not any(_ffd_instant(v) for v in _history_oooi(data).values()):
+            continue
+        number = str(data.get("flight_number") or row.flight_number or "").strip()
+        matches = [(day, i, leg) for day in seq.get("duty_days") or []
+                   for i, leg in enumerate(day.get("legs") or [])
+                   if str(leg.get("flight_number") or "").strip() == number
+                   and _airport_icao(leg.get("origin", "")) == _airport_icao(data.get("origin", ""))
+                   and _airport_icao(leg.get("destination", "")) == _airport_icao(data.get("destination", ""))
+                   and (data.get("pbs_duty_day") is None or day["duty_day"] == data["pbs_duty_day"])]
+        if len(matches) > 1 and seq.get("start_date"):
+            try:
+                start = datetime.strptime(seq["start_date"], "%Y-%m-%d").date()
+                stamp = data.get("dep_date") or row.dep_date or ""
+                date = next((datetime.strptime(stamp, fmt).date() for fmt in ("%m/%d/%y", "%Y-%m-%d")
+                             if re.fullmatch(r"\d{2}/\d{2}/\d{2}" if fmt == "%m/%d/%y" else r"\d{4}-\d{2}-\d{2}", stamp)), None)
+                dated = [(day, i, leg) for day, i, leg in matches
+                         if start + timedelta(days=_trip_calendar_day(day, leg)-1) == date]
+                if dated:
+                    matches = dated
+            except (TypeError, ValueError):
+                pass
+        # Ambiguous old records lock every candidate, rather than permit loss.
+        positions.update((day["duty_day"], i) for day, i, _ in matches)
+    return positions
+
+
+def _protect_logged_pairing(seq, replacement):
+    """Keep the entire flown prefix in place; never rewrite saved OOOI rows."""
+    positions = _logged_pairing_positions(seq)
+    if not positions:
+        return None
+    last = max(positions)
+    if replacement.get("start_date") != seq.get("start_date"):
+        return "Recorded legs are locked. Keep the trip start date and edit only upcoming legs."
+    def prefix(trip):
+        return [(day["duty_day"], i, _trip_calendar_day(day, leg), tuple(str(leg.get(k) or "") for k in
+                 ("flight_number", "origin", "destination", "dep_local", "arr_local")))
+                for day in trip.get("duty_days") or []
+                for i, leg in enumerate(day.get("legs") or []) if (day["duty_day"], i) <= last]
+    if prefix(seq) != prefix(replacement):
+        return "Recorded legs are locked. This change would replace or remove logged flying. Edit after the last recorded leg."
+    return None
+
+
+@app.post("/pbs/sequences/<seq_number>/layovers/<int:duty_day>/propose-edit")
+def propose_layover_edit(seq_number, duty_day):
+    row = _pbs_row()
+    seq = next((s for s in (row.sequences if row else []) if s.get("seq") == seq_number), None)
+    if not seq:
+        return jsonify(error="Sequence not found"), 404
+    body = request.get_json(silent=True) or {}
+    try:
+        updated, meta = pairing_edit.extend_layover(seq, duty_day, body.get("resume_date"))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    problem = _protect_logged_pairing(seq, updated)
+    if problem:
+        return jsonify(error=problem), 409
+    future_keys = {(d["duty_day"], i) for d in seq.get("duty_days") or []
+                   if d["duty_day"] > duty_day for i, _ in enumerate(d.get("legs") or [])}
+    groups = _mot_rows_for_sequence(seq)
+    if any(_ffd_instant((r.data or {}).get("ffd_signed_at")) for k, rows in groups.items()
+           if k in future_keys for r in rows):
+        return jsonify(error="A later duty has already started. Keep its dates and correct actual records in HI117."), 409
+    preview_id = hashlib.sha256(os.urandom(32)).hexdigest()
+    pending = dict(row.pending_edits or {})
+    pending[seq_number] = dict(preview_id=preview_id, sequence=updated, violations=[], meta=meta,
+                               source_revision=_pairing_edit_revision(seq))
+    row.pending_edits = pending
+    db.session.commit()
+    return jsonify(preview_id=preview_id, preview=_decorate_sequence(updated, seq.get("_pack_opr") or ""), meta=meta)
 
 
 @app.route("/pbs/sequences/<seq_number>/legs/<int:duty_day>/<int:leg_index>/propose-edit", methods=["POST"])
@@ -2966,6 +4049,9 @@ def propose_leg_edit(seq_number, duty_day, leg_index):
     if not seq:
         return jsonify({"error": "sequence not found"}), 404
 
+    locked = _logged_pairing_positions(seq)
+    if locked and (duty_day, leg_index) <= max(locked):
+        return jsonify(error="Recorded legs are locked. Edit an upcoming leg; actual-time corrections remain in HI117."), 409
     body = request.get_json(silent=True) or {}
     new_destination = body.get("new_destination")
     flight_number = body.get("flight_number") or None
@@ -2973,7 +4059,7 @@ def propose_leg_edit(seq_number, duty_day, leg_index):
     if not new_destination:
         return jsonify({"error": "new_destination is required"}), 400
 
-    legs, ap = pairing_engine.get_route_data()
+    legs, ap = _recovery_route_data(seq)
     first_day = seq["duty_days"][0] if seq["duty_days"] else None
     dom = first_day["legs"][0]["origin"] if first_day and first_day["legs"] else ""
 
@@ -2984,11 +4070,16 @@ def propose_leg_edit(seq_number, duty_day, leg_index):
     if new_seq is None:
         return jsonify({"error": "; ".join(violations) or "could not apply that edit"}), 400
 
+    problem = _protect_logged_pairing(seq, new_seq)
+    if problem:
+        return jsonify(error=problem), 409
     pending = dict(row.pending_edits or {})
-    pending[seq_number] = {"sequence": new_seq, "violations": violations, "meta": meta}
+    preview_id = hashlib.sha256(os.urandom(32)).hexdigest()
+    pending[seq_number] = {"preview_id": preview_id, "sequence": new_seq, "violations": violations, "meta": meta,
+                           "source_revision": _pairing_edit_revision(seq)}
     row.pending_edits = pending
     db.session.commit()
-    return jsonify({"legal": not violations, "violations": violations, "preview": new_seq, "meta": meta})
+    return jsonify({"preview_id": preview_id, "legal": not violations, "violations": violations, "preview": new_seq, "meta": meta})
 
 
 @app.route("/pbs/sequences/<seq_number>/legs/resolve-edit", methods=["POST"])
@@ -3005,6 +4096,14 @@ def resolve_leg_edit(seq_number):
         return jsonify({"error": "no pending edit for this sequence"}), 404
 
     if action == "confirm":
+        if body.get("preview_id") and body["preview_id"] != staged.get("preview_id"):
+            return jsonify(error="A newer preview replaced this edit. Review changes again."), 409
+        current = next((s for s in row.sequences or [] if s["seq"] == seq_number), None)
+        if not current or staged.get("source_revision") != _pairing_edit_revision(current):
+            return jsonify(error="The pairing changed. Preview the edit again before applying it."), 409
+        problem = _protect_logged_pairing(current, staged["sequence"])
+        if problem:
+            return jsonify(error=problem), 409
         row.sequences = [
             staged["sequence"] if s["seq"] == seq_number else s
             for s in (row.sequences or [])
@@ -3199,6 +4298,42 @@ def toggle_ffd(leg_id):
     return jsonify({"fit_for_duty": data["fit_for_duty"]})
 
 
+@app.route("/fos/<int:leg_id>/unsign-ffd", methods=["POST"])
+def unsign_ffd(leg_id):
+    row = _get_leg_row(leg_id)
+    if not row:
+        return jsonify({"error": "not found"}), 404
+    # Lock the same sequence record as signing before changing its day anchor.
+    pbs = PbsImport.query.filter_by(user_id=current_user.id).with_for_update().first()
+    sequences = copy.deepcopy(pbs.sequences or []) if pbs else []
+    seq = next((s for s in sequences if s["seq"] == row.data.get("seq")), None)
+    data = dict(row.data)
+    data["fit_for_duty"] = False
+    for key in ("ffd_signature", "ffd_signed_at", "ffd_signed_by", "ffd_first_signed_at",
+                "ffd_source", "ffd_packet"):
+        data.pop(key, None)
+    # Acceptance depends on FFD. Preserve its audit ledger, but require fresh acceptance.
+    state = copy.deepcopy(data.get("aircraft_state") or {})
+    state.pop("acceptance", None)
+    if "aircraft_state" in data:
+        data["aircraft_state"] = state
+    row.data = data
+    if seq:
+        dn, _ = _duty_day_for_leg(seq, row)
+        day = next((d for d in seq.get("duty_days", []) if d["duty_day"] == dn), None)
+        if day is not None:
+            day.pop("ffd_started_at", None)
+            rows = [r for (n, _), group in _mot_rows_for_sequence(seq).items()
+                    if n == dn for r in group]
+            first = _day_ffd_start(day, rows)
+            if first:
+                day["ffd_started_at"] = first.isoformat()
+            pbs.sequences = sequences
+    _save_leg(row, data)
+    LOG.info("UNSIGN FFD leg=%s by=%s", leg_id, current_user.username)
+    return jsonify({"fit_for_duty": False})
+
+
 @app.route("/fos/<int:leg_id>/gates", methods=["POST"])
 def set_gates(leg_id):
     row = _get_leg_row(leg_id)
@@ -3232,25 +4367,23 @@ def toggle_bookmark(leg_id):
     if not doc:
         return jsonify({"error": "doc code required"}), 400
     bookmarked = list(row.data.get("bookmarked_docs") or [])
+    cabin_zone_allowed = True
+    if doc == "CZR" or "CZR" in bookmarked:
+        cached = ReleaseCache.query.filter_by(leg_id=leg_id).first()
+        cabin_zone_allowed = _cabin_zone_allowed(row.data, (cached.payload or {}) if cached else {})
+        if doc == "CZR" and not cabin_zone_allowed:
+            return jsonify(error="Document not found"), 404
     if doc in bookmarked:
         bookmarked.remove(doc)
     else:
         bookmarked.append(doc)
-    data = _save_leg(row, {**row.data, "bookmarked_docs": bookmarked})
-    return jsonify({"bookmarked_docs": data.get("bookmarked_docs", [])})
+    _save_leg(row, {**row.data, "bookmarked_docs": bookmarked})
+    return jsonify(bookmarked_docs=[code for code in bookmarked if code != "CZR" or cabin_zone_allowed])
 
 
 @app.route("/fos/<int:leg_id>/resolve-date-slip", methods=["POST"])
 def resolve_date_slip(leg_id):
-    """Answers the full-screen lockout popup _store_leg's date-slip
-    detection triggers. Confirm hard-overwrites pairing_sched_out/in (the
-    strikethrough/on-time baseline — see DEFAULT_LEG) with the new day's
-    time, so the redispatched schedule becomes the accepted one instead of
-    permanently reading as "late" against a schedule that no longer
-    applies. Reject just dismisses the popup — dep_date/sched_out already
-    reflect the new day either way (that happened at merge time, before
-    this popup ever shows), only the pairing baseline is what's gated on
-    this decision."""
+    """Acknowledge a redispatch date change without rewriting the schedule."""
     row = _get_leg_row(leg_id)
     if not row:
         return jsonify({"error": "not found"}), 404
@@ -3258,11 +4391,7 @@ def resolve_date_slip(leg_id):
     action = body.get("action")
     if action not in ("confirm", "reject"):
         return jsonify({"error": "action must be 'confirm' or 'reject'"}), 400
-    slip = row.data.get("pending_date_slip")
     new_data = dict(row.data)
-    if action == "confirm" and slip:
-        new_data["pairing_sched_out"] = slip.get("new_sched_out") or new_data.get("pairing_sched_out")
-        new_data["pairing_sched_in"] = slip.get("new_sched_in") or new_data.get("pairing_sched_in")
     new_data["pending_date_slip"] = None
     data = _save_leg(row, new_data)
     return jsonify({"id": data["id"], "pairing_sched_out": data.get("pairing_sched_out"), "pairing_sched_in": data.get("pairing_sched_in")})
@@ -3280,7 +4409,7 @@ def _duty_day_for_leg(seq, leg_row):
     matched the same ICAO-normalized way _find()/carry_from already compare
     a PBS-pairing leg's raw station codes against a SimBrief-enriched leg's
     OFP codes, since Leg rows don't carry their duty_day/leg_index directly."""
-    flight_number = (leg_row.data.get("flight_number") or "").strip()
+    flight_number = str(leg_row.data.get("flight_number") or getattr(leg_row, "flight_number", "") or "").strip()
     origin_icao = _airport_icao(leg_row.data.get("origin", ""))
     dest_icao = _airport_icao(leg_row.data.get("destination", ""))
     for day in seq.get("duty_days") or []:
@@ -3396,6 +4525,9 @@ def recover_leg_accept(leg_id):
     if new_seq is None:
         return jsonify({"error": "; ".join(errs) or "could not apply recovery"}), 400
 
+    problem = _protect_logged_pairing(seq, new_seq)
+    if problem:
+        return jsonify(error=problem), 409
     pbs_row.sequences = [new_seq if s["seq"] == seq_number else s for s in pbs_row.sequences]
     db.session.commit()
     return jsonify(new_seq)
@@ -3470,7 +4602,7 @@ def recover_options(seq_number):
     # for simply has no signature, which is itself the answer.
     signed, report_hhmm = False, (day.get("report") or "")
     for row in Leg.query.filter_by(user_id=current_user.id).all():
-        if (row.data or {}).get("seq") != seq_number:
+        if not _sequence_keeps_row(seq, row):
             continue
         if (row.data.get("flight_number") or "").strip() == (leg.get("flight_number") or "").strip():
             signed = bool(row.data.get("fit_for_duty"))
@@ -3490,7 +4622,7 @@ def recover_options(seq_number):
     # the leg is dropped rather than rewritten. A late arrival or a
     # diversion did fly: the leg happened, it just ended somewhere or
     # sometime other than planned.
-    drop_disrupted = kind in ("late_departure", "cancelled")
+    drop_disrupted = kind in ("late_departure", "cancelled", "reassigned")
     if drop_disrupted:
         at_station = leg.get("origin")
     elif kind == "late_arrival":
@@ -3548,7 +4680,7 @@ def recover_options(seq_number):
                 cands, violations = pairing_edit.recover_from_disruption(
                     seq, dom, ap, legs_net, duty_day, leg_index,
                     at_station, at_hhmm, max_extra_days=extra,
-                    drop_disrupted=drop_disrupted,
+                    drop_disrupted=drop_disrupted, availability_same_day=kind in ("cancelled", "reassigned"),
                 )
             except Exception as e:
                 LOG.warning(f"recover_from_disruption({extra}) failed: {e}")
@@ -3563,7 +4695,7 @@ def recover_options(seq_number):
                         at_station, at_hhmm,
                         c["chain"], c["day_number"], c["dlegs_today"],
                         c["dblk_today"], c["duty_report_utc"], c["total_days"],
-                        drop_disrupted=drop_disrupted,
+                        drop_disrupted=drop_disrupted, availability_same_day=kind in ("cancelled", "reassigned"),
                     )
                 except Exception as e:
                     LOG.warning(f"recovery trial failed for {seq_number}: {e}")
@@ -3597,10 +4729,11 @@ def _disruption_start(ap, days, day, leg, leg_index, kind, at_hhmm, station_hint
     """
     day_legs = day.get("legs") or []
     kept = day_legs[:leg_index]
-    drop = kind in ("late_departure", "cancelled")
+    drop = kind in ("late_departure", "cancelled", "reassigned")
     try:
         if drop:
-            station, avail = pairing_edit.anchor_available(ap, leg, kept, at_hhmm)
+            station, avail = pairing_edit.anchor_available(
+                ap, leg, kept, at_hhmm, cancelled=kind in ("cancelled", "reassigned"))
             legs_flown = len(kept)
             block_flown = sum(pairing_edit._bid_or_hhmm_span_to_dec(l) for l in kept)
             disrupted_step = None
@@ -3695,6 +4828,82 @@ def report_disruption(seq_number):
                    unacknowledged=_unacked_message_count())
 
 
+def _remaining_recovery_plan(days, duty_day, leg_index, kind, steps):
+    """Follow the published chronology; never re-offer an already flown leg."""
+    remaining = []
+    for day in days:
+        if day["duty_day"] < duty_day:
+            continue
+        first = leg_index + (kind not in ("late_departure", "reassigned")) if day["duty_day"] == duty_day else 0
+        remaining.extend(dict(leg, _duty_day=day["duty_day"])
+                         for leg in (day.get("legs") or [])[first:])
+    for step in steps:
+        flown = step["leg"]
+        match = next((i for i, leg in enumerate(remaining)
+                      if (str(leg.get("flight_number")), leg.get("origin"), leg.get("destination"))
+                      == (str(flown["f"]), flown["o"], flown["d"])), None)
+        if match is not None:
+            remaining = remaining[match + 1:]
+    return remaining
+
+
+def _next_planned_recovery_leg(days, duty_day, leg_index, kind, steps, station):
+    remaining = _remaining_recovery_plan(days, duty_day, leg_index, kind, steps)
+    return next((leg for leg in remaining if leg.get("origin") == station), None)
+
+
+def _recovery_flight_options(ap, legs, state, planned, exclude, body):
+    sort = body.get('flight_sort') or 'departure'
+    if not isinstance(sort, str) or sort not in {'departure', 'clock', 'flight', 'destination', 'block'}:
+        raise ValueError('Unknown flight sort order')
+    query = str(body.get('flight_search') or '').strip().upper()
+    if len(query) > 80:
+        raise ValueError('Flight search must be 80 characters or fewer')
+    options = pairing_edit.step_options(ap, legs, state, planned=planned, exclude=exclude, limit=None, manual=True)
+    def matches(option):
+        city = getattr(ap, 'city', lambda station: station)
+        return not query or query in ' '.join(str(option.get(key) or '') for key in
+            ('flight_number','origin','destination')).upper() or query in str(city(option['destination'])).upper()
+    def key(option):
+        if sort == 'clock':
+            return option['dep_local'], option['dep_utc']
+        if sort == 'destination':
+            return option['destination'], option['dep_utc']
+        if sort == 'block':
+            return option['block'], option['dep_utc']
+        if sort == 'flight':
+            number = str(option['flight_number'])
+            digits = re.search(r'[0-9]+', number)
+            return re.sub(r'[0-9]+','',number), int(digits.group()) if digits else 0, number, option['dep_utc']
+        return option['dep_utc'], str(option['flight_number'])
+    for name in ('same_day', 'after_rest'):
+        rows = sorted((option for option in options[name] if matches(option)),
+                      key=lambda option: (option.get('cci_delay_minutes', 0) > 180, key(option)))
+        options[name + '_total'] = len(rows)
+        options[name] = rows[:100]
+    if options['planned'] and not matches(options['planned']['as_planned']):
+        options['planned'] = None
+    return options
+
+
+def _recovery_include(body, ap):
+    raw = body.get('include') or []
+    if isinstance(raw, str):
+        raw = re.split(r'[,\s]+', raw.strip()) if raw.strip() else []
+    if not isinstance(raw, list) or len(raw) > 12:
+        raise ValueError('Include up to 12 airport codes, separated by spaces or commas')
+    result = []
+    for code in raw:
+        if not isinstance(code, str) or not re.fullmatch(r'[A-Za-z]{3,4}', code.strip()):
+            raise ValueError('Include airport codes such as DFW or KDFW')
+        station = _airport_iata(code)
+        if not ap.known(station):
+            raise ValueError('Unknown Include airport: ' + code.strip().upper())
+        if station not in result:
+            result.append(station)
+    return result
+
+
 @app.route("/pbs/sequences/<seq_number>/recover-step", methods=["POST"])
 def recover_step(seq_number):
     """One step of building the repair by hand.
@@ -3743,7 +4952,11 @@ def recover_step(seq_number):
     dom = days[0]["legs"][0]["origin"] if days and days[0].get("legs") else ""
 
     legs_net, ap = _recovery_route_data(seq)
-    drop = kind in ("late_departure", "cancelled")
+    try:
+        required = _recovery_include(body, ap)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    drop = kind in ("late_departure", "cancelled", "reassigned")
 
     startstate, _prefix, err = _disruption_start(
         ap, days, day, leg, leg_index, kind, at_hhmm,
@@ -3753,9 +4966,11 @@ def recover_step(seq_number):
 
     cancelled = ((str(leg.get("flight_number") or "").strip(), leg["origin"], leg["destination"]),) if kind == "cancelled" else ()
     steps, _rests, endstate, err = pairing_edit.replay_picks(
-        ap, legs_net, startstate, picks, exclude=cancelled)
+        ap, legs_net, startstate, picks, exclude=cancelled, manual=True)
     if err:
         return jsonify({"error": err}), 400
+    visited = {startstate['station']} | {st['leg']['d'] for st in steps}
+    missing_include = [station for station in required if station not in visited]
     station = endstate["station"]
     avail = endstate["avail"]
     legs_flown = endstate["legs_flown"]
@@ -3776,6 +4991,8 @@ def recover_step(seq_number):
         "arr_local": pairing_edit._dec_to_hhmm(st["arr"] + ap.off(st["leg"]["d"])),
         "day": _label[st["day"]], "after_rest": bool(p.get("after_rest")),
         "cci_delay_minutes": int(p.get("cci_delay_minutes") or 0),
+        "turn_reduced": st.get("turn_reduced", False),
+        "recovery_warnings": st.get("recovery_warnings") or [],
     } for p, st in zip(picks, steps)]
 
     # The leg the pairing said to fly next, if the original trip still has
@@ -3794,68 +5011,80 @@ def recover_step(seq_number):
     exclude = () if (not cancelled_key or any(p["after_rest"] for p in picks)) \
         else (cancelled_key,)
 
-    planned = None
-    if not picks:
-        _from = leg_index + 1 if (kind == "cancelled" or not drop) else leg_index
-        rest_today = day_legs[_from:]
-        planned = next((l for l in rest_today if l.get("origin") == station), None)
-    else:
-        for d in days:
-            if d.get("duty_day", 0) < duty_day:
-                continue
-            planned = next((l for l in (d.get("legs") or [])
-                            if l.get("origin") == station), None)
-            if planned:
-                break
+    planned = _next_planned_recovery_leg(days, duty_day, leg_index, kind, steps, station)
 
-    # Delaying the rest of the day in one tap. Offered only when there is
-    # more than one leg left to place — a single leg is already one tap on
-    # the planned-leg card, and a second button for the same action is
-    # just noise.
-    rest_of_day = [l for l in day_legs[(leg_index if (drop and kind != "cancelled")
-                                        else leg_index + 1):]]
+    # Rebuild every remaining published duty day, preserving layovers.
+    remaining_plan = [dict(l, _duty_day=d["duty_day"])
+                   for d in days if d["duty_day"] >= duty_day
+                   for i, l in enumerate(d.get("legs") or [])
+                   if d["duty_day"] > duty_day or
+                   i >= (leg_index if (drop and kind != "cancelled") else leg_index + 1)]
     cascade = None
-    if len(rest_of_day) > 1 and not picks:
+    if remaining_plan and not picks and not body.get('options_only'):
         c_picks, placed, stopped = pairing_edit.cascade_delay(
-            ap, legs_net, startstate, rest_of_day, picks, exclude=exclude)
-        if len(placed) > 1:
+            ap, legs_net, startstate, remaining_plan, picks, exclude=exclude)
+        if placed:
             cascade = {
                 "picks": c_picks,
                 "legs": [{"flight_number": o["flight_number"], "origin": o["origin"],
                           "destination": o["destination"], "dep_local": o["dep_local"],
                           "arr_local": o["arr_local"], "after_rest": o["after_rest"],
                           "cci_delay_minutes": o.get("cci_delay_minutes", 0),
+                          "turn_reduced": o.get("turn_reduced", False),
                           "instead_of": o.get("instead_of")}
                          for o in placed],
-                "covers": len(placed), "of": len(rest_of_day),
+                "covers": len(placed), "of": len(remaining_plan),
                 "stopped_because": stopped,
             }
+
+    rejoin = None
+    if picks and not body.get("options_only"):
+        remaining = _remaining_recovery_plan(days, duty_day, leg_index, kind, steps)
+        # Try each remaining occurrence of this station, preserving the longest
+        # legal published suffix that reaches base and required stations.
+        for index, next_leg in enumerate(remaining):
+            if next_leg.get("origin") != station:
+                continue
+            suffix = remaining[index:]
+            joined_picks, placed, stopped = pairing_edit.cascade_delay(
+                ap, legs_net, startstate, suffix, picks, exclude=exclude)
+            if stopped or len(placed) != len(suffix) or not placed or placed[-1]["destination"] != dom:
+                continue
+            if not set(missing_include) <= {flight["destination"] for flight in placed}:
+                continue
+            rejoin = {"picks": joined_picks, "legs": placed, "kept": len(placed),
+                      "skipped": index, "from_day": next_leg["_duty_day"]}
+            break
 
     # Compare complete recoveries for every disruption, alongside the
     # existing planned-flight and manual next-leg choices.
     route = None
-    if not picks:
+    if not body.get("options_only") and (station != dom or day_number <= max(d["duty_day"] for d in days)):
         try:
-            rh = pairing_edit.route_home(
-                seq, dom, ap, legs_net, startstate, exclude=cancelled, limit=8)
+            rh = pairing_edit.rebuild_pairing(
+                seq, dom, ap, legs_net, endstate, exclude=exclude, limit=8, include=missing_include)
         except Exception as e:
-            LOG.warning(f"route_home failed for {seq_number} d{duty_day}: {e}")
+            LOG.warning(f"rebuild_pairing failed for {seq_number} d{duty_day}: {e}")
             rh = []
         route = []
         for opt in (rh or []):
             _lbl = {i: duty_day + n for n, i in enumerate(sorted(
-                {st["day"] for st in opt["steps"]} | ({duty_day} if startstate["legs_flown"] else set())))}
+                {st["day"] for st in steps + opt["steps"]} | ({duty_day} if startstate["legs_flown"] else set())))}
             route.append({
-                "picks": opt["picks"],
+                "picks": picks + opt["picks"],
                 "extra_days": max(0, _lbl[opt["steps"][-1]["day"]] - opt["original_days"]),
                 "ends_day": _lbl[opt["steps"][-1]["day"]],
                 "original_days": opt["original_days"],
+                "objective": opt.get("objective", "fill_pairing"),
                 "block": opt["block"],
                 "legs_count": opt["legs_count"],
                 "routing": [opt["steps"][0]["leg"]["o"]] + [st["leg"]["d"] for st in opt["steps"]],
                 "legs": [{
                     "flight_number": st["leg"]["f"], "origin": st["leg"]["o"],
                     "destination": st["leg"]["d"], "day": _lbl[st["day"]],
+                    "source_pairings": st["leg"].get("source_pairings") or [],
+                    "cci_delay_minutes": st.get("cci_delay_minutes", 0),
+                    "turn_reduced": st.get("turn_reduced", False),
                     "dep_local": pairing_edit._dec_to_hhmm(st["dep"] + ap.off(st["leg"]["o"])),
                     "arr_local": pairing_edit._dec_to_hhmm(st["arr"] + ap.off(st["leg"]["d"])),
                 } for st in opt["steps"]],
@@ -3867,18 +5096,21 @@ def recover_step(seq_number):
              "day_number": day_number, "hbt": endstate["hbt"],
              "last_origin": endstate.get("last_origin"),
              "last_equipment": endstate.get("last_equipment")}
-    options = pairing_edit.step_options(ap, legs_net, state, planned=planned,
-                                        exclude=exclude)
+    try:
+        options = _recovery_flight_options(ap, legs_net, state, planned, exclude, body)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
 
     return jsonify({
         "seq": seq_number, "duty_day": duty_day, "leg_index": leg_index,
         "kind": kind, "at": at_hhmm, "domicile": dom,
-        "station": station, "at_home": station == dom and bool(picks),
+        "station": station, "at_home": station == dom and bool(picks) and not missing_include,
+        "include": required, "include_missing": missing_include,
         "avail_local": pairing_edit._dec_to_hhmm(avail + ap.off(station)),
         "day_number": _label.get(day_number, duty_day), "legs_today": legs_flown,
         "block_today": round(block_flown, 2),
         "trail": trail, "options": options, "cascade": cascade,
-        "route_home": route,
+        "route_home": route, "rejoin": rejoin,
         "repair_window_end": _repair_window_end(
             at_hhmm, day.get("report") or "",
             leg_index > 0 or duty_day > (days[0].get("duty_day") if days else 1)),
@@ -3956,14 +5188,14 @@ def recover_accept(seq_number):
     # this constraint, so applying one has to honor the same reading of it.
     signed = False
     for row in Leg.query.filter_by(user_id=current_user.id).all():
-        if (row.data or {}).get("seq") != seq_number:
+        if not _sequence_keeps_row(seq, row):
             continue
         if (row.data.get("flight_number") or "").strip() == (leg.get("flight_number") or "").strip():
             signed = bool(row.data.get("fit_for_duty"))
             break
     # Same two-shape reading as /recover-options — the option was searched
     # under it, so applying it has to honor it.
-    drop_disrupted = kind in ("late_departure", "cancelled")
+    drop_disrupted = kind in ("late_departure", "cancelled", "reassigned")
     if drop_disrupted:
         at_station = leg.get("origin")
     elif kind == "late_arrival":
@@ -3972,6 +5204,12 @@ def recover_accept(seq_number):
         at_station = (body.get("station") or "").strip().upper() or leg.get("destination")
 
     legs_net, ap = _recovery_route_data(seq)
+    try:
+        required = _recovery_include(body, ap)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if required and tier != 'manual':
+        return jsonify(error='Include airports requires a fresh or manually built reassignment'), 400
     if tier == "manual":
         startstate, prefix_steps, err = _disruption_start(
             ap, days, day, leg, leg_index, kind, at_hhmm,
@@ -3980,11 +5218,15 @@ def recover_accept(seq_number):
             return jsonify({"error": err}), 400
         steps, rests, _end, err = pairing_edit.replay_picks(
             ap, legs_net, startstate, picks,
-            exclude=((str(leg.get("flight_number") or "").strip(), leg["origin"], leg["destination"]),) if kind == "cancelled" else ())
+            exclude=((str(leg.get("flight_number") or "").strip(), leg["origin"], leg["destination"]),) if kind == "cancelled" else (), manual=True)
         if err:
             return jsonify({"error": err}), 400
         if not steps or steps[-1]["leg"]["d"] != dom:
             return jsonify({"error": "recovery must finish at your base"}), 400
+        visited = {startstate['station']} | {st['leg']['d'] for st in steps}
+        missing_include = sorted(set(required) - visited)
+        if missing_include:
+            return jsonify(error='Reassignment must include: ' + ', '.join(missing_include)), 400
         new_seq, errs = pairing_edit.apply_steps(
             seq, dom, ap, duty_day, leg_index, prefix_steps, steps, rests)
     elif tier == "day_intact":
@@ -4000,10 +5242,14 @@ def recover_accept(seq_number):
             seq, dom, ap, legs_net, duty_day, leg_index,
             at_station, at_hhmm,
             chain, day_number, dlegs_today, dblk_today, duty_report_utc, total_days,
-            drop_disrupted=drop_disrupted,
+            drop_disrupted=drop_disrupted, availability_same_day=kind in ("cancelled", "reassigned"),
         )
     if new_seq is None:
         return jsonify({"error": "; ".join(errs) or "could not apply this option"}), 400
+
+    problem = _protect_logged_pairing(seq, new_seq)
+    if problem:
+        return jsonify(error=problem), 409
 
     # The repaired trip is a NEW sequence, marked with a trailing asterisk,
     # and the pairing as published stays exactly as it was. Overwriting it
@@ -4015,6 +5261,15 @@ def recover_accept(seq_number):
     base_seq = seq_number[:-1] if seq_number.endswith("*") else seq_number
     starred = base_seq + "*"
     new_seq = dict(new_seq, seq=starred)
+    source_groups = _mot_rows_for_sequence(seq)
+    for rebuilt_day in new_seq.get("duty_days") or []:
+        dn = rebuilt_day["duty_day"]
+        old_day = next((d for d in seq.get("duty_days") or [] if d["duty_day"] == dn), None)
+        if old_day and dn <= duty_day:
+            started = _day_ffd_start(old_day, [r for (day_no, _), rows in source_groups.items()
+                                             if day_no == dn for r in rows])
+            if started:
+                rebuilt_day["ffd_started_at"] = started.isoformat()
     pbs_row.sequences = ([x for x in pbs_row.sequences if x["seq"] != starred]
                          + [new_seq])
     if (current_user.active_seq or "") in (seq_number, base_seq):
@@ -4310,7 +5565,10 @@ def aeroapi_suggest():
     if not orig or not dest:
         return jsonify({"error": "origin and destination (ICAO) required"}), 400
     try:
-        result = aeroapi.get_suggestions(api_key, orig, dest)
+        aircraft_type = body.get("aircraft_type")
+        result = aeroapi.get_suggestions(
+            api_key, orig, dest, aircraft_type if isinstance(aircraft_type, str) else "",
+        )
     except aeroapi.AeroApiError as e:
         return jsonify({"error": str(e)}), 502
     return jsonify(result)
@@ -4340,6 +5598,14 @@ def sign_leg(leg_id):
         f"{kind}_signed_at": signed_at,
         f"{kind}_signed_by": signed_by,
     }
+    if kind in ('eflightplan','ffd'):
+        _cache=ReleaseCache.query.filter_by(leg_id=leg_id).first()
+        _release=(_cache.payload or {}).get('aircraft_release') if _cache else None
+        if _release and (new_data.get('fit_for_duty') or kind=='ffd') and new_data.get('eflightplan_signature'):
+            from aircraft_exchange import apply_update
+            new_data['aircraft_state']=apply_update(row.data.get('aircraft_state') or {},
+                {'kind':'acceptance','empId':_release['empId'],'revision':_release['revision'],
+                 'releaseToken':_release['token'],'fit':True},_release,now=signed_at)
     # Fit for Duty is a real attestation, not a bare checkbox — signing it
     # here sets the flag directly (not toggle_ffd's flip) so re-signing
     # can never accidentally turn an already-true declaration back off.
@@ -4424,7 +5690,20 @@ def simbrief_api_generated_at():
     user_id = request.args.get("user", "")
     if not user_id:
         return jsonify({"error": "user required"}), 400
-    return jsonify({"time_generated": simbrief_ofp.fetch_ofp_generated_at(user_id)})
+    # The identity rides along because a timestamp alone cannot say WHICH
+    # flight it belongs to. An account holds one OFP — whichever flight was
+    # dispatched last — so a caller comparing only timestamps would read the
+    # next flight's plan as a replan of the one it is looking at. Same leak
+    # _ofp_is_this_leg() closes on the generation path.
+    fields = {}
+    try:
+        fields = _cached_ofp_fields(user_id) or {}
+    except Exception as exc:
+        LOG.warning(f"OFP identity unavailable for freshness probe: {type(exc).__name__}")
+    return jsonify({"time_generated": simbrief_ofp.fetch_ofp_generated_at(user_id),
+                    "flight_number": fields.get("flight_number", ""),
+                    "origin": _airport_icao(fields.get("origin", "")),
+                    "destination": _airport_icao(fields.get("destination", ""))})
 
 
 @app.route("/release/status")
@@ -4435,14 +5714,17 @@ def release_status():
     })
 
 
-def _gate_release_payload(payload, fit_for_duty):
+def _gate_release_payload(payload, record):
     """A soft gate, not a hard block — the PDF still generates, caches,
     and can be VIEWED in-app either way (per the original "banner, not a
     block on generation" design). Only the fit_for_duty flag rides along;
     the frontend uses it to lock the actual Export/Download actions and
     show the floating warning banner, while the PDF bytes themselves stay
     in the payload so viewDoc() can still render the document."""
-    return {**payload, "fit_for_duty": bool(fit_for_duty)}
+    result = {**payload, "fit_for_duty": bool(record.get("fit_for_duty"))}
+    if not _cabin_zone_allowed(record, payload):
+        result.pop("cabin_zone_pdf_b64", None)
+    return result
 
 
 def _ofp_is_this_leg(simbrief_user, record):
@@ -4567,6 +5849,7 @@ _DISRUPTION_LABELS = {
     "late_arrival": "LATE ARRIVAL",
     "diverted": "DIVERTED",
     "cancelled": "CANCELLED",
+    "reassigned": "REASSIGNED",
 }
 
 
@@ -4693,28 +5976,32 @@ OPERATOR_RELEASE_DEFAULTS = {
     "EMY": ("masterlog", "TLR"),
     "SSX": ("jetplan", "TLR"),
     "RBD": ("jetplan", "TLR"),
+    "CRD": ("delta", "TLR"),
     "PFT": ("jetplan", "TLR"),
 }
 _RELEASE_FALLBACK = ("masterlog", "TPS")
 # The sheet a format is built around, used when the pilot picks a format but
 # leaves the sheet on "follow the operator". MASTERLOG renders either, so it
 # keeps whatever the operator asked for.
-FORMAT_REPORT_TYPES = {"jetplan": "TLR", "fos": "TPS"}
+FORMAT_REPORT_TYPES = {"jetplan": "TLR", "fos": "TPS", "hawaiian": "TPS", "northjet": "TLR", "midwestern": "TPS", "delta": "TLR"}
 
 
 def _release_choice(record):
     """(ofp_format, report_type) for this leg — the pilot's Settings when
     they have set one, otherwise the operator's own default.
 
-    `airline_iata` is the pack's OPERATOR code (NAC/EMY/SSX/RBD/PFT), which
-    is what the leg actually carries; there is no separate operator field.
+    Pairing legs normally carry their operator code in `airline_iata`.
+    Imported OFPs also retain the flight's explicit ICAO airline code.
     """
     # airline_iata carries whichever code its source used: a PBS-sourced leg
     # has the pack's operator ("RBD"), a SimBrief-sourced one has the airline
     # IATA ("YC"). Keyed on the operator code alone, every SimBrief leg fell
-    # through to the fallback — a Cardinal flight reported operator=YC and
-    # got MASTERLOG+TPS instead of JetPlan+TLR.
+    # through to the fallback. The Cardinal release is specific to CRD,
+    # which can be stored as the explicit ICAO code on imported OFPs.
     code = (record.get("airline_iata") or "").strip().upper()
+    icao = (record.get("airline_icao") or "").strip().upper()
+    if icao == "CRD":
+        code = icao
     opr = code if code in OPERATOR_RELEASE_DEFAULTS else _IATA_TO_ICAO.get(code, code)
     fmt, rpt = OPERATOR_RELEASE_DEFAULTS.get(opr, _RELEASE_FALLBACK)
     chosen_fmt = (getattr(current_user, "ofp_format", "") or "").strip().lower()
@@ -4867,6 +6154,241 @@ def check_messages():
     return jsonify({"unacknowledged": _unacked_message_count()})
 
 
+def _cg_target_packet(record):
+    fleet = str(record.get('fleet_type') or record.get('icaocode') or '').upper()
+    aircraft = _FLEET_TYPE_ICAO.get(fleet, fleet)
+    return build_a321_target(dict(record, origin=_airport_icao(record.get('origin')),
+        destination=_airport_icao(record.get('destination'))), aircraft)
+
+
+@app.route('/fos/<int:leg_id>/load-target', methods=['GET'])
+def load_target(leg_id):
+    record = _get_leg(leg_id)
+    if not record:
+        return jsonify(error='not found'), 404
+    try:
+        fleet=str(record.get('fleet_type') or record.get('icaocode') or '').upper().replace('-','')
+        if fleet.startswith('MD8') or fleet in ('S80','M80'):
+            cache=ReleaseCache.query.filter_by(leg_id=leg_id).first()
+            packet=(cache.payload if cache else {}).get('aircraft_master_load')
+            if not packet:raise ValueError('SYNC CCI RELEASE FOR MD80 MASTER TPS / WBD')
+        else:packet = _cg_target_packet(record)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 422
+    response = jsonify(packet=packet)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@app.route('/api/plugin/aim-cg', methods=['GET'])
+def plugin_load_target():
+    # This test service computes a target only from supplied flight identity.
+    # It never reads a user's flight records or exposes private account data.
+    try:
+        aircraft = request.args.get('aircraft', '').upper()
+        if aircraft.replace('-','').startswith('MD8') or aircraft=='S80':raise ValueError('MD80 loading requires the authenticated CCI master TPS packet')
+        number = request.args.get('flight_number', '').upper()
+        origin = request.args.get('origin', '').upper()
+        destination = request.args.get('destination', '').upper()
+        departure = request.args.get('departure_date', '')
+        if not re.fullmatch(r'[A-Z]{0,3}[0-9]{1,6}', number):
+            raise ValueError('valid flight number required')
+        if not all(re.fullmatch(r'[A-Z]{4}', code) for code in (origin,destination)):
+            raise ValueError('ICAO origin and destination required')
+        departure = datetime.strptime(departure, '%Y-%m-%d').date().isoformat()
+        packet = build_a321_target(dict(id=None, flight_number=number, origin=origin,
+            destination=destination, dep_date=departure,
+            **({key:request.args.get(key) for key in ('planned_cargo_lbs','planned_pax',
+                'pax_weight_lbs','planned_zfw_lbs')} if 'planned_cargo_lbs' in request.args else {})), aircraft)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 422
+    response = jsonify(packet)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+# Flight pairing is session-authenticated; exchange validates its own flight capability.
+from aircraft_exchange import register as register_aircraft_exchange
+register_aircraft_exchange(app, db, Leg, ReleaseCache, _get_leg_row, _airport_icao, _cg_target_packet)
+
+def _takeoff_departure_options(origin):
+    from write_tps_section import load_full_runway_index, load_runway_index
+    full = load_full_runway_index().get(origin, {})
+    index = load_runway_index()
+    options = [
+        dict(runway=runway, taxiway=entry["taxiway"], tora_ft=round(entry["tora_ft"]))
+        for (airport, runway), entries in sorted(index.items())
+        if airport == origin
+        for entry in sorted(entries, key=lambda entry: entry["taxiway"])
+    ]
+    runways = sorted(set(full) | {option["runway"] for option in options})
+    # Full TORA per runway, so the preview can show the intersection length
+    # against the whole runway rather than leaving the pilot to do the
+    # subtraction. Keyed by runway; absent when the airport is unindexed.
+    full_lengths = {runway: round(data["tora_ft"]) for runway, data in full.items()
+                    if isinstance(data, dict) and data.get("tora_ft")}
+    return runways, options, full_lengths
+
+
+def _takeoff_pastes(text, origin, runway=None, taxiway=None):
+    """Every pasted calculator result, each resolved to its own TPS row.
+
+    A pilot computing several runways pastes several results at once, so the
+    selector only constrains a single result — with more than one, each paste
+    names its own runway and is resolved on its own. Two results aimed at the
+    same row are refused rather than silently letting the last one win.
+    """
+    scenarios = parse_many_dispatch_tps_overrides(text)
+    if len(scenarios) > 1:
+        runway = taxiway = None
+    resolved = [_takeoff_paste(scenario, origin, runway, taxiway) for scenario in scenarios]
+    seen = {}
+    for scenario in resolved:
+        target = scenario.get("intersection_identifier") or scenario["runway"]
+        if target in seen:
+            raise OverrideError(
+                f"Two pasted results both apply to {target}. Paste one result per runway.")
+        seen[target] = scenario
+    # A TPS is a single-thrust-rating document: the header names one rating and
+    # every runway on the sheet is presented at it, which is why a runway with
+    # no solution at that rating reads RQST NEW TPS rather than falling back to
+    # another. Results at different ratings therefore cannot share a sheet —
+    # and the renderer would silently take whichever was pasted last. Request a
+    # separate TPS per rating instead.
+    ratings = {_thrust_rating_label(scenario["thrust"]) for scenario in resolved}
+    if len(ratings) > 1:
+        raise OverrideError(
+            "These results use different thrust ratings (" + ", ".join(sorted(ratings))
+            + "). A TPS carries one rating, so paste results from a single rating "
+              "and request a separate TPS for the others.")
+    return resolved
+
+
+def _thrust_rating_label(thrust):
+    """Normalise a pasted thrust setting to its rating, so D-TO1 == TO-1."""
+    label = (thrust or "").strip().upper().replace(" ", "")
+    if label.startswith("D-"):
+        label = label[2:]
+    return label.replace("-", "")
+
+
+def _takeoff_paste(scenario, origin, runway=None, taxiway=None):
+    if not scenario:
+        return None
+    if scenario["airport"] != origin:
+        raise OverrideError(f"The pasted airport must match this flight's departure ({origin}).")
+    if runway and runway != scenario["runway"]:
+        raise OverrideError(f"The pasted runway must match the selected runway ({runway}).")
+    if taxiway:
+        if not runway or not isinstance(taxiway, str) or not re.fullmatch(r"[A-Z0-9]{1,8}", taxiway):
+            raise OverrideError("Select a valid departure intersection.")
+        if scenario.get("taxiway") and scenario["taxiway"] != taxiway:
+            raise OverrideError("The pasted taxiway must match the selected intersection.")
+    # Resolve the departure point whether or not a taxiway was picked. Doing
+    # this only under `if taxiway` meant a paste that identifies its own
+    # intersection — SimBrief writes the displacement into the RWY field, as
+    # in "RWY 08R/-1316" for KMIA 08RX — was parsed, shown in the preview as
+    # plain "08R", and then silently given the full-length row. The resolver
+    # is the same one the TPS uses, so the preview now agrees with the packet
+    # and a bad paste is refused here rather than at generation.
+    from write_tps_section import calculator_intersection, load_full_runway_index, load_runway_index
+    resolve_rwy = runway or scenario["runway"]
+    full = load_full_runway_index().get(origin, {}).get(resolve_rwy, {}).get("tora_ft", 0)
+    if taxiway:
+        scenario["taxiway"] = taxiway
+    resolved = calculator_intersection(scenario, full, load_runway_index())
+    if resolved:
+        scenario["intersection_identifier"], resolved_taxiway = resolved
+        # Carry the taxiway the resolver settled on, so the card can say
+        # "08RX via L2" instead of leaving the pilot to infer it.
+        scenario.setdefault("taxiway", resolved_taxiway)
+    return scenario
+
+
+@app.post("/fos/<int:leg_id>/takeoff-preview")
+def takeoff_preview(leg_id):
+    leg = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+    if leg is None:
+        return jsonify(error="Flight not found."), 404
+    origin = _airport_icao(leg.data.get("origin"))
+    runways, options, full_lengths = _takeoff_departure_options(origin)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="Paste a takeoff calculator result."), 400
+    try:
+        scenarios = _takeoff_pastes(body.get("text", ""), origin,
+                                    body.get("runway"), body.get("taxiway"))
+    except OverrideError as exc:
+        return jsonify(error=str(exc), runways=runways, intersections=options,
+                       full_lengths=full_lengths), 422
+    # `scenario` stays for a single result so nothing downstream has to care
+    # about the common case; `scenarios` carries all of them.
+    response = jsonify(scenario=scenarios[0] if len(scenarios) == 1 else None,
+                       scenarios=scenarios, runways=runways, intersections=options,
+                       full_lengths=full_lengths)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/fos/<int:leg_id>/release-summary")
+def release_summary(leg_id):
+    record = _get_leg(leg_id)
+    if not record:
+        return jsonify(error="not found"), 404
+    user_id = current_user.default_simbrief_user or os.environ.get("SIMBRIEF_USER")
+    if not user_id:
+        return jsonify({})
+    from aircraft_exchange import identity
+    try:
+        fields = _cached_ofp_fields(user_id)
+        if identity(fields, _airport_icao) != identity(record, _airport_icao):
+            return jsonify({})
+    except (requests.RequestException, ValueError, ET.ParseError):
+        return jsonify({})
+    keys = ("route", "planned_zfw_lbs", "planned_tow_lbs", "planned_ldw_lbs")
+    response = jsonify({key: fields[key] for key in keys if fields.get(key)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/fos/<int:leg_id>/release/download/<kind>")
+def download_release_document(leg_id, kind):
+    leg = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+    fields = {
+        "rls": "rls_pdf_b64", "wb": "wb_pdf_b64", "fi": "fi_pdf_b64",
+        "fil": "fil_pdf_b64", "cabin_zone": "cabin_zone_pdf_b64",
+        "loadplan": "loadplan_pdf_b64", "weather": "weather_pdf_b64",
+        "notams": "notams_pdf_b64", "field_report": "field_report_pdf_b64",
+    }
+    if leg is None or kind not in fields:
+        return jsonify(error="Document not found"), 404
+    if not leg.data.get("fit_for_duty"):
+        return jsonify(error="Sign Fit for Duty first to export"), 403
+    cached = ReleaseCache.query.filter_by(leg_id=leg_id).first()
+    payload = (cached.payload or {}) if cached else {}
+    if kind == "cabin_zone" and not _cabin_zone_allowed(leg.data, payload):
+        return jsonify(error="Document not found"), 404
+    encoded = payload.get(fields[kind])
+    if not encoded:
+        return jsonify(error="Document not found"), 404
+
+    release_name = payload.get("filename") or "Release.pdf"
+    if kind == "loadplan":
+        name = payload.get("loadplan_filename") or "Loadplan.pdf"
+    elif kind == "rls":
+        name = release_name
+    else:
+        name = release_name.removesuffix(".pdf").removesuffix("-RLS") + f"-{kind.upper()}.pdf"
+    if not name.lower().endswith(".pdf"):
+        name += ".pdf"
+    response = send_file(io.BytesIO(base64.b64decode(encoded)), mimetype="application/pdf",
+                         as_attachment=True, download_name=name)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/fos/<int:leg_id>/release", methods=["POST"])
 def generate_release(leg_id):
     """Generates (or, by far the common case, just returns) this leg's
@@ -4897,18 +6419,38 @@ def generate_release(leg_id):
 
     body = request.get_json(silent=True) or {}
     cached = ReleaseCache.query.filter_by(leg_id=leg_id).first()
-    if cached and not body.get("force"):
+    read_only = body.get("cached_only") or body.get("metadata_only")
+    try:
+        override = None if read_only else (_takeoff_pastes(
+            body.get("dispatch_tps_override", ""), _airport_icao(record.get("origin")),
+            body.get("dispatch_tps_runway"), body.get("dispatch_tps_taxiway")) or None)
+    except OverrideError as exc:
+        return jsonify(error=str(exc)), 422
+    if cached and (read_only or not (body.get("force") or override)):
+        if body.get("metadata_only"):
+            response = jsonify({
+                "generated_at": cached.generated_at.isoformat(),
+                "generation": cached.payload.get("generation", 0),
+                "fit_for_duty": bool(record.get("fit_for_duty")),
+            })
+            response.headers["Cache-Control"] = "no-store"
+            return response
         return jsonify({
-            **_gate_release_payload(cached.payload, record.get("fit_for_duty")),
+            **_gate_release_payload(cached.payload, record),
             "cached": True, "generated_at": cached.generated_at.isoformat(),
         })
-    if body.get("cached_only"):
+    if body.get("cached_only") or body.get("metadata_only"):
         return jsonify({"error": "no release has been generated for this flight yet"}), 404
+
+    # Housekeeping on the slow path only — generation already takes a minute,
+    # and a read must never be the thing that removes a release.
+    _prune_expired_releases()
 
     if not release_engine.is_available():
         return jsonify({"error": release_engine.import_error()}), 503
 
-    user_id = body.get("user_id") or os.environ.get("SIMBRIEF_USER")
+    user_id = (body.get("user_id") or current_user.default_simbrief_user
+               or os.environ.get("SIMBRIEF_USER"))
     if not user_id:
         return jsonify({"error": "no SimBrief user id — pass \"user_id\" or set SIMBRIEF_USER"}), 400
 
@@ -4927,9 +6469,27 @@ def generate_release(leg_id):
         _fmt, _rpt = _release_choice(record)
         LOG.info(f"[RELEASE] operator={record.get('airline_iata') or '?'} "
                  f"format={_fmt} report={_rpt}")
-        rls_bytes, wb_bytes, filename = release_engine.generate_release_pdfs(
-            user_id, gate=record.get("dep_gate", ""), arr_gate=record.get("arr_gate", ""),
-            generation=generation, ofp_format=_fmt, report_type=_rpt)
+        loadplan_pdf = None
+        loadplan_filename = None
+        loadplan_kwargs = {}
+        loadplan_balance = {}
+        if loadplan_engine.supports(_FLEET_TYPE_ICAO.get(
+                str(record.get("fleet_type") or "").upper(),
+                str(record.get("fleet_type") or "").upper())):
+            ofp_xml, loadplan_pdf, loadplan_filename = loadplan_engine.generate_for_leg(
+                user_id, record, airport_icao=_airport_icao, balance=loadplan_balance)
+            loadplan_kwargs["ofp_xml"] = ofp_xml
+        takeoff_output = {}
+        if override:
+            loadplan_kwargs["dispatch_tps_override"] = override
+        with loadplan_engine.using_md11_balance(loadplan_balance):
+            rls_bytes, wb_bytes, filename = release_engine.generate_release_pdfs(
+                user_id, gate=record.get("dep_gate", ""), arr_gate=record.get("arr_gate", ""),
+                generation=generation, ofp_format=_fmt, report_type=_rpt,
+                pairing_seq=record.get("seq", ""), mot=_release_mot_display(record),
+                schedule=record, takeoff_output=takeoff_output, **loadplan_kwargs)
+    except OverrideError as e:
+        return jsonify(error=str(e)), 422
     except RuntimeError as e:
         return jsonify({"error": str(e)}), 502
 
@@ -4942,8 +6502,15 @@ def generate_release(leg_id):
         "ofp_time_generated": _ofp_time_generated(user_id),
         "rls_pdf_b64": base64.b64encode(rls_bytes).decode("ascii"),
     }
+    if loadplan_pdf:
+        payload["loadplan_pdf_b64"] = base64.b64encode(loadplan_pdf).decode("ascii")
+        payload["loadplan_filename"] = loadplan_filename
     if wb_bytes:
         payload["wb_pdf_b64"] = base64.b64encode(wb_bytes).decode("ascii")
+        from pypdf import PdfReader
+        _master_pages=PdfReader(io.BytesIO(wb_bytes)).pages
+        payload['master_tps_text']='\n'.join(page.extract_text(extraction_mode='layout') or '' for page in _master_pages)
+
 
     try:
         named_pages = release_engine.extract_named_pages(rls_bytes)
@@ -4955,6 +6522,86 @@ def generate_release(leg_id):
         if named_pages.get(kind):
             payload[field] = base64.b64encode(named_pages[kind]).decode("ascii")
 
+    # Bind acceptance to the exact OFP revision used by this cached release.
+    try:
+        import hashlib
+        source_xml = loadplan_kwargs.get('ofp_xml')
+        if source_xml:
+            source_root = ET.fromstring(source_xml)
+        else:
+            _response = requests.get('https://www.simbrief.com/api/xml.fetcher.php',
+                params={'userid' if str(user_id).isdigit() else 'username':str(user_id)}, timeout=15)
+            _response.raise_for_status();source_root=ET.fromstring(_response.content)
+        source_time=(source_root.findtext('params/time_generated') or '').strip()
+        if str(source_time)!=str(payload.get('ofp_time_generated')):
+            raise ValueError('OFP changed during release generation')
+        _number=lambda v:str(v or '').strip().lstrip('0') or '0'
+        if (_number(source_root.findtext('general/flight_number'))!=_number(record.get('flight_number'))
+            or source_root.findtext('origin/icao_code')!=_airport_icao(record.get('origin'))
+            or source_root.findtext('destination/icao_code')!=_airport_icao(record.get('destination'))):
+            raise ValueError('OFP identity mismatch')
+        from aircraft_exchange import identity as aircraft_flight_identity
+        _source_date=datetime.fromtimestamp(int(source_root.findtext('times/sched_out')),tz=timezone.utc).date().isoformat()
+        if _source_date!=aircraft_flight_identity(record,_airport_icao)['date']:raise ValueError('OFP departure date mismatch')
+        _revision=(source_root.findtext('general/release') or '').strip()
+        _emp=(source_root.findtext('fetch/userid') or '').strip()
+        if not _revision or not _emp:raise ValueError('Release identity incomplete')
+        _source='|'.join((_revision,source_root.findtext('params/request_id') or '',source_root.findtext('params/time_generated') or ''))
+        factor=2.20462262 if (source_root.findtext('params/units') or '').lower() in ('kg','kgs') else 1
+        weights=lambda path:round(float(source_root.findtext(path))*factor)
+        payload['aircraft_load_inputs']={'planned_cargo_lbs':weights('weights/cargo'),
+            'planned_pax':int(source_root.findtext('weights/pax_count')),
+            'pax_weight_lbs':weights('weights/pax_weight'),'planned_zfw_lbs':weights('weights/est_zfw'),
+            'planned_fuel_lbs':weights('fuel/plan_ramp')}
+        if (source_root.findtext('aircraft/icaocode') or '').upper().replace('-','').startswith('MD8'):
+            from md80_master import from_ofp
+            payload['aircraft_master_load']=from_ofp(source_root)
+        if loadplan_balance:
+            zfw_cg = round(loadplan_balance['zfw_mac'], 1)
+            payload['aircraft_master_load'] = {
+                'schema_version': 2, 'leg_id': leg_id, 'aircraft': 'MD11',
+                'aircraft_family': 'MD11', 'revision': int(_revision) if _revision.isdigit() else _revision,
+                'flight_number': record['flight_number'], 'departure_date': _source_date,
+                'origin': source_root.findtext('origin/icao_code'),
+                'destination': source_root.findtext('destination/icao_code'),
+                'aim_cg': {'basis': 'ZFW', 'unit': 'percent_mac', 'value': zfw_cg},
+                'cci_planned_balance': {'zfw_cg_percent_mac': zfw_cg,
+                                        'tow_cg_percent_mac': round(loadplan_balance['tow_mac'], 1)},
+                'apply_loading': False, 'envelope_validation': 'required_before_loading',
+            }
+        payload['aircraft_release']={'revision':_revision,'empId':_emp,'token':hashlib.sha256(_source.encode()).hexdigest()}
+        from fmc_uplink import build_fmc_uplink
+        try:
+            payload['fmc_uplink'] = build_fmc_uplink(source_root,
+                aircraft_flight_identity(record, _airport_icao), payload['aircraft_release'])
+        except (ValueError, TypeError, OverflowError) as exc:
+            LOG.warning('FMC uplink snapshot unavailable: %s', type(exc).__name__)
+        if (takeoff_output and str(takeoff_output.get('ofp_time_generated')) == str(source_time)
+            and takeoff_output.get('origin') == source_root.findtext('origin/icao_code')
+            and takeoff_output.get('destination') == source_root.findtext('destination/icao_code')
+            and _number(takeoff_output.get('flight_number')) == _number(source_root.findtext('general/flight_number'))):
+            payload['takeoff_performance'] = dict(takeoff_output,
+                release_id=payload['aircraft_release']['token'], revision=_revision,
+                flight_date=_source_date)
+        payload["release_aircraft_icao"] = _fleet_type_icao(source_root.findtext("aircraft/icaocode"))
+        if _cabin_zone_allowed(record, payload):
+            try:
+                from cabin_zone_report import build_cabin_zone_report
+                payload['cabin_zone_pdf_b64'] = base64.b64encode(
+                    build_cabin_zone_report(source_root, _fleet_operator_code(record))).decode('ascii')
+            except Exception as exc:
+                LOG.warning('Cabin report unavailable: %s', type(exc).__name__)
+    except Exception as exc:
+        LOG.warning('Aircraft release identity unavailable: %s',type(exc).__name__)
+    # EVERY pasted result has to be traceable to a row in the packet, not just
+    # one of them — a paste carries up to five, each landing on its own runway.
+    # This compared the whole list against a single row's scenario, so the
+    # moment a paste was used the comparison could never match and the release
+    # was refused outright.
+    _packet_rows = payload.get('takeoff_performance', {}).get('runways', [])
+    _linked = [row.get('tps_values', {}).get('dispatch_override') for row in _packet_rows]
+    if override and not all(scenario in _linked for scenario in override):
+        return jsonify(error="The overridden TPS could not be linked to this release's packet. Refresh the SimBrief plan and try again."), 409
     generated_at = datetime.now(timezone.utc)
     if cached:
         cached.filename, cached.payload, cached.generated_at = filename, payload, generated_at
@@ -4967,7 +6614,7 @@ def generate_release(leg_id):
         f"{_msg_prefix(record)} [NEW] RLS AVAILABLE",
         f"rls-new:{leg_id}", record=record, leg_id=leg_id)
     return jsonify({
-        **_gate_release_payload(payload, record.get("fit_for_duty")),
+        **_gate_release_payload(payload, record),
         "cached": False, "generated_at": generated_at.isoformat(),
     })
 
@@ -4975,7 +6622,7 @@ def generate_release(leg_id):
 def _archive_rows():
     """This pilot's legs, newest first, as plain dicts (each with "id")."""
     rows = Leg.query.filter_by(user_id=current_user.id).order_by(Leg.created_at.desc()).all()
-    return [{**r.data, "id": r.id} for r in rows]
+    return [{**r.data, "id": r.id} for r in rows if not r.data.get("recent_hidden")]
 
 
 @app.route("/archive")
@@ -4986,6 +6633,7 @@ def archive():
             "origin": r.get("origin"), "destination": r.get("destination"),
             "dep_date": r.get("dep_date"), "signed_in": r.get("signed_in"),
             "fit_for_duty": r.get("fit_for_duty"),
+            "actual_times": r.get("actual_times") or {},
         }
         for r in _archive_rows()
     ]
@@ -5015,16 +6663,21 @@ def delete_leg(leg_id):
 
 @app.route("/archive", methods=["DELETE"])
 def clear_archive():
-    """Removes every archived flight for this pilot."""
-    if any(r.data.get("completed_flight") for r in Leg.query.filter_by(user_id=current_user.id).all()):
-        return jsonify(error="Completed flights are retained for HI117 history. Remove individual uncompleted flights, or clear completion records first."), 409
+    """Clear Recent Flights while retaining completed HI117 history."""
+    rows = Leg.query.filter_by(user_id=current_user.id).all()
+    removable = [row.id for row in rows if not row.data.get("completed_flight")]
+    retained = 0
+    for row in rows:
+        if row.data.get("completed_flight"):
+            row.data = {**row.data, "recent_hidden": True}
+            retained += 1
     ReleaseCache.query.filter(ReleaseCache.leg_id.in_(
-        db.session.query(Leg.id).filter_by(user_id=current_user.id)
+        removable
     )).delete(synchronize_session=False)
-    Leg.query.filter_by(user_id=current_user.id).delete(synchronize_session=False)
+    Leg.query.filter(Leg.id.in_(removable)).delete(synchronize_session=False)
     current_user.current_leg_id = None
     db.session.commit()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "removed": len(removable), "history_retained": retained})
 
 
 @app.route("/health")
@@ -5158,7 +6811,7 @@ def toggle_saved_pairing():
     existing = next((p for p in saved if p["opr"] == opr and p["base"] == base and p["fleet"] == fleet and p["seq"] == seq), None)
     if existing:
         saved.remove(existing)
-    else:
+    elif body.get("remove") is not True:
         saved.append(key)
     current_user.saved_pairings = saved
     db.session.commit()
@@ -5171,10 +6824,15 @@ def airport_timezone(icao):
     convert a PBS leg's bare local departure time to zulu (via
     Intl.DateTimeFormat, client-side) before sending it to SimBrief,
     without needing a timezone library over there."""
-    airport = _AIRPORT_TZ.get((icao or "").strip().upper())
+    code = (icao or "").strip().upper()
+    airport = _AIRPORT_TZ.get(code)
+    if not airport and len(code) == 3:
+        airport = next((item for item in _AIRPORT_TZ.values() if item.get("iata") == code), None)
     if not airport or not airport.get("tz"):
-        return jsonify({"error": "unknown airport/timezone"}), 404
-    return jsonify({"tz": airport["tz"]})
+        return jsonify({"error": "Unknown airport or timezone. Enter a three-letter IATA or four-letter ICAO code."}), 404
+    return jsonify({"tz": airport["tz"], "icao": airport.get("icao") or code,
+                    "iata": airport.get("iata") or "", "name": airport.get("name") or code,
+                    "city": airport.get("city") or ""})
 
 
 @app.route("/")
@@ -5192,6 +6850,12 @@ def schedule_root():
     hiding the back chevron, and routing every other tab back to Home
     instead of trying to show some specific leg's Overview."""
     return Response(render_fos_html({"id": ""}), mimetype="text/html")
+
+
+@app.route("/fleet")
+def fleet_root():
+    """Leg-independent Fleet Directory, reachable directly from Home."""
+    return Response(render_fos_html({"id": ""}, default_view="fleet"), mimetype="text/html")
 
 
 # ---------------------------------------------------------------------------
@@ -5276,7 +6940,11 @@ def render_launcher_html():
     rows = "".join(
         f'<div class="arow"><a class="arow-link" href="/fos/{r["id"]}">{html.escape(r.get("flight_number") or "")} '
         f'{html.escape(r.get("origin") or "")}\u2192{html.escape(r.get("destination") or "")} '
-        f'<span>{html.escape(r.get("dep_date") or "")}</span></a>'
+        f'<span>{html.escape(r.get("dep_date") or "")}</span>'
+        + "".join(f'<span>{event.upper()} {stamp:%H%MZ}</span>'
+                  for event in ("out", "off", "on", "in")
+                  if (stamp := _ffd_instant((r.get("actual_times") or {}).get(event))))
+        + '</a>'
         f'<button class="arow-del" title="Delete this flight" onclick="deleteLeg({r["id"]})">{_TRASH_ICON_SVG}</button></div>'
         for r in archive_rows
     ) or '<p class="empty">No recent flights.</p>'
@@ -5367,6 +7035,8 @@ def _sign_row_html(ctx, kind, elem_id, unsigned_desc, signed):
     else:
         desc_html = 'Signed'
     action_html = check_svg + '<a href="#" class="resign-link" onclick="openSignPad(\'' + kind + '\');return false;">Re-sign</a>'
+    if kind == "ffd":
+        action_html += '<a href="#" class="resign-link" onclick="unsignFFD();return false;">Unsign</a>'
     return desc_html, action_html
 
 
@@ -5400,6 +7070,42 @@ def _mot_display(mot_raw, origin, pilot_tz):
         return f"{mot_raw[:2]}:{mot_raw[2:]} (L)"
 
 
+def _release_mot_display(record):
+    """The same crew-list MOT clock shown on this leg's Overview.
+
+    The release generator only receives SimBrief XML, which has neither the
+    pairing's FFD anchor nor its adjusted duty calculation. Resolve those
+    here before rendering the NSC page, so a printed list cannot quietly
+    fall back to ``estimated out + 11 hours`` after the UI has shown a more
+    precise value.
+    """
+    mot = str(record.get("mot") or "")
+    try:
+        seq = next((x for x in _pbs_sequences() if x["seq"] == record.get("seq")), None)
+        row = _get_leg_row(record.get("id")) if record.get("id") else None
+        if seq and row:
+            duty_number, index = _duty_day_for_leg(seq, row)
+            day = next((d for d in seq.get("duty_days", []) if d.get("duty_day") == duty_number), None)
+            if day is not None:
+                rows = _mot_rows_for_sequence(seq)
+                current_day = dict(day)
+                started = _day_ffd_start(
+                    current_day, [r for (dn, _), group in rows.items() if dn == duty_number for r in group])
+                if started:
+                    current_day["ffd_started_at"] = started.isoformat()
+                report = _day_report_override(
+                    current_day,
+                    lambda leg: (rows.get((duty_number, next(i for i, candidate in enumerate(current_day["legs"])
+                                                              if candidate is leg))) or [None])[-1])
+                mot = pbs_parser.mot_for_leg(current_day, index, report_override=report) or mot
+                details = _signed_mot_details(seq, current_day, index, rows)
+                if details:
+                    return details["mot_overview_display"]
+    except Exception as exc:
+        LOG.warning("Could not resolve release MOT for leg %s: %s", record.get("id"), exc)
+    return _mot_display(mot, record.get("origin") or "", current_user.timezone)
+
+
 def _fdp_remaining_display(fdp_end_dec, origin, started_at=None, report=None):
     """"Xh Ym remaining" / "Xh Ym over" against this duty day's own FDP
     deadline, compared to the current time at `origin`. Same no-real-date
@@ -5431,9 +7137,17 @@ def _fdp_remaining_display(fdp_end_dec, origin, started_at=None, report=None):
 
 def render_fos_html(leg, default_view=""):
     ctx = {**DEFAULT_LEG, **leg}
+    ctx["release_route_summary"] = html.escape(str(ctx.get("route") or "—"))
+    for key in ("planned_zfw_lbs", "planned_tow_lbs", "planned_ldw_lbs"):
+        ctx[key] = html.escape(str(ctx.get(key) or "—"))
     ctx["customer_load"] = str(ctx.get("customer_load") or "")
     crew = ctx.get("crew")
     crew_list = crew if isinstance(crew, list) else ([crew] if crew else [])
+    # Purser is not part of the operational roster/crew-count model in this
+    # app. Filter it before either the visible roster or any downstream CCI
+    # representation is assembled, even when a legacy leg still stores PU.
+    crew_list = [entry for entry in crew_list
+                 if str(entry).strip().split(" ", 1)[0].upper() != "PU"]
     ctx["crew_display"] = ", ".join(crew_list)
     # DOM (domicile) is the pilot's actual crew base from the PBS bid-pack's
     # own title block (pbs_parser's "BASE <code> ..." line) — not the leg's
@@ -5444,7 +7158,7 @@ def render_fos_html(leg, default_view=""):
         ctx.get("flight_number", ""), ctx.get("dep_date", ""),
         ctx.get("base") or ctx.get("destination", ""), crew_list,
     )
-    # Overview's Crew accordion shows the full roster (CA/FO/PU/FA — real
+    # Overview's Crew accordion shows the full roster (CA/FO/FA — real
     # SimBrief names when this leg's been dispatched) with DOM (crew
     # domicile/base) and employee number columns, same shape as the
     # printed NSC crew-list page.
@@ -5456,28 +7170,21 @@ def render_fos_html(leg, default_view=""):
             f'<span class="val">DOM {html.escape(member["dom"])} &middot; EMP {html.escape(member["emp"])}</span></div>'
         )
     ctx["crew_rows"] = "".join(rows)
-    # PU (purser) is on the roster/accordion but excluded from this count —
-    # mobileCCI's crew-count tile tracks pilots + flight attendants, not the
-    # lead FA separately.
-    working_crew = [m for m in roster if m["seat"] != "PU"]
+    # The displayed roster excludes Purser, so its count needs no special
+    # exception: it is simply the exact roster shown to the pilot.
+    working_crew = roster
     ctx["crew_count"] = f"{len(working_crew)}/{len(working_crew)}"
     ctx["leg_id"] = str(leg.get("id", ""))
     ctx["origin_icao"] = _airport_icao(ctx.get("origin", ""))
     ctx["destination_icao"] = _airport_icao(ctx.get("destination", ""))
     ctx["origin_display"] = _airport_iata(ctx.get("origin", ""))
     ctx["destination_display"] = _airport_iata(ctx.get("destination", ""))
-    # pairing_sched_out/in (frozen at PBS import) is the strikethrough
-    # baseline; sched_out/in (overwritten by any later source) is the best
-    # currently-known schedule; est_out/in (a live SimBrief estimate) wins
-    # over both when present. See _station_time_html's docstring — using
-    # pairing_sched as the display fallback here instead of sched was the
-    # bug that kept showing pre-delay times after a redispatch.
-    ctx["dep_time_html"] = _station_time_html(ctx.get("pairing_sched_out") or ctx.get("sched_out"), ctx.get("sched_out"), ctx.get("est_out"))
-    if ctx.get("auto_turn"):
-        ctx["dep_time_html"] += '<small style="display:block;color:var(--label);font-size:11px;">' + html.escape(ctx["auto_turn"].get("turn_reason", "30-minute turn after inbound")) + '</small>'
-    ctx["arr_time_html"] = _station_time_html(ctx.get("pairing_sched_in") or ctx.get("sched_in"), ctx.get("sched_in"), ctx.get("est_in"))
+    # Small labels always show sched_out/in, falling back to the pairing
+    # schedule. Actuals and estimates affect only the prominent time.
+    ctx["dep_time_html"] = _departure_time_html(ctx)
+    ctx["arr_time_html"] = _arrival_time_html(ctx)
     ctx["dep_date_display"] = _fmt_display_date(ctx.get("dep_date"))
-    ctx["arr_date_display"] = _fmt_display_date(ctx.get("arr_date"))
+    ctx["arr_date_display"] = _fmt_display_date(_arrival_card_date(ctx))
     ctx["flight_time_display"] = _fmt_duration_hm(ctx.get("flight_time"))
     # IATA prefix on the flight number wherever it's displayed (especially
     # the Schedule pill strip — see initOverviewPills()); ICAO is the
@@ -5486,6 +7193,9 @@ def render_fos_html(leg, default_view=""):
     # the last resort for a leg with no known operator at all.
     _airline_prefix = _display_airline_iata(ctx.get("airline_iata") or ctx.get("airline_icao") or "")
     ctx["flight_designator"] = f"{_airline_prefix} {ctx.get('flight_number', '')}".strip() if _airline_prefix else ctx.get("flight_number", "")
+    ctx["dispatch_airline_json"] = json.dumps(
+        ctx.get("airline_icao") or _IATA_TO_ICAO.get(ctx.get("airline_iata"), ctx.get("airline_iata")) or ""
+    ).replace("</", "<\\/")
     ctx["fleet_type_icao"] = _fleet_type_icao(ctx.get("fleet_type", ""))
     # Overview shows two parallel readings of the same aircraft: Fleet Type
     # stays the raw PBS sub-fleet code (e.g. "32A"), Equipment Type is the
@@ -5502,10 +7212,20 @@ def render_fos_html(leg, default_view=""):
     ctx["tail_number_html"] = html.escape(ctx.get("tail_number") or "") or "—"
     ctx["engines_html"] = html.escape(ctx.get("engines") or "") or "—"
     ctx["selcal_html"] = html.escape(ctx.get("selcal") or "") or "—"
+    ctx["selcal_js"] = _js_str(ctx.get("selcal") or "")
+    ctx["foreflight_route_js"] = _js_str(str(ctx.get("foreflight_route") or ""))
+    ctx["cruise_tas_js"] = _js_str(str(ctx.get("cruise_tas") or ""))
+    ctx["avg_fuel_flow_js"] = _js_str(str(ctx.get("avg_fuel_flow") or ""))
+    ctx["fuel_flow_units_js"] = _js_str(str(ctx.get("fuel_flow_units") or "pph"))
+    ctx["cruise_altitude_js"] = _js_str(str(ctx.get("cruise_altitude") or ""))
+    ctx["etd_zulu_js"] = _js_str(str(ctx.get("etd_zulu") or ""))
     ctx["oew_html"] = html.escape(ctx.get("oew") or "") or "—"
     ctx["max_zfw_html"] = html.escape(ctx.get("max_zfw") or "") or "—"
     ctx["max_tow_struct_html"] = html.escape(ctx.get("max_tow_struct") or "") or "—"
     ctx["max_ldw_html"] = html.escape(ctx.get("max_ldw") or "") or "—"
+    ctx["fleet_operator"] = _fleet_operator_code(ctx)
+    ctx["fleet_detail_style"] = "" if ctx["fleet_operator"] else "display:none;"
+    ctx["fleet_lookup_code"] = ctx.get("pairing_fleet_type") or ctx.get("fleet_type") or ""
     raw_seat_capacity = ctx.get("seat_capacity") or ""
     ctx["pax_display"] = (
         f'{ctx["customer_load"]} / {raw_seat_capacity}'
@@ -5515,8 +7235,6 @@ def render_fos_html(leg, default_view=""):
     ctx["seat_capacity"] = raw_seat_capacity or "—"
     bookmarked = ctx.get("bookmarked_docs") or []
     bookmarked = bookmarked if isinstance(bookmarked, list) else []
-    ctx["saved_docs_count"] = str(len(bookmarked))
-    ctx["bookmarked_docs_json"] = json.dumps(bookmarked)
     ctx["pending_date_slip_json"] = json.dumps(ctx.get("pending_date_slip") or None)
     ctx["ffd_banner_style"] = "" if not ctx.get("fit_for_duty") else "display:none;"
     # Neither PBS nor a SimBrief OFP ever carries a flight "status" — it's
@@ -5569,6 +7287,13 @@ def render_fos_html(leg, default_view=""):
     try:
         _seq = next((x for x in _pbs_sequences() if x["seq"] == ctx.get("seq")), None)
         _row = _get_leg_row(ctx.get("id")) if ctx.get("id") else None
+        if _row and current_user.active_seq:
+            _active = next((x for x in _pbs_sequences() if x["seq"] == current_user.active_seq), None)
+            if _active and _sequence_keeps_row(_active, _row):
+                _seq = _active
+                # Use the same pairing for the displayed sequence, leg pills,
+                # and MOT log while keeping the flight record on its source.
+                ctx["seq"] = _active["seq"]
         if _seq and _row:
             _dd, _li = _duty_day_for_leg(_seq, _row)
             if _dd is not None:
@@ -5606,7 +7331,25 @@ def render_fos_html(leg, default_view=""):
     # gates the downloads rather than being a DECS page at all.
     _decs_fmt, _decs_rpt = _release_choice(ctx)
     _jp = _decs_fmt == "jetplan"
-    ctx["decs_row_style"] = "display:none;" if _jp else ""
+    cached_release = (ReleaseCache.query.filter_by(leg_id=ctx.get("id")).first()
+                      if ctx.get("id") else None)
+    cached_payload = (cached_release.payload or {}) if cached_release else {}
+    available_fields = set(cached_payload)
+
+    def _command_style(field, format_allows=True, last=False):
+        if not format_allows or field not in available_fields:
+            return "display:none;"
+        return "border-bottom:none;" if last else ""
+
+    # All Commands is an inventory of files actually on this leg, not a
+    # catalogue of every command the app has ever heard of. Named pages are
+    # optional extraction results, so format alone cannot prove a file exists.
+    ctx["eflightplan_row_style"] = _command_style("rls_pdf_b64")
+    ctx["fi_row_style"] = _command_style("fi_pdf_b64", not _jp)
+    ctx["fil_row_style"] = _command_style("fil_pdf_b64", not _jp)
+    ctx["notams_row_style"] = _command_style("notams_pdf_b64", not _jp)
+    ctx["field_report_row_style"] = _command_style("field_report_pdf_b64", not _jp)
+    ctx["weather_row_style"] = _command_style("weather_pdf_b64", not _jp)
     # The same row serves both sheets (the release globs -WB.pdf or
     # -TLR.pdf); only its label follows the report type.
     ctx["wb_code"] = "TLR" if _decs_rpt == "TLR" else "WBD"
@@ -5614,7 +7357,13 @@ def render_fos_html(leg, default_view=""):
                       else "Weight &amp; Balance Data (TPS)")
     # With the FOS pages hidden this is the last visible row, so it has to
     # carry the closing edge the hidden G*L/SS row would have.
-    ctx["wb_row_style"] = "border-bottom:none;" if _jp else ""
+    ctx["loadplan_row_style"] = _command_style("loadplan_pdf_b64")
+    ctx["wb_row_style"] = _command_style("wb_pdf_b64")
+    cabin_zone_allowed = _cabin_zone_allowed(ctx, cached_payload)
+    ctx["cabin_zone_row_style"] = _command_style("cabin_zone_pdf_b64", cabin_zone_allowed, last=_jp)
+    if not cabin_zone_allowed:
+        bookmarked = [doc for doc in bookmarked if doc != "CZR"]
+    ctx["bookmarked_docs_json"] = json.dumps(bookmarked)
     _decs_hidden = ["FI", "FIL", "AL*", "FR", "WX*", "G*L/SS"] if _jp else []
     ctx["decs_hidden_json"] = json.dumps(_decs_hidden)
     ctx["delay_codes_json"] = json.dumps(delay_codes.as_json()).replace("</", "<\\/")
@@ -5781,6 +7530,11 @@ if (window.matchMedia) {
   .empty{color:var(--label);font-style:italic;}
   .msg{margin-top:8px;font-size:13px;color:var(--value);}
   .panel{max-width:640px;padding:14px;background:var(--card);border:1px solid var(--border);border-radius:6px;margin-top:10px;}
+  .standalone-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;}
+  #standalone-flight-form input[type=date],#standalone-flight-form input[type=time]{
+    width:100%;min-width:0;box-sizing:border-box;font:inherit;font-size:13.5px;padding:9px 10px;
+    border:1px solid var(--border);border-radius:5px;background:var(--card);color:var(--value);}
+  @media(max-width:360px){.standalone-fields{grid-template-columns:minmax(0,1fr);}}
   .tabs{display:flex;gap:8px;max-width:640px;border-bottom:1px solid var(--border);margin-bottom:16px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
   .tab-btn.active{color:var(--blue-dark);border-bottom-color:var(--blue);}
@@ -5804,7 +7558,7 @@ if (window.matchMedia) {
   .trip-signin-banner{max-width:640px;background:var(--blue);color:#fff;border-radius:10px;padding:14px 16px;margin:0 0 14px;cursor:pointer;}
   .trip-signin-banner .tsb-title{font-size:15px;font-weight:700;}
   .trip-signin-banner .tsb-sub{font-size:12.5px;opacity:.9;margin-top:3px;}
-</style><link rel="stylesheet" href="/static/overview.css?v=3"></head><body class="launcher">
+</style><link rel="stylesheet" href="/static/overview.css?v=17"></head><body class="launcher">
 <!-- Styled inline rather than via .ffd-banner: that class lives only in
      FOS_TEMPLATE's stylesheet, and this template has its own. -->
 <div id="doc-lock" hidden role="alertdialog" aria-labelledby="doc-lock-title-home">
@@ -5833,6 +7587,7 @@ if (window.matchMedia) {
       <section class="home-card" aria-labelledby="documents-heading">
         <h2 id="documents-heading">Documents</h2>
         <a class="home-row" href="/docs"><span>Company documents</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/fleet"><span>Fleet directory</span><span class="home-chevron" aria-hidden="true">›</span></a>
       </section>
     </div>
     <div class="home-column">
@@ -5842,21 +7597,22 @@ if (window.matchMedia) {
         <a class="home-row" href="/schedule?tab=library"><span>Pairing library</span><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="home-row" href="/schedule?tab=layers"><span>Bid layers</span><span class="home-chevron" aria-hidden="true">›</span></a>
         <a class="home-row" href="/schedule?tab=network"><span>Network search</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?view=station-clocks"><span>Station clocks</span><span class="home-chevron" aria-hidden="true">›</span></a>
       </section>
       <section class="home-card" aria-labelledby="recent-heading">
         <h2 id="recent-heading">Recent flights $clear_flights_link</h2>
+        <button class="home-tile" type="button" onclick="openStandaloneFlight()">
+          <div><div class="tile-title">Create flight</div></div>
+        </button>
         <div id="archive-list">$rows</div>
       </section>
       <details class="home-card home-planning">
         <summary>Flight planning<span class="home-chevron" aria-hidden="true">›</span></summary>
-        <button class="home-tile" onclick="showHomeView('load-sequence');showTab('manual');">
-          <div><div class="tile-title">New flight</div><div class="tile-sub">Enter flight details</div></div>
-        </button>
         <button class="home-tile" onclick="showHomeView('load-sequence');showTab('pbs');">
-          <div><div class="tile-title">Import or restore trip</div><div class="tile-sub">Load a pairing file</div></div>
+          <div><div class="tile-title">Import or restore trip</div></div>
         </button>
         <button class="home-tile" onclick="showHomeView('import-simbrief')">
-          <div><div class="tile-title">Import flight plan</div><div class="tile-sub">SimBrief</div></div>
+          <div><div class="tile-title">Import flight plan</div></div>
         </button>
         $request_data_button
       </details>
@@ -5867,6 +7623,41 @@ if (window.matchMedia) {
   </main>
 </div>
 
+<div id="standalone-flight-view" class="sub-view">
+  <div class="subview-topbar">
+    <button class="back-link" type="button" onclick="showHomeView('home')">Back</button>
+    <h1>Create flight</h1>
+  </div>
+  <form class="panel" id="standalone-flight-form" onsubmit="submitManualEntry(event)">
+    <div class="standalone-fields">
+      <div><label for="manual-orig">Departure</label>
+      <input id="manual-orig" type="text" name="origin" required maxlength="4" placeholder="PHX or KPHX" autocapitalize="characters"></div>
+      <div><label for="manual-dest">Arrival</label>
+      <input id="manual-dest" type="text" name="destination" required maxlength="4" placeholder="LAX or KLAX" autocapitalize="characters"></div>
+      <div><label for="manual-fltnum">Flight number</label>
+      <input id="manual-fltnum" type="text" name="flight_number" required maxlength="5" placeholder="123"></div>
+      <div><label for="manual-airline">Airline (optional)</label>
+      <input id="manual-airline" type="text" name="airline" maxlength="3" placeholder="ICAO or IATA" autocapitalize="characters"></div>
+      <div><label for="manual-date">Departure date</label>
+      <input id="manual-date" name="dep_date" type="date" required></div>
+      <div><label for="manual-time">Local departure time (optional)</label>
+      <input id="manual-time" name="sched_out" type="time"></div>
+      <div><label for="manual-type">Aircraft type</label>
+      <input id="manual-type" type="text" name="fleet_type" required maxlength="4" placeholder="MD11" autocapitalize="characters"></div>
+      <div><label for="manual-tail">Registration (optional)</label>
+      <input id="manual-tail" type="text" name="tail_number" maxlength="12" placeholder="N123AB" autocapitalize="characters"></div>
+    </div>
+    <label for="manual-route">Route (optional)</label>
+    <input id="manual-route" type="text" name="route" maxlength="1024" placeholder="DCT or airway and waypoint sequence" autocapitalize="characters">
+    <p style="font-size:13px;color:var(--label);">Save the flight now. Open dispatch to generate a flight plan with the details you entered.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+      <button type="submit" value="release">Save and open dispatch</button>
+      <button type="submit" value="overview">Save and open flight</button>
+    </div>
+    <div id="manual-msg" class="msg" role="status"></div>
+  </form>
+</div>
+
 <div id="load-sequence-view" class="sub-view">
   <div class="subview-topbar">
     <button class="back-link" onclick="showHomeView('home')">Back</button>
@@ -5874,14 +7665,19 @@ if (window.matchMedia) {
   </div>
   <div class="tabs">
     <button class="tab-btn active" id="tab-pbs-btn" onclick="showTab('pbs')">Import PBS</button>
-    <button class="tab-btn" id="tab-manual-btn" onclick="showTab('manual')">Fill In Manually</button>
     <button class="tab-btn" id="tab-generate-btn" onclick="showTab('generate')">Generate</button>
   </div>
 
   <div id="tab-pbs" class="tab-panel active">
     <label for="pbs-file">Import from file</label>
     <input type="file" id="pbs-file" accept=".txt,text/plain" onchange="loadPbsFile(event)">
-    <div id="import-msg" class="msg"></div>
+    <details style="margin-top:12px;"><summary>Or paste pairing text</summary>
+      <label for="pbs-text">PBS export text</label>
+      <textarea id="pbs-text" rows="8" style="width:100%;" placeholder="Paste your pairing export here"></textarea>
+      <button onclick="importPbs(document.getElementById('pbs-text').value)">Import pasted pairings</button>
+    </details>
+    <p>Import replaces the current pairing list. Use Restore below to add a trip.</p>
+    <div id="import-msg" class="msg" role="status"></div>
 
     <label for="pbs-restore" style="margin-top:18px;display:block;">Restore a trip (adds, doesn't replace)</label>
     <input type="file" id="pbs-restore" accept=".txt,text/plain" onchange="loadRestoreFile(event)">
@@ -5892,23 +7688,14 @@ if (window.matchMedia) {
     <div id="seq-open-msg" class="msg"></div>
   </div>
 
-  <div id="tab-manual" class="tab-panel">
-    <div class="panel">
-      <div style="font-size:13px;color:var(--label);margin-bottom:4px;">Skips PBS entirely — just enough to identify the flight. Everything else (aircraft, times, fuel...) gets set on SimBrief's own dispatch page on the next screen.</div>
-      <label for="manual-orig">Origin</label>
-      <input id="manual-orig" type="text" placeholder="ICAO or IATA">
-      <label for="manual-dest">Destination</label>
-      <input id="manual-dest" type="text" placeholder="ICAO or IATA">
-      <label for="manual-fltnum">Flight Number</label>
-      <input id="manual-fltnum" type="text">
-      <br><button onclick="submitManualEntry()">Continue to SimBrief</button>
-      <div id="manual-msg" class="msg"></div>
-    </div>
-  </div>
-
   <div id="tab-generate" class="tab-panel">
     <div class="panel">
-      <div style="font-size:13px;color:var(--label);margin-bottom:4px;">Searches the NAC route network for a legal multi-day trip starting and ending at the base you enter.</div>
+      <div style="font-size:13px;color:var(--label);margin-bottom:4px;">Searches the selected operator’s schedule for trips starting and ending at your base.</div>
+      <label for="gen-operator">Operator and fleet</label>
+      <select id="gen-operator">
+        <option value="NAC">NAC · 320</option>
+        <option value="CARGO">Northern Air Cargo · B756</option>
+      </select>
       <label for="gen-base">Base</label>
       <input id="gen-base" type="text" placeholder="e.g. PHX">
       <label for="gen-days">Trip Length (days)</label>
@@ -6006,6 +7793,7 @@ function _positionDocLock(){
 })();
 function showHomeView(view){
   document.getElementById('home-view').classList.toggle('active', view==='home');
+  document.getElementById('standalone-flight-view').classList.toggle('active', view==='standalone-flight');
   document.getElementById('load-sequence-view').classList.toggle('active', view==='load-sequence');
   document.getElementById('import-simbrief-view').classList.toggle('active', view==='import-simbrief');
   document.getElementById('pick-leg-view').classList.toggle('active', view==='pick-leg');
@@ -6013,10 +7801,8 @@ function showHomeView(view){
 }
 function showTab(tab){
   document.getElementById('tab-pbs').classList.toggle('active', tab==='pbs');
-  document.getElementById('tab-manual').classList.toggle('active', tab==='manual');
   document.getElementById('tab-generate').classList.toggle('active', tab==='generate');
   document.getElementById('tab-pbs-btn').classList.toggle('active', tab==='pbs');
-  document.getElementById('tab-manual-btn').classList.toggle('active', tab==='manual');
   document.getElementById('tab-generate-btn').classList.toggle('active', tab==='generate');
 }
 
@@ -6109,9 +7895,14 @@ function deleteLeg(id){
   if(!confirm('Delete this flight? This cannot be undone.')) return;
   fetch('/fos/' + id, {method:'DELETE'}).then(() => window.location.reload());
 }
-function clearAllFlights(){
-  if(!confirm('Delete every recent flight? This cannot be undone.')) return;
-  fetch('/archive', {method:'DELETE'}).then(() => window.location.reload());
+async function clearAllFlights(){
+  if(!confirm('Clear Recent Flights? Uncompleted flight records will be deleted. Completed flights stay in HI117 history.')) return;
+  try {
+    const response = await fetch('/archive', {method:'DELETE'});
+    const data = await response.json();
+    if(!response.ok) throw new Error(data.error || 'Could not clear recent flights');
+    window.location.reload();
+  } catch(error){ alert(error.message); }
 }
 
 // Day cards label themselves by CALENDAR day, off each leg's own "da"
@@ -6204,29 +7995,37 @@ async function generateFromSequence(seq, dutyDay, legIndex, position){
   }
 }
 
-async function submitManualEntry(){
-  const el = document.getElementById('manual-msg');
-  const origin = document.getElementById('manual-orig').value.trim().toUpperCase();
-  const destination = document.getElementById('manual-dest').value.trim().toUpperCase();
-  const flight_number = document.getElementById('manual-fltnum').value.trim();
-  if(!origin || !destination || !flight_number){
-    el.textContent = 'Origin, destination, and flight number are all required.';
-    el.style.color = 'var(--red)';
-    return;
+function openStandaloneFlight(){
+  showHomeView('standalone-flight');
+  const date = document.getElementById('manual-date');
+  if(!date.value){
+    const now = new Date();
+    date.value = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+      .map(part => String(part).padStart(2, '0')).join('-');
   }
-  el.textContent = 'Starting…';
+}
+
+async function submitManualEntry(event){
+  event.preventDefault();
+  const form = event.currentTarget;
+  const dispatch = event.submitter?.value !== 'overview';
+  const buttons = form.querySelectorAll('button[type="submit"]');
+  const el = document.getElementById('manual-msg');
+  buttons.forEach(button => button.disabled = true);
+  el.textContent = 'Saving flight…';
   el.style.color = '';
   try {
-    const r = await fetch('/generate', {
+    const response = await fetch('/flights/standalone', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({origin, destination, flight_number}),
+      body: JSON.stringify(Object.fromEntries(new FormData(form))),
     });
-    const data = await r.json();
-    if(!r.ok){ el.textContent = data.error || 'Could not start this flight'; el.style.color = 'var(--red)'; return; }
-    window.location.href = data.fos_url + '?view=release';
-  } catch(e) {
-    el.textContent = 'Request failed: ' + e;
+    const data = await response.json();
+    if(!response.ok) throw new Error(data.error || 'Could not save this flight.');
+    window.location.assign(data.fos_url + (dispatch ? '?view=release' : ''));
+  } catch(error) {
+    el.textContent = error.message || 'Could not save this flight.';
     el.style.color = 'var(--red)';
+    buttons.forEach(button => button.disabled = false);
   }
 }
 
@@ -6243,7 +8042,7 @@ async function submitGeneratePairing(){
   try {
     const r = await fetch('/pairings/generate', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({base, days}),
+      body: JSON.stringify({base, days, operator: document.getElementById('gen-operator').value}),
     });
     const data = await r.json();
     if(!r.ok){ el.textContent = data.error || 'Generate failed'; el.style.color = 'var(--red)'; return; }
@@ -6264,6 +8063,7 @@ async function submitGeneratePairing(){
       <button onclick="acceptGeneratedPairing('${base}', ${i})" style="margin-top:8px;">Accept</button>
     </div>`).join('');
     window._genCandidates = data.candidates;
+    window._genNetwork = {operator: data.operator, revision: data.revision};
   } catch(e) {
     el.textContent = 'Request failed: ' + e;
     el.style.color = 'var(--red)';
@@ -6279,7 +8079,7 @@ async function acceptGeneratedPairing(base, i){
   try {
     const r = await fetch('/pairings/accept', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({base, chain}),
+      body: JSON.stringify({base, chain, ...window._genNetwork}),
     });
     const data = await r.json();
     if(!r.ok){ el.textContent = data.error || 'Accept failed'; el.style.color = 'var(--red)'; return; }
@@ -6347,7 +8147,7 @@ FOS_TEMPLATE = """<!DOCTYPE html>
      web view is laid out inside the safe area, so nothing is beneath
      the bar to blur. It also means env(safe-area-inset-*) reports 0,
      which every use here already handles by adding it to something. -->
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <!-- ONE tag, no media attribute, and it is never removed or replaced —
      only its content is rewritten. iOS samples theme-color when a
      home-screen app launches; a tag that script deletes and recreates
@@ -6427,6 +8227,8 @@ if (window.matchMedia) {
     --navy:#1c1c1e; --blue:#007aff; --blue-dark:#007aff;
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
     --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2; --radius:10px;
+    /* Reserved for explicitly requested non-Apple content. */
+    --font-non-apple:Arial,sans-serif;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -6465,6 +8267,8 @@ if (window.matchMedia) {
   *{box-sizing:border-box;}
   html,body{margin:0;padding:0;height:100%;overscroll-behavior:none;background:var(--bg);}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--value);-webkit-font-smoothing:antialiased;}
+  .non-apple-ui{font-family:var(--font-non-apple);}
+  #fleet-view,.fleet-modal,.fleet-lightbox{font-family:inherit;}
   button{font-family:inherit;}
   :focus-visible{outline:2px solid var(--blue-dark);outline-offset:2px;}
   @media (prefers-reduced-motion: reduce){ *{transition:none !important;animation:none !important;} }
@@ -6498,6 +8302,72 @@ if (window.matchMedia) {
   .split-right{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;margin-left:44px;}
   .panel-card{background:var(--card);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.05);border:1px solid var(--border);}
   .panel-card-hdr{padding:16px 18px 13px;font-size:19px;font-weight:700;color:var(--value);background:var(--card);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;}
+  /* Fleet artwork is supplied at poster-like source dimensions. Constrain it
+     here rather than relying on the files' intrinsic size; without these
+     rules each thumbnail expands to a full-screen image and covers the row
+     copy in production browsers. */
+  .fleet-detail-link{display:flex;align-items:center;justify-content:center;gap:6px;width:calc(100% - 30px);margin:10px 15px 14px;padding:11px 14px;border:1px solid var(--blue);border-radius:9px;background:transparent;color:var(--blue-dark);font-size:14px;font-weight:600;text-align:center;cursor:pointer;}
+  .fleet-controls{display:inline-flex;margin:4px 0 10px;padding:3px;border-radius:9px;background:var(--border);gap:2px;}
+  .fleet-segment{min-width:72px;margin:0;padding:7px 14px;border:0;border-radius:7px;background:transparent;color:var(--label);font-size:13px;font-weight:700;cursor:pointer;}
+  .fleet-segment.active{background:var(--card);color:var(--value);box-shadow:0 1px 3px rgba(0,0,0,.16);}
+  .fleet-search{display:block;box-sizing:border-box;width:100%;height:42px;margin:0 0 12px;padding:9px 12px;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--value);font:inherit;font-size:15px;}
+  .fleet-empty{padding:22px 16px;color:var(--label);font-size:14px;text-align:center;}
+  .fleet-entry{position:relative;display:flex;align-items:center;gap:13px;width:100%;min-height:78px;margin:0;padding:9px 42px 9px 12px;border:0;border-bottom:1px solid var(--border);border-radius:0;background:var(--card);color:var(--value);font:inherit;text-align:left;cursor:pointer;overflow:hidden;}
+  .fleet-entry:last-child{border-bottom:0;}
+  .fleet-entry:active{background:var(--bg);}
+  .fleet-thumb{display:block;flex:0 0 104px;width:104px;height:58px;max-width:104px;max-height:58px;object-fit:contain;object-position:center;background:transparent;}
+  .fleet-entry-copy{flex:1 1 auto;min-width:0;}
+  .fleet-entry-title{font-size:15px;font-weight:700;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .fleet-entry-sub{margin-top:4px;color:var(--label);font-size:12.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .fleet-entry-chevron{position:absolute;right:14px;width:15px;height:15px;color:var(--inactive);}
+  .aircraft-hero{display:flex;align-items:center;gap:18px;padding:18px;background:var(--card);border:1px solid var(--border);border-radius:18px;overflow:hidden;}
+  .aircraft-hero-image{display:flex;align-items:center;justify-content:center;flex:0 0 min(42%,300px);height:150px;min-width:0;border:0;border-radius:12px;background:transparent;overflow:hidden;cursor:zoom-in;padding:0;}
+  .aircraft-hero-image img{display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;}
+  .aircraft-hero-copy{min-width:0;}
+  .aircraft-hero-copy h2{margin:0 0 6px;color:var(--blue);font-size:24px;font-weight:800;}
+  .aircraft-hero-copy p{margin:0;color:var(--blue-dark);font-size:14px;font-weight:700;line-height:1.4;}
+  .aircraft-table-wrap{margin-top:12px;border:1px solid var(--border);border-radius:14px;background:var(--card);overflow-x:auto;-webkit-overflow-scrolling:touch;}
+  .aircraft-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;}
+  .aircraft-table th,.aircraft-table td{padding:11px 13px;border-right:1px solid var(--border);white-space:nowrap;text-align:left;}
+  .aircraft-table th:last-child,.aircraft-table td:last-child{border-right:0;}
+  .aircraft-table th{color:var(--label);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid var(--border);}
+  .aircraft-table td{color:var(--value);font-weight:600;vertical-align:top;}
+  .aircraft-notes{margin-top:12px;padding:13px 15px;border:1px solid var(--border);border-radius:12px;background:var(--card);font-size:14px;line-height:1.4;}
+  .aircraft-notes .label{display:block;margin-bottom:4px;color:var(--label);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;}
+  .fleet-type-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;padding:11px 13px;border-radius:11px;background:var(--card);border:1px solid var(--border);}
+  .fleet-type-summary strong{font-size:15px;}
+  .fleet-type-summary span{color:var(--label);font-size:12.5px;}
+  .fleet-type-back{flex:0 0 auto;border:0;background:transparent;color:var(--blue-dark);font:inherit;font-size:13px;font-weight:600;cursor:pointer;padding:4px;}
+  .fleet-modal{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;}
+  .fleet-modal[hidden],.fleet-lightbox[hidden]{display:none;}
+  .fleet-modal-scrim{position:absolute;inset:0;background:rgba(0,0,0,.42);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);}
+  .fleet-modal-sheet{position:relative;width:min(760px,100%);max-height:min(88vh,820px);overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.34);padding:18px;box-sizing:border-box;}
+  .fleet-modal-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+  .fleet-modal-header h2{margin:0;font-size:19px;color:var(--value);}
+  .fleet-modal-close{display:flex;align-items:center;justify-content:center;width:30px;height:30px;margin:0;padding:0;border:0;border-radius:50%;background:var(--border);color:var(--label);font-size:21px;line-height:1;cursor:pointer;}
+  .aircraft-attributes-title{margin:18px 4px 9px;color:var(--blue);font-size:14px;font-weight:900;text-transform:uppercase;letter-spacing:.055em;}
+  .aircraft-attributes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;overflow:hidden;border:1px solid var(--border);border-radius:14px;background:var(--border);}
+  .aircraft-attribute-row{min-width:0;min-height:68px;padding:13px 15px;background:var(--card);font-size:14px;line-height:1.25;box-sizing:border-box;}
+  .aircraft-attribute-row.wide{grid-column:1 / -1;}
+  .aircraft-attribute-label{display:block;color:var(--blue);font-size:11px;font-weight:900;text-transform:uppercase;letter-spacing:.045em;}
+  .aircraft-attribute-value{display:block;margin-top:6px;color:var(--blue-dark);font-size:16px;font-weight:800;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
+  .fleet-lightbox{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.88);padding:24px;box-sizing:border-box;cursor:zoom-out;}
+  .fleet-lightbox img{display:block;max-width:96vw;max-height:90vh;object-fit:contain;}
+  .fleet-lightbox-close{position:absolute;top:calc(env(safe-area-inset-top) + 16px);right:calc(env(safe-area-inset-right) + 16px);width:38px;height:38px;border:0;border-radius:50%;background:rgba(255,255,255,.18);color:#fff;font-size:27px;line-height:1;cursor:pointer;}
+  body.fleet-modal-open{overflow:hidden;}
+  @media (max-width: 560px){
+    .fleet-entry{min-height:70px;padding-left:9px;gap:10px;}
+    .fleet-thumb{flex-basis:82px;width:82px;height:50px;max-width:82px;max-height:50px;}
+    .aircraft-hero{display:block;padding:12px;}
+    .aircraft-hero-image{width:100%;height:128px;margin-bottom:13px;}
+    .aircraft-hero-copy h2{font-size:19px;}
+    .fleet-modal{align-items:flex-end;padding:0;}
+    .fleet-modal-sheet{width:100%;max-height:90vh;border-radius:22px 22px 0 0;border-bottom:0;padding:16px 14px calc(18px + env(safe-area-inset-bottom));}
+    .aircraft-hero-copy h2{font-size:21px;}
+    .aircraft-attributes-title{font-size:12px;}
+    .aircraft-attribute-row{min-height:63px;padding:11px 12px;}
+    .aircraft-attribute-value{font-size:14px;}
+  }
   .lead-icon{width:19px;height:19px;color:var(--label);flex:0 0 auto;}
   .mot-row{padding:14px 17px;display:flex;justify-content:space-between;align-items:center;}
   .mot-time{font-size:18px;font-weight:500;}
@@ -6544,6 +8414,9 @@ if (window.matchMedia) {
   .back-link{order:1;display:flex;align-items:center;color:var(--value);background:none;border:none;cursor:pointer;padding:6px 4px;text-decoration:none;}
   .topbar{position:sticky;}
   .topbar-actions{order:3;display:flex;align-items:center;gap:14px;padding-right:38px;}
+  #pdf-pages{overflow-x:auto;align-items:stretch!important;touch-action:pan-x pan-y;}
+  #pdf-pages .pdf-slot{flex-shrink:0;margin:0 auto;}
+  #pdf-view{touch-action:pan-x pan-y;}
   #pdf-view .topbar{position:sticky;}
   #pdf-view .topbar-actions{gap:2px;}
   /* The title used to be flex:1 1 100%, which forced it onto a SECOND row
@@ -6573,6 +8446,61 @@ if (window.matchMedia) {
   .flight-summary .fnum{font-size:15px;font-weight:700;}
   .flight-summary .col{display:flex;flex-direction:column;line-height:1.5;}
   .flight-summary .col.highlight{color:var(--blue-dark);font-weight:600;}
+  .release-review{display:grid;gap:16px;padding:16px 14px;background:var(--card);}
+  .release-weights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;}
+  .release-weights div{padding:10px;border:1px solid var(--border);border-radius:8px;}
+  .release-weights dt,.release-review .release-hint{color:var(--label);font-size:12px;line-height:1.4;}
+  .release-weights dd{margin:4px 0 0;font-weight:650;font-variant-numeric:tabular-nums;}
+  .release-review label,.release-route strong{display:block;font-size:13px;font-weight:650;}
+  .release-route p{margin:5px 0 0;font:13px/1.5 var(--mono,monospace);overflow-wrap:anywhere;}
+  .release-review .release-hint{margin:5px 0 8px;}
+  #dispatch-tps-override{display:block;width:100%;box-sizing:border-box;min-height:136px;resize:vertical;padding:12px;
+    border:1px solid var(--border);border-radius:8px;color:var(--value);background:var(--bg);font:13px/1.55 var(--mono,monospace);}
+  #dispatch-tps-override:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
+  .takeoff-heading{font-size:16px;margin:0 0 10px;}
+  .takeoff-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;}
+  /* Takeoff scenario preview.
+     The departure point is the one field that silently went wrong before, so
+     it gets its own header with the length it actually uses measured against
+     the full runway, instead of sitting in a flat grid at the same weight as
+     the registration. Everything else is grouped by the question it answers:
+     how heavy, how fast, in what configuration. */
+  .takeoff-preview:not([hidden]){display:flex;flex-direction:column;gap:8px;margin:8px 0 0;}
+  /* Each pasted result is its own card, so several stack readably. */
+  .tko-card{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--card);}
+  .tko-hd{padding:12px 13px;border-bottom:1px solid var(--border);}
+  .tko-pt{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
+  .tko-rwy{font-size:22px;font-weight:700;letter-spacing:.5px;font-variant-numeric:tabular-nums;}
+  .tko-via{font-size:12.5px;color:var(--label);font-weight:600;}
+  .tko-len{display:flex;align-items:baseline;gap:6px;margin-top:3px;font-variant-numeric:tabular-nums;}
+  .tko-len b{font-size:14px;font-weight:650;}
+  .tko-len span{font-size:12px;color:var(--label);}
+  /* A bar, not just two numbers: 9,190 of 10,486 ft is the whole point of an
+     intersection departure and it should be visible without arithmetic. */
+  .tko-bar{position:relative;height:4px;margin-top:8px;border-radius:2px;background:var(--border);overflow:hidden;}
+  .tko-bar i{position:absolute;inset:0 auto 0 0;border-radius:2px;background:var(--blue);}
+  .tko-note{margin:9px 0 0;font-size:12px;line-height:1.45;color:var(--label);}
+  .tko-note b{color:var(--value);font-weight:650;}
+  .tko-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:1px;background:var(--border);}
+  .tko-grp{background:var(--card);padding:11px 13px;}
+  .tko-grp h4{margin:0 0 7px;font-size:10.5px;font-weight:700;letter-spacing:.7px;
+    text-transform:uppercase;color:var(--label);}
+  .tko-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:4px;}
+  .tko-row:first-of-type{margin-top:0;}
+  .tko-row dt{font-size:12px;color:var(--label);}
+  .tko-row dd{margin:0;font-size:13.5px;font-weight:650;font-variant-numeric:tabular-nums;}
+  .tko-row dd.tko-tight{color:var(--red);}
+  /* Declared TORA per intersection, readable before leaving for SimBrief. */
+  .tora-list:not([hidden]){margin:8px 0 10px;border:1px solid var(--border);border-radius:10px;overflow:hidden;}
+  .tora-hd{padding:8px 11px;background:var(--card);border-bottom:1px solid var(--border);
+    font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--label);}
+  .tora-rows{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1px;background:var(--border);}
+  .tora-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;
+    padding:7px 11px;background:var(--card);}
+  .tora-row dt{margin:0;font-size:12.5px;font-weight:650;}
+  .tora-row dd{margin:0;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--label);}
+  .tora-row.tora-on{background:color-mix(in srgb,var(--blue) 12%,var(--card));}
+  .tora-row.tora-on dt,.tora-row.tora-on dd{color:var(--blue);}
   .duty-badges{display:flex;justify-content:flex-end;gap:22px;padding:10px 14px 8px;background:var(--card);font-size:12px;font-weight:600;}
   .duty-badges span{display:flex;align-items:center;gap:5px;color:var(--blue-dark);}
   .duty-badges span.inactive{color:var(--inactive);}
@@ -6599,7 +8527,7 @@ if (window.matchMedia) {
   .tab-panel.active{display:block;}
   .panel{padding:14px;background:var(--card);border:1px solid var(--border);border-radius:6px;margin:10px 14px;box-sizing:border-box;}
   .panel label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px;color:var(--value);}
-  .panel input[type=text],.panel textarea,.panel select{width:100%;font-family:inherit;font-size:13.5px;padding:9px 10px;border:1px solid var(--border);border-radius:5px;box-sizing:border-box;background:var(--card);color:var(--value);}
+  .panel input[type=text],.panel input[type=time],.panel input[type=date],.panel textarea,.panel select{width:100%;font-family:inherit;font-size:13.5px;padding:9px 10px;border:1px solid var(--border);border-radius:5px;box-sizing:border-box;background:var(--card);color:var(--value);}
   .panel button{margin-top:10px;background:var(--blue);color:#fff;border:none;padding:10px 18px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;}
   .msg{margin-top:8px;font-size:13px;color:var(--value);}
   .arow{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin:0 14px 8px;}
@@ -6683,14 +8611,16 @@ if (window.matchMedia) {
   /* One criterion layer inside a bid — numbered header with its running
      match count, then that layer's own field/op/value controls. */
   .lf-layer-row{border:1px solid var(--border);border-radius:8px;padding:9px 10px;margin-top:8px;background:var(--bg);}
+  .lf-scope{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px 12px;}
   .lf-layer-hdr{display:flex;align-items:center;gap:8px;margin-bottom:7px;}
+  .panel .lf-layer-hdr select{width:auto;margin:0;padding:4px 6px;font-size:12px;}
   .lf-layer-num{font-size:12px;font-weight:700;color:var(--blue);letter-spacing:.02em;}
   .lf-layer-count{font-size:11.5px;color:var(--label);font-variant-numeric:tabular-nums;}
   .lf-layer-tools{margin-left:auto;display:flex;gap:3px;}
   .lf-layer-controls{display:flex;gap:6px;flex-wrap:wrap;}
   /* width:auto overrides .panel select's own width:100%, which would
      otherwise force each control onto its own line inside this flex row. */
-  .lf-layer-controls select,.lf-layer-controls input[type=text]{flex:1 1 90px;width:auto;min-width:0;margin:0;}
+  .lf-layer-controls select,.lf-layer-controls input[type=text],.lf-layer-controls input[type=time]{flex:1 1 90px;width:auto;min-width:0;margin:0;}
   .lib-stats .days{color:var(--value);font-weight:600;font-size:12.5px;}
   .lib-total{padding:0 14px 10px;font-size:12.5px;color:var(--label);}
   .fly-row{display:flex;gap:8px;padding:0 14px 12px;}
@@ -6845,8 +8775,14 @@ if (window.matchMedia) {
      the acknowledgement kept as a record rather than dismissing the card. */
   .pf-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;}
   .pf-more{margin:0;padding:2px 6px;background:none;border:none;color:var(--blue);
-    font-weight:800;font-size:18px;letter-spacing:1px;line-height:1;cursor:pointer;}
-  .pairing-search{padding:10px 14px 4px;}
+    font-weight:600;font-size:12px;line-height:1.3;cursor:pointer;text-align:right;}
+  .docs-refresh-actions{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px;}
+  .docs-refresh-actions button{margin:0;padding:10px 12px;border:1px solid var(--border);
+    border-radius:7px;background:var(--card);color:var(--blue);font-size:13px;cursor:pointer;}
+  .pairing-filters{display:flex;flex-wrap:wrap;gap:8px 12px;padding:10px 14px 4px;}
+  .pairing-filters label{display:flex;flex:1 1 125px;flex-direction:column;gap:4px;color:var(--label);font-size:12px;font-weight:600;min-width:0;}
+  .pairing-filters select{width:100%;box-sizing:border-box;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--value);font:inherit;font-size:14px;}
+  .pairing-search{padding:8px 14px 10px;border-bottom:1px solid var(--border);}
   .pairing-search input{width:100%;box-sizing:border-box;padding:9px 12px;font-size:14px;
     border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--value);
     -webkit-appearance:none;}
@@ -6911,8 +8847,13 @@ if (window.matchMedia) {
     .split-right{margin-left:0;margin-right:0;margin-top:2px;width:100%;}
   }
 </style>
-<link rel="stylesheet" href="/static/overview.css?v=3">
-<script src="/static/network.js?v=1" defer></script>
+<link rel="stylesheet" href="/static/overview.css?v=17">
+<link rel="stylesheet" href="/static/flight_log.css?v=4">
+<script src="/static/flight_log.js?v=4" defer></script>
+<link rel="stylesheet" href="/static/network-map.css?v=3">
+<script src="/static/network-map.js?v=5" defer></script>
+<script src="/static/network.js?v=6" defer></script>
+<script src="/static/station_clocks.js?v=1" defer></script>
 </head>
 <body>
 <div id="date-slip-modal">
@@ -6948,7 +8889,7 @@ if (window.matchMedia) {
       <div class="topbar">
         <a class="back-link" href="/" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></a>
         <div class="topbar-actions">
-          <button class="icon-btn" id="sync-btn" title="Sync from SimBrief" onclick="syncFromSimbrief(false)">
+          <button class="icon-btn" id="sync-btn" title="Reload and sync" onclick="syncOverview()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
           </button>
         </div>
@@ -6964,14 +8905,14 @@ if (window.matchMedia) {
               <div class="station">
                 <div class="station-date">$dep_date_display</div>
                 <div class="station-code">$origin_display</div>
-                <div>$dep_time_html</div>
+                <div id="ov-dep-time">$dep_time_html</div>
                 <div class="station-gate" id="ov-dep-gate">$dep_gate</div>
               </div>
               <div class="flight-card-dur"><svg class="dur-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg><span>$flight_time_display</span><svg class="dur-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></div>
               <div class="station dest">
-                <div class="station-date">$arr_date_display</div>
+                <div class="station-date" id="ov-arr-date">$arr_date_display</div>
                 <div class="station-code">$destination_display</div>
-                <div>$arr_time_html</div>
+                <div id="ov-arr-time">$arr_time_html</div>
                 <div class="station-gate" id="ov-arr-gate">$arr_gate</div>
               </div>
             </div>
@@ -6979,20 +8920,6 @@ if (window.matchMedia) {
           <div class="panel-card" id="ov-docs-card">
             <div class="panel-card-hdr pf-hdr">
               <span>Preflight Docs</span>
-              <button type="button" class="pf-more" onclick="togglePreflightMore()" aria-expanded="false" aria-controls="preflight-more" title="More">&bull;&bull;&bull;</button>
-            </div>
-            <!-- Behind the ... deliberately: this is an occasional action, not
-                 something to step past on every look at the card. The status
-                 line says which OFP the release was built from, so whether it
-                 is stale is answerable before pressing anything. -->
-            <div id="preflight-more" style="display:none;">
-              <div class="doc-row" style="cursor:pointer;" onclick="refreshOfp()">
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <svg class="lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-                  <div><div class="code">Refresh OFP</div><div class="desc" id="ov-release-state">&mdash;</div></div>
-                </div>
-                <div class="actions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
-              </div>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="showView('saveddocs')">
               <div style="display:flex;align-items:center;gap:10px;">
@@ -7007,10 +8934,6 @@ if (window.matchMedia) {
                 <div class="code">All Commands</div>
               </div>
               <div class="actions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
-            </div>
-            <div class="doc-row" style="border-bottom:none;cursor:pointer;" onclick="showToast('Not available yet')">
-              <div><div class="code">Favorite Groups</div></div>
-              <div class="actions"><span style="color:var(--blue);font-weight:800;font-size:20px;letter-spacing:1px;">&bull;&bull;&bull;</span></div>
             </div>
           </div>
           <div class="panel-card">
@@ -7075,6 +8998,10 @@ if (window.matchMedia) {
                   <div><span class="wg-lbl">MLW</span><span class="wg-val">$max_ldw_html</span></div>
                 </div>
               </div>
+              <button type="button" class="fleet-detail-link" style="$fleet_detail_style" onclick="openCurrentAircraftDetails()">
+                <span>View aircraft details</span>
+                <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+              </button>
             </div>
           </div>
           <div class="stat-row" id="stat-pax">
@@ -7089,13 +9016,21 @@ if (window.matchMedia) {
         </div>
       </div>
     </section>
-    <section id="allcommands-view" class="view">
+    <section id="allcommands-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>All Commands</h1></div>
       </div>
+            <div style="padding:12px;">
+              <button type="button" class="back-link" style="margin-bottom:8px;" onclick="viewDoc('rls','Release')">Open Saved Release</button>
+              <button type="button" class="docs-btn release-action-bar" onclick="showView('confirm')">Generate / Regenerate Release</button>
+            </div>
       <div class="panel-card">
-        <div class="ffd-banner" style="$ffd_banner_style">Fit for Duty not signed \u2014 sign below to unlock release and document downloads.</div>
+        <div class="doc-row">
+          <div><div class="code">DECS Packet</div><div class="desc">Shared CCI ↔ WebACARS flight packet</div></div>
+          <div class="actions"><button type="button" class="back-link" onclick="showView('decs')">View</button></div>
+        </div>
+        <div id="allcommands-ffd-banner" class="ffd-banner" style="$ffd_banner_style">Sign Fit for Duty to unlock downloads.</div>
         <div class="doc-row">
           <div><div class="code">FFD</div><div class="desc" id="ffd-desc">$ffd_desc_html</div></div>
           <div class="actions">
@@ -7103,7 +9038,7 @@ if (window.matchMedia) {
             <svg class="bookmark-icon" data-doc="FFD" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('FFD', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg>
           </div>
         </div>
-        <div class="doc-row">
+        <div class="doc-row command-file-row" data-release-field="rls_pdf_b64" style="$eflightplan_row_style">
           <div><div class="code">EFLIGHT PLAN</div><div class="desc" id="eflightplan-desc">$eflightplan_desc_html</div></div>
           <div class="actions">
             <span id="eflightplan-primary-action" class="primary-action">$eflightplan_action_html</span>
@@ -7111,37 +9046,45 @@ if (window.matchMedia) {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('rls','eFlight Plan')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
           </div>
         </div>
-        <div class="doc-row" style="$decs_row_style">
+        <div class="doc-row command-file-row" data-release-field="fi_pdf_b64" style="$fi_row_style">
           <div><div class="code">FI</div><div class="desc">Flight Details \u2013 GMT</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="FI" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('FI', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('fi','Flight Details \u2013 GMT')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
-        <div class="doc-row" style="$decs_row_style">
+        <div class="doc-row command-file-row" data-release-field="fil_pdf_b64" style="$fil_row_style">
           <div><div class="code">FIL</div><div class="desc">Flight Details \u2013 Local</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="FIL" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('FIL', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('fil','Flight Details \u2013 Local')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
-        <div class="doc-row" style="$wb_row_style">
+        <div class="doc-row command-file-row" data-release-field="loadplan_pdf_b64" style="$loadplan_row_style">
+          <div><div class="code">LOADPLAN</div><div class="desc">Loadsheet &amp; Loadplan</div></div>
+          <div class="actions"><svg class="bookmark-icon" data-doc="LOADPLAN" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('LOADPLAN', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('loadplan','Loadsheet &amp; Loadplan')"><path d="M1 12s4-7 11-7 11 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
+        </div>
+        <div class="doc-row command-file-row" data-release-field="wb_pdf_b64" style="$wb_row_style">
           <div><div class="code">$wb_code</div><div class="desc">$wb_desc</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="WBD" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('WBD', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('wb','Weight &amp; Balance Data')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
-        <div class="doc-row" style="$decs_row_style">
+        <div class="doc-row command-file-row" data-release-field="cabin_zone_pdf_b64" style="$cabin_zone_row_style">
+          <div><div class="code">CZR</div><div class="desc">Cabin Zone Report</div></div>
+          <div class="actions"><svg class="bookmark-icon" data-doc="CZR" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('CZR', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('cabin_zone','Cabin Zone Report')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
+        </div>
+        <div class="doc-row command-file-row" data-release-field="notams_pdf_b64" style="$notams_row_style">
           <div><div class="code">AL*</div><div class="desc">Field Condition Report &amp; NOTAMs</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="AL*" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('AL*', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('notams','NOTAMs')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
-        <div class="doc-row" style="$decs_row_style">
+        <div class="doc-row command-file-row" data-release-field="field_report_pdf_b64" style="$field_report_row_style">
           <div><div class="code">FR</div><div class="desc">Field Reports</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="FR" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('FR', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('field_report','Field Reports')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
-        <div class="doc-row" style="$decs_row_style">
+        <div class="doc-row command-file-row" data-release-field="weather_pdf_b64" style="$weather_row_style">
           <div><div class="code">WX*</div><div class="desc">Winds &amp; Weather</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="WX*" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('WX*', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('weather','Winds &amp; Weather')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
-        <div class="doc-row" style="border-bottom:none;$decs_row_style">
+        <div class="doc-row" style="display:none;">
           <div><div class="code">G*L/SS</div><div class="desc">Customers Requiring Special Services</div></div>
           <div class="actions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="showToast('Not available \u2014 no data source for this document yet')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
       </div>
     </section>
-    <section id="weather-view" class="view">
+    <section id="weather-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('allcommands')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
@@ -7152,15 +9095,18 @@ if (window.matchMedia) {
       <div id="weather-body"></div>
     </section>
 
-    <section id="saveddocs-view" class="view">
+    <section id="saveddocs-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>Saved Docs</h1></div>
       </div>
+        <div class="docs-refresh-actions">
+          <button type="button" onclick="syncReleaseDocs(true)">Sync</button>
+        </div>
       <div id="saveddocs-body"><p class="placeholder-note">No saved documents yet.</p></div>
     </section>
 
-    <section id="doclocker-view" class="view">
+    <section id="doclocker-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>Docs</h1></div>
@@ -7168,7 +9114,7 @@ if (window.matchMedia) {
       <div id="doclocker-body"></div>
     </section>
 
-    <section id="messages-view" class="view">
+    <section id="messages-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>Messages</h1></div>
@@ -7176,7 +9122,7 @@ if (window.matchMedia) {
       <div id="messages-body"></div>
     </section>
 
-    <section id="msgdetail-view" class="view">
+    <section id="msgdetail-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('messages')" aria-label="Back to Messages"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>Message</h1></div>
@@ -7205,25 +9151,26 @@ if (window.matchMedia) {
         </div>
       </div>
       <div id="pdf-tabs" class="pdf-tabs"></div>
-      <div id="pdf-ffd-banner" class="ffd-banner" style="display:none;">Fit for Duty not signed — you can view this document, but Export is locked until you sign it.</div>
+      <div id="pdf-ffd-banner" class="ffd-banner" style="display:none;">Sign Fit for Duty to unlock downloads.</div>
       <div id="pdf-ack-bar" style="display:none;padding:11px 14px;background:var(--card);border-bottom:1px solid var(--border);align-items:center;gap:10px;">
         <span id="pdf-ack-text" style="font-size:12.5px;color:var(--label);flex:1;"></span>
         <button type="button" id="pdf-ack-btn" style="margin:0;padding:8px 14px;font-size:13px;">Acknowledge</button>
       </div>
       <div id="pdf-pages" style="background:#525659;margin:0 -16px;padding:12px 12px 32px;display:flex;flex-direction:column;align-items:center;gap:12px;"></div>
     </section>
-    <section id="motlog-view" class="view">
+    <section id="motlog-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
           <h1>HI117 Scorecard</h1>
-          <p>Completed flight time and daily duty information</p>
+          
         </div>
       </div>
-      <div id="motlog-body"></div>
+      <div id="hi117-log"><header><nav aria-label="Flight log"><button data-view="home">Home</button><button data-view="flights" aria-current="page">Flights</button></nav><button id="refresh">Refresh flights</button></header><main><h1 id="heading">Flights</h1><p id="notice" role="status" aria-live="polite"></p><section id="home" hidden></section><section id="flights"></section></main><dialog id="detail"><form method="dialog"><button class="close">Close</button></form><div id="flight-detail"></div></dialog></div>
+      <details class="panel-card hi117-duty-panel"><summary>Limits &amp; duty</summary><div id="motlog-body"></div></details>
     </section>
 
-    <section id="sign-view" class="view">
+    <section id="sign-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('allcommands')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
@@ -7241,7 +9188,7 @@ if (window.matchMedia) {
         <div id="sign-msg" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
       </div>
     </section>
-    <section id="pairing-view" class="view">
+    <section id="pairing-view" class="view ui-page">
       <div class="topbar">
         <div class="topbar-title" style="flex:1 1 100%;">
           <h1>Schedule</h1>
@@ -7265,17 +9212,17 @@ if (window.matchMedia) {
       </div>
       <div id="tab-network" class="tab-panel"><div id="network-body"></div></div>
     </section>
-    <section id="recovery-view" class="view">
+    <section id="recovery-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="closeRecovery()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
-          <h1>Report a Disruption</h1>
+          <h1>Disruption &amp; Recovery</h1>
         </div>
       </div>
       <div id="recovery-body"></div>
     </section>
 
-    <section id="release-view" class="view">
+    <section id="release-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
@@ -7341,14 +9288,17 @@ if (window.matchMedia) {
           <div id="sbgen-msg" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
         </div>
       </div>
+      <div style="padding:14px;">
+        <button class="docs-btn" type="button" onclick="showView('confirm')">Takeoff performance &amp; release</button>
+      </div>
 
     </section>
-    <section id="settings-view" class="view">
+    <section id="settings-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="backFromSettings()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
           <h1>Settings</h1>
-          <p>Applies to every flight on this account</p>
+          
         </div>
       </div>
       <div class="search-block">
@@ -7361,7 +9311,7 @@ if (window.matchMedia) {
           <button type="button" class="theme-opt" data-autosync-opt="on" onclick="setAutoSyncPref(true)">On</button>
           <button type="button" class="theme-opt" data-autosync-opt="off" onclick="setAutoSyncPref(false)">Off</button>
         </div>
-        <div style="font-size:12px;color:var(--label);margin-top:8px;">Periodically checks your SimBrief account for a newer flight plan and pulls in updated times, gates, and crew for this flight — without opening SimBrief's dispatch page.</div>
+        
       </div>
       <div class="search-block">
         <label for="aero-key">FlightAware AeroAPI Key</label>
@@ -7370,22 +9320,15 @@ if (window.matchMedia) {
       <div class="search-block">
         <label for="tz-select">Timezone (for MOT)</label>
         <select id="tz-select" onchange="saveTimezone(this.value)">$timezone_options</select>
-        <div style="font-size:12px;color:var(--label);margin-top:8px;">Controls what clock face Mandatory Off Time is shown in. Leave on "As Computed" to see it in the bid pack's own local time.</div>
+        
       </div>
       <div class="search-block">
         <label for="ofp-format-select">Release Format</label>
         <select id="ofp-format-select" onchange="saveReleaseFormat()">$ofp_format_options</select>
-        <div style="font-size:12px;color:var(--label);margin-top:6px;">
-          Follow the operator unless you pick one: NAC and EMY fly FLIGHTKEYS (AA),
-          SSX, RBD and PFT fly JetPlan. FOS is the older layout and no operator
-          uses it by default.
-        </div>
+        
         <label for="report-type-select" style="margin-top:14px;display:block;">Performance Sheet</label>
         <select id="report-type-select" onchange="saveReleaseFormat()">$report_type_options</select>
-        <div style="font-size:12px;color:var(--label);margin-top:6px;">
-          TPS is the takeoff performance sheet with its own W&amp;B file; TLR is
-          the ops release on its own. NAC takes TPS, everyone else TLR.
-        </div>
+        
       </div>
       <div class="search-block">
         <label>Appearance</label>
@@ -7409,19 +9352,19 @@ if (window.matchMedia) {
       <div id="settings-msg" class="placeholder-note"></div>
       <div style="text-align:center;padding:18px 0 4px;font-size:12px;color:var(--label);">Version $app_version</div>
     </section>
-    <section id="admin-view" class="view">
+    <section id="admin-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('settings')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>Crew &amp; Documents</h1></div>
       </div>
       <div id="admin-body"></div>
     </section>
-    <section id="confirm-view" class="view">
+    <section id="confirm-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
           <h1>Flight $flight_designator</h1>
-          <p>Confirm &amp; Generate Release</p>
+          
         </div>
       </div>
       <div class="status-bar"><span>SEQ $seq</span><span>$date</span></div>
@@ -7429,30 +9372,44 @@ if (window.matchMedia) {
         <div class="fnum">$flight_designator</div>
         <div class="col"><span>$origin</span><span>$destination</span></div>
         <div class="col"><span>$dep_date</span><span>$arr_date</span></div>
-        <div class="col"><span>$sched_out</span><span>$sched_in</span></div>
-        <div class="col highlight"><span>$est_out</span><span>$est_in</span></div>
+        <div class="col"><strong>Scheduled</strong><span>Out $sched_out</span><span>In $sched_in</span></div>
+        <div class="col highlight"><strong>Estimated</strong><span>Out $est_out</span><span>In $est_in</span></div>
       </div>
-      <p class="placeholder-note">Check this is the flight you just sent to SimBrief before generating the release.</p>
-      <div class="card">
-        <div class="content-grid">
-          <div class="col-divider">
-            <div class="info-row"><span class="lbl">Block Fuel</span><span class="val">$block_fuel</span></div>
-            <div class="info-row"><span class="lbl">Taxi Fuel</span><span class="val">$taxi_fuel</span></div>
-            <div class="info-row"><span class="lbl">Trip Fuel</span><span class="val">$trip_fuel</span></div>
-            <div class="info-row"><span class="lbl">Takeoff Fuel</span><span class="val">$takeoff_fuel</span></div>
-            <div class="info-row" style="border-bottom:none;"><span class="lbl">Landing Fuel</span><span class="val">$landing_fuel</span></div>
+      <div class="release-review">
+        <dl class="release-weights" aria-label="Planned weights in pounds">
+          <div><dt>Zero fuel · lb</dt><dd data-release-summary="planned_zfw_lbs">$planned_zfw_lbs</dd></div>
+          <div><dt>Takeoff · lb</dt><dd data-release-summary="planned_tow_lbs">$planned_tow_lbs</dd></div>
+          <div><dt>Landing · lb</dt><dd data-release-summary="planned_ldw_lbs">$planned_ldw_lbs</dd></div>
+        </dl>
+        <div class="release-route"><strong>Route</strong><p data-release-summary="route">$release_route_summary</p></div>
+        <section aria-labelledby="dispatch-tps-heading">
+          <h2 id="dispatch-tps-heading" class="takeoff-heading">Takeoff performance</h2>
+          <div class="search-row">
+            <div class="search-block"><label for="dispatch-tps-runway">Departure runway</label>
+              <select id="dispatch-tps-runway" disabled><option value="">Detect from result</option></select>
+            </div>
+            <div class="search-block"><label for="dispatch-tps-taxiway">Intersection</label>
+              <select id="dispatch-tps-taxiway" disabled><option value="">Detect from result</option></select>
+            </div>
           </div>
-          <div>
-            <div class="info-row"><span class="lbl">Reserve Fuel</span><span class="val">$reserve_fuel</span></div>
-            <div class="info-row"><span class="lbl">Alternate Fuel</span><span class="val">$alternate_fuel</span></div>
-            <div class="info-row"><span class="lbl">Contingency Fuel</span><span class="val">$contingency_fuel</span></div>
-            <div class="info-row" style="border-bottom:none;"><span class="lbl">Extra Fuel</span><span class="val">$extra_fuel</span></div>
+          <div id="dispatch-tora-list" class="tora-list" hidden></div>
+          <p id="dispatch-intersection-status" class="release-hint" role="status">Loading departure options…</p>
+          <label for="dispatch-tps-override">Calculator result (optional)</label>
+          <p class="release-hint" id="dispatch-tps-hint">Paste the complete SimBrief Takeoff Performance result in thousands of pounds. CCI applies it to the matching TPS runway when you generate the release.</p>
+          <textarea id="dispatch-tps-override" aria-describedby="dispatch-tps-hint dispatch-tps-draft" maxlength="8192"
+                    spellcheck="false" autocomplete="off" placeholder="TAKEOFF PERFORMANCE"></textarea>
+          <div class="takeoff-actions">
+            <button class="docs-btn" type="button" id="dispatch-tps-paste">Paste result</button>
+            <button class="docs-btn" type="button" id="dispatch-tps-clear">Clear draft</button>
+            <span id="dispatch-tps-draft" class="release-hint" role="status"></span>
           </div>
-        </div>
+          <p id="dispatch-tps-preview-status" class="release-hint" role="status"></p>
+          <div id="dispatch-tps-preview" class="takeoff-preview" hidden></div>
+        </section>
       </div>
       <div style="padding:14px;background:var(--card);">
-        <button class="docs-btn" id="release-gen-btn" style="border-radius:5px;" onclick="generateRelease()">Generate Release</button>
-        <div id="release-status" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
+        <button class="docs-btn" id="release-gen-btn" style="border-radius:5px;" onclick="generateRelease(_releaseOnFile)">Generate Release</button>
+        <div id="release-status" role="status" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
         <div id="release-downloads" style="display:none;margin-top:10px;gap:10px;flex-wrap:wrap;">
           <a id="release-rls-link" style="display:none;background:var(--blue);color:#fff;text-decoration:none;padding:9px 14px;border-radius:5px;font-size:13px;font-weight:600;">Download RLS PDF</a>
           <a id="release-wb-link" style="display:none;background:var(--blue-dark);color:#fff;text-decoration:none;padding:9px 14px;border-radius:5px;font-size:13px;font-weight:600;">Download W&amp;B PDF</a>
@@ -7462,16 +9419,67 @@ if (window.matchMedia) {
              already signed — so the one time you most want a fresh release,
              with the paperwork not yet signed, it was not on screen at all.
              It is its own control now, shown whenever a release exists. -->
-        <button id="release-regen-btn" style="display:none;margin-top:10px;width:100%;background:var(--card);color:var(--blue-dark);border:1px solid var(--blue-dark);padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;" onclick="generateRelease(true)">Regenerate Release &amp; TPS</button>
         <button id="confirm-continue-btn" style="display:none;margin-top:10px;width:100%;background:var(--label);color:#fff;border:none;padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;" onclick="showView('overview')">Continue to Flight</button>
       </div>
     </section>
-    <section id="more-view" class="view">
+    <section id="more-view" class="view ui-page">
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>More</h1></div>
       </div>
-      <p class="placeholder-note">Nothing here yet — SimBrief and ForeFlight moved to Overview's External Apps card; Settings is now the gear icon at top right.</p>
+      <div class="panel-card">
+        <button type="button" class="fleet-entry" onclick="showView('station-clocks')">
+          <div class="fleet-entry-copy"><div class="fleet-entry-title">Station Clocks</div><div class="fleet-entry-sub">Zulu and airport-local time</div></div>
+          <span class="home-chevron" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="fleet-entry" onclick="showView('fleet')">
+          <div class="fleet-entry-copy">
+            <div class="fleet-entry-title">Fleet Directory</div>
+            <div class="fleet-entry-sub">NAC and EMY aircraft</div>
+          </div>
+          <svg class="fleet-entry-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
+    </section>
+    <section id="station-clocks-view" class="view ui-page">
+      <div class="topbar">
+        <button class="back-link" onclick="backFromStationClocks()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="topbar-title"><h1>Station Clocks</h1></div>
+      </div>
+      <div id="station-clocks-body"></div>
+    </section>
+    <section id="fleet-view" class="view ui-page">
+      <div class="topbar">
+        <button class="back-link" onclick="backFromFleet()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="topbar-title"><h1 id="fleet-title">Fleet</h1></div>
+      </div>
+      <div class="fleet-controls" role="group" aria-label="Operator">
+        <button type="button" class="fleet-segment active" data-fleet-operator="NAC" onclick="selectFleetOperator('NAC')">NAC</button>
+        <button type="button" class="fleet-segment" data-fleet-operator="EMY" onclick="selectFleetOperator('EMY')">EMY</button>
+      </div>
+      <input id="fleet-search" class="fleet-search" type="search" aria-label="Search fleet directory" placeholder="Search tail, registration, type, or fleet code" autocomplete="off" oninput="queueFleetSearch()">
+      <div id="fleet-results" class="panel-card"><div class="fleet-empty">Loading fleet…</div></div>
+    </section>
+    <section id="decs-view" class="view ui-page">
+      <div class="topbar">
+        <button type="button" class="back-link" onclick="showView('allcommands')" aria-label="Back">Back</button>
+        <div class="topbar-title"><h1>DECS Packet</h1></div>
+      </div>
+      <div class="panel-card" style="padding:16px;">
+        <p>Shared flight data from CCI and WebACARS.</p>
+        <p id="decs-status" role="status" aria-live="polite">Loading packet…</p>
+        <dl id="decs-summary"></dl>
+        <button type="button" class="docs-btn" onclick="loadDecsPacket()">Refresh Packet</button>
+        <a id="decs-download" style="display:none;" href="#">Download DECS Packet XML</a>
+        <details><summary>Full packet XML</summary><pre id="decs-json" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;"></pre></details>
+      </div>
+    </section>
+    <section id="aircraft-view" class="view ui-page">
+      <div class="topbar">
+        <button class="back-link" onclick="backFromAircraft()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="topbar-title"><h1>Aircraft Details</h1></div>
+      </div>
+      <div id="aircraft-detail"><div class="fleet-empty">Loading aircraft…</div></div>
     </section>
   </main>
   <nav class="tabbar" aria-label="Primary">
@@ -7497,6 +9505,20 @@ if (window.matchMedia) {
     </button>
   </nav>
 </div>
+<div id="aircraft-modal" class="fleet-modal" hidden role="dialog" aria-modal="true" aria-labelledby="aircraft-modal-title">
+  <div class="fleet-modal-scrim" onclick="closeAircraftModal()"></div>
+  <div class="fleet-modal-sheet">
+    <div class="fleet-modal-header">
+      <h2 id="aircraft-modal-title">Aircraft Details</h2>
+      <button type="button" class="fleet-modal-close" onclick="closeAircraftModal()" aria-label="Close">&times;</button>
+    </div>
+    <div id="aircraft-modal-detail"><div class="fleet-empty">Loading aircraft…</div></div>
+  </div>
+</div>
+<div id="fleet-lightbox" class="fleet-lightbox" hidden role="dialog" aria-modal="true" aria-label="Aircraft image" onclick="closeFleetImage()">
+  <button type="button" class="fleet-lightbox-close" onclick="closeFleetImage()" aria-label="Close image">&times;</button>
+  <img id="fleet-lightbox-image" alt="" onclick="event.stopPropagation()">
+</div>
 <!-- onerror still removes the <img> outright rather than painting a broken
      image, and .lo-mark's size is its own, so a missing asset costs the bear
      and nothing else — no layout shift. It starts hidden and is revealed on
@@ -7517,12 +9539,23 @@ const LEG_ID = "$leg_id";
 const AERO_SUGGESTION = $aero_suggestion_json;
 const LEG_FLIGHT_NUMBER = "$flight_number";
 const LEG_FLIGHT_DESIGNATOR = "$flight_designator";
+const LEG_DISPATCH_AIRLINE = $dispatch_airline_json;
 const LEG_ORIGIN = "$origin";
 const LEG_DESTINATION = "$destination";
 const LEG_ROUTE = "$route";
+const LEG_FORE_FLIGHT_ROUTE = "$foreflight_route_js";
 const LEG_TAIL_NUMBER = "$tail_number";
+const LEG_CRUISE_TAS = "$cruise_tas_js";
+const LEG_AVG_FUEL_FLOW = "$avg_fuel_flow_js";
+const LEG_FUEL_FLOW_UNITS = "$fuel_flow_units_js";
+const LEG_CRUISE_ALTITUDE = "$cruise_altitude_js";
+const LEG_ETD_ZULU = "$etd_zulu_js";
+const LEG_FIN = "$fin";
+const LEG_SELCAL = "$selcal_js";
+const LEG_FLEET_OPERATOR = "$fleet_operator";
 const LEG_SCHED_OUT = "$sched_out";
-const LEG_FLEET_TYPE = "$fleet_type";
+const LEG_EST_OUT = "$est_out";
+const LEG_FLEET_TYPE = "$fleet_lookup_code";
 const LEG_FLEET_TYPE_ICAO = "$fleet_type_icao";
 const LEG_EQUIPMENT_TYPE = "$equipment_type";
 const LEG_ORIGIN_ICAO = "$origin_icao";
@@ -7546,6 +9579,9 @@ const LEG_PENDING_DATE_SLIP = $pending_date_slip_json;
 // third view.
 let _preSettingsView = 'overview';
 function showView(view){
+  if(!document.getElementById(view + '-view')) view = LEG_ID ? 'overview' : 'pairing';
+  const sectionHeading = document.getElementById(view + '-view').querySelector('.topbar h1');
+  document.title = (sectionHeading ? sectionHeading.textContent.trim() + ' – ' : '') + 'MobileCCI';
   if(view === 'settings'){
     const activeSection = document.querySelector('.view.active');
     if(activeSection && activeSection.id !== 'settings-view'){
@@ -7556,6 +9592,7 @@ function showView(view){
   document.getElementById('allcommands-view').classList.toggle('active', view==='allcommands');
   document.getElementById('release-view').classList.toggle('active', view==='release');
   document.getElementById('confirm-view').classList.toggle('active', view==='confirm');
+  if(view === 'confirm' && LEG_ID) refreshReleaseSummary();
   document.getElementById('pdf-view').classList.toggle('active', view==='pdf');
   document.getElementById('motlog-view').classList.toggle('active', view==='motlog');
   document.getElementById('msgdetail-view').classList.toggle('active', view==='msgdetail');
@@ -7569,6 +9606,10 @@ function showView(view){
   document.getElementById('settings-view').classList.toggle('active', view==='settings');
   document.getElementById('admin-view').classList.toggle('active', view==='admin');
   document.getElementById('more-view').classList.toggle('active', view==='more');
+  document.getElementById('fleet-view').classList.toggle('active', view==='fleet');
+  document.getElementById('station-clocks-view').classList.toggle('active', view==='station-clocks');
+  document.getElementById('aircraft-view').classList.toggle('active', view==='aircraft');
+  document.getElementById('decs-view').classList.toggle('active', view==='decs');
   document.getElementById('tab-overview').classList.toggle('active', view==='overview');
   document.getElementById('tab-schedule').classList.toggle('active', view==='pairing');
   document.getElementById('tab-docs').classList.toggle('active', view==='doclocker');
@@ -7577,10 +9618,11 @@ function showView(view){
   // moved to the topbar gear icon (mobileCCI's five-tab bar has no
   // dedicated Release icon, but does put settings at top right, not
   // under More).
-  document.getElementById('tab-more').classList.toggle('active', view==='release' || view==='confirm' || view==='more');
+  document.getElementById('tab-more').classList.toggle('active', view==='release' || view==='confirm' || view==='more' || view==='fleet' || view==='aircraft' || view==='station-clocks');
   window.scrollTo(0,0);
   if(view === 'release') initReleaseView();
   if(view === 'confirm') initConfirmView();
+  if(view === 'decs') loadDecsPacket();
   if(view === 'sign') initSignPad();
   if(view === 'settings'){
     updateThemeButtons(); updateAutoSyncButtons();
@@ -7598,6 +9640,11 @@ function showView(view){
   if(view === 'doclocker') initDocLocker();
   if(view === 'pairing') initPairingView();
   if(view === 'overview') initOverviewPills();
+  if(view === 'fleet') initFleetDirectory();
+  if(view === 'station-clocks'){
+    if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => initStationClocks(), {once:true});
+    else initStationClocks();
+  }
   if(view === 'weather' && !_weatherLoaded) loadWeather();
 }
 // Schedule is now a leg-independent root (see /schedule) — its tabbar
@@ -7617,6 +9664,21 @@ function navTab(view){
   if(!LEG_ID){ window.location.href = '/'; return; }
   showView(view);
 }
+function backFromStationClocks(){
+  if(!LEG_ID){ window.location.href = '/'; return; }
+  showView('more');
+}
+function backFromFleet(){
+  if(_fleetTypeCode){
+    _fleetTypeCode = '';
+    const search = document.getElementById('fleet-search');
+    if(search) search.value = '';
+    loadFleetDirectory();
+    return;
+  }
+  if(!LEG_ID){ window.location.href = '/'; return; }
+  showView('more');
+}
 // Settings' own back chevron — go to whichever view was actually active
 // before Settings (see _preSettingsView, set in showView()), not a fixed
 // 'overview'. The one case _preSettingsView can't capture is arriving
@@ -7628,6 +9690,249 @@ function backFromSettings(){
   if(!LEG_ID && _preSettingsView === 'overview'){ window.location.href = '/'; return; }
   showView(_preSettingsView);
 }
+
+let _fleetOperator = (LEG_FLEET_OPERATOR === 'EMY') ? 'EMY' : 'NAC';
+let _fleetSearchTimer = null;
+let _fleetTypeCode = '';
+let _fleetDirectoryRevision = 0, _aircraftDetailRevision = 0, _fleetDirectoryReady = false;
+let _fleetModalReturnFocus = null, _fleetImageReturnFocus = null;
+
+function fleetEsc(value){
+  return String(value === null || value === undefined || value === '' ? '—' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function fleetImageUrl(filename){
+  return filename ? '/fleet/images/' + encodeURIComponent(filename) : '';
+}
+
+function backFromAircraft(){ showView('fleet'); }
+
+function openCurrentAircraftDetails(){
+  if(!LEG_FLEET_OPERATOR){ showToast('Fleet details are available for NAC and EMY flights.'); return; }
+  openAircraftDetails({
+    operator: LEG_FLEET_OPERATOR,
+    fin: LEG_FIN,
+    registration: LEG_TAIL_NUMBER,
+    fleet_code: LEG_FLEET_TYPE,
+    icao_type: LEG_FLEET_TYPE_ICAO,
+    selcal_code: LEG_SELCAL,
+  });
+}
+
+async function openAircraftDetails(params){
+  const revision = ++_aircraftDetailRevision;
+  _fleetModalReturnFocus = document.activeElement;
+  const modal = document.getElementById('aircraft-modal');
+  const target = document.getElementById('aircraft-modal-detail');
+  modal.hidden = false;
+  document.body.classList.add('fleet-modal-open');
+  target.innerHTML = '<div class="fleet-empty">Loading aircraft…</div>';
+  modal.querySelector('.fleet-modal-close').focus();
+  try{
+    const query = new URLSearchParams(params);
+    const response = await fetch('/fleet/match?' + query.toString());
+    const data = await response.json();
+    if(revision !== _aircraftDetailRevision || modal.hidden) return;
+    if(!response.ok){ target.innerHTML = '<div class="fleet-empty">' + fleetEsc(data.error || 'Aircraft not found.') + '</div>'; return; }
+    renderAircraftDetail(data);
+  }catch(error){
+    if(revision !== _aircraftDetailRevision || modal.hidden) return;
+    target.innerHTML = '<div class="fleet-empty">Could not load aircraft details.</div>';
+  }
+}
+
+function renderAircraftDetail(data){
+  const target = document.getElementById('aircraft-modal-detail');
+  const fleetOnly = data.match_scope === 'fleet';
+  const identity = fleetOnly
+    ? fleetEsc(data.operator) + ' fleet ' + fleetEsc(data.fleet_code)
+    : 'Tail ' + fleetEsc(data.tail) + ' · ' + fleetEsc(data.registration);
+  const image = data.image_file
+    ? '<img src="' + fleetImageUrl(data.image_file) + '" alt="' + fleetEsc(data.aircraft_name) + '" onerror="this.remove()">'
+    : '<span class="fleet-empty">No fleet image available</span>';
+  const notes = [data.notes, data.notes_2].filter(Boolean).join(' · ');
+  const attributes = fleetOnly
+    ? [['Fleet',data.fleet_name],['Sub Fleet',data.sub_fleet],['DECS EQ CODE',data.fleet_code],['Sceptre Fleet',data.sceptre_fleet],['ICAO Type',data.icao_type],['Variant',data.variant],['Configuration',data.configuration],['Engine',data.engine],['Aircraft',data.aircraft_count]]
+    : [['Total Ship Cycles',data.total_ship_cycles],['Total Ship Time',data.total_ship_time],['Registration',data.registration],['SELCAL Code',data.selcal_code],['Fleet',data.fleet_name],['Sub Fleet',data.sub_fleet],['Sceptre Fleet',data.sceptre_fleet],['DECS EQ CODE',data.fleet_code],['Tail',data.tail],['MSN',data.msn],['ICAO Type',data.icao_type],['Variant',data.variant],['Configuration',data.configuration],['Engine',data.engine]];
+  target.innerHTML =
+    '<div class="aircraft-hero">' +
+      '<button type="button" class="aircraft-hero-image" id="aircraft-modal-image"' + (data.image_file ? '' : ' disabled') + '>' + image + '</button>' +
+      '<div class="aircraft-hero-copy"><h2>' + fleetEsc(data.aircraft_name) + '</h2>' +
+      '<p>' + identity + (fleetOnly ? ' · Fleet information' : '') + '</p></div>' +
+    '</div>' +
+    '<div class="aircraft-attributes-title">Additional Aircraft Attributes</div>' +
+    '<div class="aircraft-attributes">' + attributes.map(pair =>
+      '<div class="aircraft-attribute-row"><span class="aircraft-attribute-label">' + fleetEsc(pair[0]) + '</span>' +
+      '<span class="aircraft-attribute-value">' + fleetEsc(pair[1] || '—') + '</span></div>'
+    ).join('') +
+    (notes ? '<div class="aircraft-attribute-row wide"><span class="aircraft-attribute-label">Notes</span><span class="aircraft-attribute-value">' + fleetEsc(notes) + '</span></div>' : '') +
+    '</div>';
+  const imageButton = document.getElementById('aircraft-modal-image');
+  if(imageButton && data.image_file){
+    imageButton.onclick = () => openFleetImage(data.image_file, data.aircraft_name);
+  }
+}
+
+function closeAircraftModal(){
+  ++_aircraftDetailRevision;
+  document.getElementById('aircraft-modal').hidden = true;
+  document.body.classList.remove('fleet-modal-open');
+  if(_fleetModalReturnFocus && _fleetModalReturnFocus.isConnected) _fleetModalReturnFocus.focus();
+}
+
+function openFleetImage(filename, alt){
+  if(!filename) return;
+  _fleetImageReturnFocus = document.activeElement;
+  const lightbox = document.getElementById('fleet-lightbox');
+  const image = document.getElementById('fleet-lightbox-image');
+  image.src = fleetImageUrl(filename);
+  image.alt = alt || 'Aircraft';
+  lightbox.hidden = false;
+  document.body.classList.add('fleet-modal-open');
+  lightbox.querySelector('.fleet-lightbox-close').focus();
+}
+
+function closeFleetImage(){
+  const lightbox = document.getElementById('fleet-lightbox');
+  lightbox.hidden = true;
+  document.getElementById('fleet-lightbox-image').removeAttribute('src');
+  if(_fleetImageReturnFocus && _fleetImageReturnFocus.isConnected) _fleetImageReturnFocus.focus();
+  if(document.getElementById('aircraft-modal').hidden){
+    document.body.classList.remove('fleet-modal-open');
+  }
+}
+
+function selectFleetOperator(operator){
+  clearTimeout(_fleetSearchTimer);
+  _fleetOperator = operator === 'EMY' ? 'EMY' : 'NAC';
+  _fleetTypeCode = '';
+  const search = document.getElementById('fleet-search');
+  if(search) search.value = '';
+  document.querySelectorAll('[data-fleet-operator]').forEach(button => {
+    button.classList.toggle('active', button.dataset.fleetOperator === _fleetOperator);
+    button.setAttribute('aria-pressed', String(button.dataset.fleetOperator === _fleetOperator));
+  });
+  loadFleetDirectory();
+}
+
+function queueFleetSearch(){
+  ++_fleetDirectoryRevision;
+  _fleetTypeCode = '';
+  clearTimeout(_fleetSearchTimer);
+  _fleetSearchTimer = setTimeout(loadFleetDirectory, 250);
+}
+
+function initFleetDirectory(){
+  if(!_fleetDirectoryReady){ _fleetDirectoryReady = true; selectFleetOperator(_fleetOperator); }
+  else loadFleetDirectory();
+}
+
+async function loadFleetDirectory(){
+  clearTimeout(_fleetSearchTimer);
+  const revision = ++_fleetDirectoryRevision;
+  const results = document.getElementById('fleet-results');
+  const search = document.getElementById('fleet-search');
+  if(!results || !search) return;
+  results.innerHTML = '<div class="fleet-empty">Loading fleet…</div>';
+  try{
+    const query = new URLSearchParams({operator:_fleetOperator, q:search.value.trim()});
+    if(_fleetTypeCode) query.set('fleet_code', _fleetTypeCode);
+    const response = await fetch('/fleet/catalog?' + query.toString());
+    const data = await response.json();
+    if(revision !== _fleetDirectoryRevision) return;
+    if(!response.ok){ results.innerHTML = '<div class="fleet-empty">' + fleetEsc(data.error || 'Fleet unavailable.') + '</div>'; return; }
+    renderFleetResults(data.items || [], data.mode, data.fleet_code || '');
+  }catch(error){
+    if(revision !== _fleetDirectoryRevision) return;
+    results.innerHTML = '<div class="fleet-empty">Could not load the fleet directory.</div>';
+  }
+}
+
+function renderFleetResults(items, mode, fleetCode){
+  const results = document.getElementById('fleet-results');
+  results.replaceChildren();
+  const title = document.getElementById('fleet-title');
+  if(title) title.textContent = fleetCode ? fleetCode + ' Aircraft' : 'Fleet';
+  if(fleetCode){
+    const summary = document.createElement('div');
+    summary.className = 'fleet-type-summary';
+    summary.innerHTML = '<div><strong>DECS EQ CODE ' + fleetEsc(fleetCode) + '</strong><br><span>' + items.length + ' aircraft</span></div>' +
+      '<button type="button" class="fleet-type-back">All fleet types</button>';
+    summary.querySelector('button').onclick = () => { _fleetTypeCode = ''; loadFleetDirectory(); };
+    results.appendChild(summary);
+  }
+  if(!items.length){ results.innerHTML = '<div class="fleet-empty">No aircraft matched that search.</div>'; return; }
+  items.forEach(item => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'fleet-entry';
+    if(item.image_file){
+      const image = document.createElement('img');
+      image.className = 'fleet-thumb';
+      image.src = fleetImageUrl(item.image_file);
+      image.alt = item.aircraft_name || 'Aircraft';
+      image.onerror = () => image.remove();
+      image.onclick = event => { event.stopPropagation(); openFleetImage(item.image_file, item.aircraft_name); };
+      button.appendChild(image);
+    }
+    const copy = document.createElement('div');
+    copy.className = 'fleet-entry-copy';
+    const title = document.createElement('div');
+    title.className = 'fleet-entry-title';
+    title.textContent = mode === 'groups'
+      ? item.fleet_code + ' · ' + item.aircraft_name
+      : (item.tail || '—') + ' · ' + (item.registration || item.aircraft_name);
+    const sub = document.createElement('div');
+    sub.className = 'fleet-entry-sub';
+    sub.textContent = mode === 'groups'
+      ? item.aircraft_count + ' aircraft · ' + (item.configuration || item.icao_type)
+      : item.fleet_code + ' · ' + item.variant + ' · ' + item.configuration;
+    copy.append(title, sub);
+    button.appendChild(copy);
+    const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chevron.setAttribute('class', 'fleet-entry-chevron');
+    chevron.setAttribute('viewBox', '0 0 24 24');
+    chevron.setAttribute('fill', 'none');
+    chevron.setAttribute('stroke', 'currentColor');
+    chevron.setAttribute('stroke-width', '2.5');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M9 18l6-6-6-6');
+    chevron.appendChild(path);
+    button.appendChild(chevron);
+    button.onclick = () => {
+      if(mode === 'groups'){
+        _fleetTypeCode = item.fleet_code;
+        const search = document.getElementById('fleet-search');
+        if(search) search.value = '';
+        loadFleetDirectory();
+      }else{
+        openAircraftDetails({operator:item.operator, fin:item.tail || '', registration:item.registration || '', fleet_code:item.fleet_code, icao_type:item.icao_type || ''});
+      }
+    };
+    results.appendChild(button);
+  });
+}
+
+document.addEventListener('keydown', event => {
+  const lightbox = document.getElementById('fleet-lightbox');
+  const aircraft = document.getElementById('aircraft-modal');
+  const modal = !lightbox.hidden ? lightbox : !aircraft.hidden ? aircraft : null;
+  if(!modal) return;
+  if(event.key === 'Escape'){
+    event.preventDefault();
+    if(modal === lightbox) closeFleetImage(); else closeAircraftModal();
+  }
+  if(event.key === 'Tab'){
+    const buttons = Array.from(modal.querySelectorAll('button:not([disabled]), a[href], input, select, [tabindex="0"]')).filter(el => el.getClientRects().length);
+    if(!buttons.length) return;
+    const first = buttons[0], last = buttons[buttons.length - 1];
+    if(event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))){ event.preventDefault(); last.focus(); }
+    else if(!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))){ event.preventDefault(); first.focus(); }
+  }
+});
+
 function saveSimbriefUser(value){
   const user = value.trim();
   fetch('/settings/simbrief-user', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({simbrief_user: user})})
@@ -7716,9 +10021,9 @@ function updateAutoSyncButtons(){
 }
 function _simbriefUser(){
   const el = document.getElementById('release-user');
-  return (localStorage.getItem('fos_simbrief_user') || (el && el.value) || '').trim();
+  return ((el && el.value) || localStorage.getItem('fos_simbrief_user') || '').trim();
 }
-async function syncFromSimbrief(manual){
+async function syncFromSimbrief(manual, reloadPage = true){
   const user = _simbriefUser();
   if(!user){ if(manual) showToast('Add a SimBrief username in Settings first'); return; }
   const btn = document.getElementById('sync-btn');
@@ -7729,7 +10034,8 @@ async function syncFromSimbrief(manual){
     if(!r.ok){ if(manual) showToast(data.error || 'Sync failed'); return; }
     if(String(data.id) === String(LEG_ID)){
       showToast('Synced updated SimBrief data');
-      setTimeout(() => window.location.reload(), 700);
+      if(reloadPage) setTimeout(() => window.location.reload(), 700);
+      return true;
     } else if(manual){
       // _find() couldn't match this to the same flight — a different
       // pairing/date is on the account right now, not an update to this one.
@@ -7739,6 +10045,20 @@ async function syncFromSimbrief(manual){
     if(manual) showToast('Sync failed: ' + e);
   } finally {
     if(btn) btn.classList.remove('syncing');
+  }
+}
+let _overviewSyncBusy = false;
+async function syncOverview(){
+  if(_overviewSyncBusy || _ofpRefreshBusy || _releaseSyncBusy) return;
+  _overviewSyncBusy = true;
+  const btn = document.getElementById('sync-btn');
+  if(btn){ btn.disabled = true; btn.classList.add('syncing'); }
+  try {
+    const updated = await syncFromSimbrief(true, false);
+    if(updated) await refreshOfp(true);
+  } finally {
+    _overviewSyncBusy = false;
+    if(btn){ btn.disabled = false; btn.classList.remove('syncing'); }
   }
 }
 async function checkForSimbriefUpdate(){
@@ -7965,7 +10285,7 @@ function showDateSlipModalIfPending(){
   showConfirmModal(
     'FLT ' + (LEG_FLIGHT_DESIGNATOR || LEG_FLIGHT_NUMBER) + ' delayed',
     'Now departing ' + (slip.new_sched_out || '?') + ' on ' + _fmtDateMDY(slip.new_dep_date) +
-      ". Confirm to accept this as the pairing's new scheduled time, or reject to dismiss.",
+      ". Confirm to acknowledge the updated dispatch date/time, or reject to dismiss. The published schedule stays unchanged.",
     () => resolveDateSlip('confirm'),
     () => resolveDateSlip('reject'),
   );
@@ -7980,7 +10300,63 @@ function initReleaseView(){
   prefillSimbriefGen();
 }
 let _releaseStatusChecked = false;
+let decsRequest = 0;
+async function loadDecsPacket(){
+  const request = ++decsRequest;
+  const status = document.getElementById('decs-status');
+  const summary = document.getElementById('decs-summary');
+  const download = document.getElementById('decs-download');
+  const raw = document.getElementById('decs-json');
+  status.textContent = 'Loading packet…';
+  summary.replaceChildren(); raw.textContent = ''; download.style.display = 'none';
+  try {
+    const response = await fetch('/fos/' + LEG_ID + '/decs-packet?format=viewer', {cache:'no-store'});
+    const result = await readJson(response);
+    const packet = result.packet || {};
+    if(request !== decsRequest) return;
+    if(!response.ok) throw new Error(result.error || 'Unable to load packet');
+    const add = (label, value) => {
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = value;
+      summary.append(term, detail);
+    };
+    const stamp = value => value ? new Date(value).toLocaleString() : 'Not recorded';
+    const flight = packet.flight || {};
+    add('Flight', [flight.flight, flight.orig, '→', flight.dest, flight.date].filter(Boolean).join(' '));
+    const gates = packet.gates || {};
+    add('Departure gate', gates.departure || 'Not assigned');
+    add('Arrival gate', gates.arrival || 'Not assigned');
+    add('CCI release', packet.release ? 'Revision ' + packet.release.revision : 'Not generated');
+    add('CCI release generated', stamp((packet.sync || {}).cciReleaseGeneratedAt));
+    add('Last aircraft update received', stamp((packet.sync || {}).lastAircraftUpdateAt));
+    add('Release acceptance', packet.acceptance ? 'Accepted via ' + (packet.acceptance.source || 'Unknown') + ' · ' + stamp(packet.acceptance.signedAt) : 'Not accepted for this release');
+    add('Takeoff performance', packet.takeoffData ? 'Included' : packet.identityError ? 'Unavailable until the departure date is set' : 'Unavailable — regenerate release to populate available data');
+    const balance = packet.takeoffData?.balance;
+    if(Number.isFinite(balance?.plannedTakeoffCgPercentMac)){
+      add('Planned takeoff CG', balance.plannedTakeoffCgPercentMac.toFixed(1) + '% MAC');
+    }
+    add('FMC uplink', packet.fmcUplink ? 'Included' : packet.identityError
+      ? 'Unavailable until the departure date is set' : 'Unavailable for this release — regenerate the CCI release');
+    if(packet.fmcUplink){
+      add('FMC route', (packet.fmcUplink.route || {}).text || 'Not provided');
+    }
+    add('Aircraft state', packet.aircraft ? 'Received' : 'Not received');
+    add('Aircraft reports', String(Object.keys(packet.reports || {}).length));
+    add('OOOI events', Object.keys(packet.oooi || {}).join(', ') || 'Not received');
+    status.textContent = packet.identityError || 'Packet loaded. Refresh to retrieve the latest shared state.';
+    raw.textContent = result.xml;
+    download.href = '/fos/' + LEG_ID + '/decs-packet?download=1';
+    download.style.display = 'inline-block';
+  } catch(error) {
+    if(request === decsRequest) status.textContent = 'Packet unavailable: ' + error.message;
+  }
+}
+
 function initConfirmView(){
+  if(!LEG_ID) return;
+  initTakeoffEditor();
+  // Load the cached release so its regeneration control appears on entry.
+  generateRelease(false, true);
   if(_releaseStatusChecked) return;
   _releaseStatusChecked = true;
   fetch('/release/status').then(r=>r.json()).then(data=>{
@@ -8016,17 +10392,20 @@ async function prefillSimbriefGen(){
   document.getElementById('sbgen-type-hint').textContent =
     (LEG_FLEET_TYPE && LEG_FLEET_TYPE_ICAO && LEG_FLEET_TYPE !== LEG_FLEET_TYPE_ICAO) ? 'PBS code: ' + LEG_FLEET_TYPE : '';
   document.getElementById('sbgen-fltnum').value = LEG_FLIGHT_NUMBER || '';
-  document.getElementById('sbgen-date').value = todayZuluISO();  // placeholder — replaced below once the origin's local timezone is known
-  document.getElementById('sbgen-time').value = LEG_SCHED_OUT || '';
+  document.getElementById('sbgen-date').value = LEG_DEP_DATE ? mmddyyToISO(LEG_DEP_DATE) : todayZuluISO();
+  const dispatchClock = value => /^[0-9]{4}$/.test(value || '') ? value.slice(0, 2) + ':' + value.slice(2) : value;
+  document.getElementById('sbgen-time').value = dispatchClock(LEG_EST_OUT || LEG_SCHED_OUT || '');
   document.getElementById('sbgen-reg').value = LEG_TAIL_NUMBER || '';
+  const route = document.getElementById('sbgen-route');
+  if(!route.value) route.value = LEG_ROUTE || '';
 
-  let orig = LEG_ORIGIN, dest = LEG_DESTINATION, airline = '';
+  let orig = LEG_ORIGIN, dest = LEG_DESTINATION, airline = LEG_DISPATCH_AIRLINE;
   if(LEG_SEQ){
     try {
       const r = await fetch('/pbs/sequences/' + encodeURIComponent(LEG_SEQ));
       if(r.ok){
         const seqData = await r.json();
-        airline = seqData.operator || '';
+        airline = seqData.operator || airline;
         outer:
         for(const day of (seqData.duty_days || [])){
           for(const l of (day.legs || [])){
@@ -8039,8 +10418,8 @@ async function prefillSimbriefGen(){
             if(l.flight_number === LEG_FLIGHT_NUMBER && (l.origin_icao || l.origin) === LEG_ORIGIN_ICAO && (l.destination_icao || l.destination) === LEG_DESTINATION_ICAO){
               orig = l.origin_icao || l.origin;
               dest = l.destination_icao || l.destination;
-              if(!document.getElementById('sbgen-time').value && l.dep_local && l.dep_local.length === 4){
-                document.getElementById('sbgen-time').value = l.est_out || l.dep_local.slice(0, 2) + ':' + l.dep_local.slice(2);
+              if(l.est_out || (!document.getElementById('sbgen-time').value && l.dep_local)){
+                document.getElementById('sbgen-time').value = dispatchClock(l.est_out || l.dep_local);
               }
               break outer;
             }
@@ -8066,7 +10445,7 @@ async function prefillSimbriefGen(){
   }
   // Now that the origin's real timezone is known, replace the zulu
   // placeholder date with "today" in that zone.
-  if(_origTzName) document.getElementById('sbgen-date').value = localDateISO(_origTzName);
+  if(_origTzName && !LEG_DEP_DATE) document.getElementById('sbgen-date').value = localDateISO(_origTzName);
 }
 
 let _aeroSuggestion = null;
@@ -8104,7 +10483,11 @@ async function applyAeroGates(){
   try {
     const r = await fetch('/fos/' + LEG_ID + '/gates', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({dep_gate: dep, arr_gate: arr, suggestion: _aeroSuggestion}),
+      body: JSON.stringify({
+        ...(dep ? {dep_gate: dep} : {}),
+        ...(arr ? {arr_gate: arr} : {}),
+        suggestion: _aeroSuggestion,
+      }),
     });
     const data = await r.json();
     if(!r.ok){ showToast(data.error || 'Could not apply gates'); return false; }
@@ -8125,12 +10508,15 @@ async function fetchAeroSuggestions(){
   if(!orig || !dest){ msg.textContent = "Origin and Destination are required \u2014 set those in Generate Flight Plan below first."; msg.style.color = '#c0392b'; return; }
 
   btn.disabled = true;
+  const formType = document.getElementById('sbgen-type').value.trim().toUpperCase();
+  const aircraftType = /^[A-Z][A-Z0-9]{2,6}$/.test(formType)
+    ? formType : (LEG_FLEET_TYPE_ICAO || LEG_EQUIPMENT_TYPE || '');
   msg.textContent = 'Looking up AA at ' + orig + ' / ' + dest + "\u2026";
   msg.style.color = '';
   try {
     const r = await fetch('/aeroapi/suggest', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({api_key: key, orig, dest}),
+      body: JSON.stringify({api_key: key, orig, dest, aircraft_type: aircraftType}),
     });
     const data = await r.json();
     btn.disabled = false;
@@ -8168,8 +10554,20 @@ function togglePreflightMore(){
 // time_generated rather than our generated_at: ours is a wall clock and
 // says nothing about whether the PLAN changed, so it would rebuild on
 // every press.
+// A release either exists for this leg or it does not, and that single fact
+// decides both what the button says and whether pressing it forces a rebuild.
+// There used to be two buttons: "Generate Release", which did nothing once a
+// release existed because an unforced request just returns the cached one,
+// and "Regenerate Release & TPS" beside it. One control, two states.
+let _releaseOnFile = false;
+function _setReleaseOnFile(exists){
+  _releaseOnFile = !!exists;
+  const btn = document.getElementById('release-gen-btn');
+  if(btn) btn.textContent = exists ? 'Regenerate Release & TPS' : 'Generate Release';
+}
+
 let _ofpRefreshBusy = false;
-async function refreshOfp(){
+async function refreshOfp(forceRebuild = false){
   if(_ofpRefreshBusy) return;
   const user = _simbriefUser();
   if(!user){ showToast('Add a SimBrief username in Settings first'); return; }
@@ -8197,8 +10595,8 @@ async function refreshOfp(){
     // rebuild from Overview at all — the only force path was the Regenerate
     // button over on Confirm & Generate Release. So say what's true and
     // offer the rebuild instead of refusing it.
-    let _force = mine !== null;
-    if(live && mine !== null && mine && live === mine){
+    let _force = forceRebuild || mine !== null;
+    if(!forceRebuild && live && mine !== null && mine && live === mine){
       if(el) el.textContent = was;
       if(!confirm('SimBrief has no newer plan than this release was built from.\\n\\nRebuild the documents anyway? This can take up to a minute.')) return;
       _force = true;
@@ -8223,9 +10621,7 @@ async function refreshOfp(){
       return;
     }
     // Anything already holding the old release has to let go of it.
-    _setReleaseCache(null);
-    _pdfTabs = _pdfTabs.filter(t => t.kind !== 'release');
-    _activePdfTab = _pdfTabs.length ? _pdfTabs[0].key : null;
+    await _replaceReleaseDocs(data);
     await paintReleaseState();
     showToast(mine === null ? 'Release generated' : 'OFP refreshed');
   } catch(e) {
@@ -8247,24 +10643,391 @@ async function paintReleaseState(){
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({cached_only: true}),
     });
-    if(r.status === 404){ el.textContent = 'Not generated yet'; return; }
+    if(r.status === 404){ _setReleaseOnFile(false); el.textContent = 'Not generated yet'; return; }
     if(!r.ok){ el.textContent = ''; return; }
     const data = await r.json();
+    _setReleaseOnFile(true);
     const when = data.generated_at ? new Date(data.generated_at) : null;
     const rev = (data.generation === undefined || data.generation === null)
       ? '' : (' \u00b7 rev .' + data.generation);
     el.textContent = when ? ('Generated ' + when.toLocaleString() + rev) : ('On file' + rev);
+    _flagSupersededRelease(data);
   } catch(e) { el.textContent = ''; }
 }
 
+// When the SAME leg has been replanned in SimBrief, the release on file was
+// built from the previous OFP. Keeping it (rather than deleting it on sight,
+// which is what used to make releases vanish) means staleness has to be
+// surfaced instead — so say so and offer the page that fixes it, which is the
+// paste-perf / regenerate view rather than a document the pilot would read as
+// current. Only ever a prompt: nothing is regenerated or discarded here.
+let _supersededPrompted = false;
+async function _flagSupersededRelease(cached){
+  if(_supersededPrompted || !cached || !cached.ofp_time_generated) return;
+  const user = _simbriefUser();
+  if(!user) return;
+  try {
+    const r = await fetch('/simbrief-api/generated-at?user=' + encodeURIComponent(user));
+    if(!r.ok) return;
+    const ofp = await r.json();
+    const live = String(ofp.time_generated || '');
+    if(!live || live === String(cached.ofp_time_generated)) return;
+    // Only this leg's own replan counts. The account holds one OFP, so a
+    // newer timestamp usually just means the pilot has dispatched the NEXT
+    // flight — which says nothing about the release on this one.
+    if(ofp.flight_number && (ofp.flight_number !== LEG_FLIGHT_NUMBER
+        || ofp.origin !== LEG_ORIGIN_ICAO || ofp.destination !== LEG_DESTINATION_ICAO)) return;
+    _supersededPrompted = true;
+    const el = document.getElementById('ov-release-state');
+    if(el){
+      el.textContent = 'SimBrief has replanned this flight — release is out of date';
+      el.style.color = 'var(--red)';
+    }
+    showToast('SimBrief has a newer plan for this flight');
+    showView('release');
+  } catch(error) { /* offline or SimBrief unreachable: leave the release alone */ }
+}
+
+let _takeoffEditorReady = false;
+const _takeoffDepartureSelection = {runway: '', taxiway: ''};
+function initTakeoffEditor(){
+  if(_takeoffEditorReady) return;
+  _takeoffEditorReady = true;
+  const input = document.getElementById('dispatch-tps-override');
+  if(!input) return;
+  const draftStatus = document.getElementById('dispatch-tps-draft');
+  const previewStatus = document.getElementById('dispatch-tps-preview-status');
+  const preview = document.getElementById('dispatch-tps-preview');
+  const runway = document.getElementById('dispatch-tps-runway');
+  const taxiway = document.getElementById('dispatch-tps-taxiway');
+  const intersectionStatus = document.getElementById('dispatch-intersection-status');
+  const toraList = document.getElementById('dispatch-tora-list');
+  const draftKey = ['cci-takeoff-draft', LEG_ID, LEG_ORIGIN_ICAO, LEG_DESTINATION_ICAO, LEG_FLIGHT_NUMBER].join(':');
+  let sequence = 0;
+  let timer;
+
+  let choices;
+  const selection = _takeoffDepartureSelection;
+
+  function updateTaxiways(){
+    const options = (choices?.intersections || []).filter(option => option.runway === runway.value);
+    taxiway.replaceChildren(new Option('Detect from result', ''), ...options.map(option =>
+      new Option(option.taxiway + ' · ' + option.tora_ft.toLocaleString() + ' ft', option.taxiway)));
+    taxiway.value = options.some(option => option.taxiway === selection.taxiway) ? selection.taxiway : '';
+    taxiway.disabled = !options.length;
+    primeResult(options);
+  }
+
+  // The TORA list is the thing needed BEFORE leaving for SimBrief's takeoff
+  // performance calculator, so it is on the page as a readable table rather
+  // than hidden inside the Intersection dropdown. Lengths come from CCI's
+  // runway index; deliberately no displacement is offered, because CCI's
+  // full-length figure and SimBrief's disagree by about 20 ft at KMIA 08R and
+  // a displacement computed from the wrong one returns a TORA outside the
+  // match tolerance.
+  function renderToraList(){
+    toraList.replaceChildren();
+    const all = choices?.intersections || [];
+    const options = runway.value ? all.filter(o => o.runway === runway.value) : all;
+    if(!options.length){ toraList.hidden = true; return; }
+    const full = (choices?.full_lengths || {})[runway.value];
+    const head = document.createElement('div');
+    head.className = 'tora-hd';
+    head.textContent = runway.value
+      ? (full ? runway.value + ' · full length ' + full.toLocaleString() + ' ft'
+              : runway.value + ' intersections')
+      : 'Intersection lengths';
+    toraList.append(head);
+    const rows = document.createElement('dl');
+    rows.className = 'tora-rows';
+    for(const option of options){
+      const row = document.createElement('div');
+      row.className = 'tora-row' + (option.taxiway === taxiway.value ? ' tora-on' : '');
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = runway.value ? option.taxiway : option.runway + ' ' + option.taxiway;
+      dd.textContent = option.tora_ft.toLocaleString() + ' ft';
+      row.append(dt, dd);
+      rows.append(row);
+    }
+    toraList.append(rows);
+    toraList.hidden = false;
+  }
+
+  function primeResult(options = choices?.intersections || []){
+    const selected = options.find(option => option.runway === runway.value && option.taxiway === taxiway.value);
+    const departure = selected ? 'Runway ' + runway.value + ' via ' + selected.taxiway
+      + ' · TORA ' + selected.tora_ft.toLocaleString() + ' ft' : runway.value ? 'Runway ' + runway.value : '';
+    input.placeholder = departure
+      ? 'Paste TAKEOFF PERFORMANCE for ' + departure
+      : 'TAKEOFF PERFORMANCE — up to 5 results, pasted one after another';
+    intersectionStatus.textContent = departure || (choices?.runways?.length
+      ? 'Choose a runway to see its intersections.' : 'CCI has no indexed departure options for this airport.');
+    renderToraList();
+  }
+
+  function showIntersections(data){
+    if(choices) return;
+    choices = data;
+    runway.replaceChildren(new Option('Detect from result', ''), ...data.runways.map(id => new Option(id, id)));
+    runway.value = data.runways.includes(selection.runway) ? selection.runway : '';
+    runway.disabled = !data.runways.length;
+    updateTaxiways();
+  }
+
+  function tkoGroup(title, rows){
+    const visible = rows.filter(row => row[1] !== null && row[1] !== undefined && row[1] !== '');
+    if(!visible.length) return null;
+    const group = document.createElement('div');
+    group.className = 'tko-grp';
+    const head = document.createElement('h4');
+    head.textContent = title;
+    group.append(head);
+    const list = document.createElement('dl');
+    for(const [label, value, tight] of visible){
+      const row = document.createElement('div');
+      row.className = 'tko-row';
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = label;
+      dd.textContent = value;
+      if(tight) dd.className = 'tko-tight';
+      row.append(dt, dd);
+      list.append(row);
+    }
+    group.append(list);
+    return group;
+  }
+
+  // The departure point gets its own header because it is the field that
+  // silently went wrong: a result for an intersection used to render as the
+  // bare runway and then take the full-length row. Showing the identifier,
+  // every taxiway that reaches it, and the length it uses against the whole
+  // runway makes a wrong match visible before the packet is built.
+  function renderScenario(data, result = data.scenario){
+    const full = (data.full_lengths || {})[result.runway] || 0;
+    // Same TORA on the same runway means the same point — that is what an
+    // intersection group is — so list every taxiway that reaches it.
+    const sameLength = (data.intersections || []).filter(option =>
+      option.runway === result.runway && Math.abs(option.tora_ft - result.tora_ft) <= 1);
+    const identifier = result.intersection_identifier || result.runway;
+    const isIntersection = Boolean(result.intersection_identifier);
+
+    const card = document.createElement('div');
+    card.className = 'tko-card';
+    const head = document.createElement('div');
+    head.className = 'tko-hd';
+    const point = document.createElement('div');
+    point.className = 'tko-pt';
+    const rwy = document.createElement('span');
+    rwy.className = 'tko-rwy';
+    rwy.textContent = result.airport + ' ' + identifier;
+    point.append(rwy);
+    const taxiways = sameLength.map(option => option.taxiway);
+    const via = taxiways.length ? taxiways : (result.taxiway ? [result.taxiway] : []);
+    if(via.length){
+      const label = document.createElement('span');
+      label.className = 'tko-via';
+      label.textContent = 'via ' + via.join(' · ');
+      point.append(label);
+    }
+    head.append(point);
+
+    const len = document.createElement('div');
+    len.className = 'tko-len';
+    const used = document.createElement('b');
+    used.textContent = result.tora_ft.toLocaleString() + ' ft';
+    len.append(used);
+    if(full && full > result.tora_ft){
+      const whole = document.createElement('span');
+      whole.textContent = 'of ' + full.toLocaleString() + ' ft available';
+      len.append(whole);
+    }
+    head.append(len);
+    if(full && full >= result.tora_ft){
+      const bar = document.createElement('div');
+      bar.className = 'tko-bar';
+      const fill = document.createElement('i');
+      fill.style.width = Math.max(2, Math.min(100, result.tora_ft / full * 100)) + '%';
+      bar.append(fill);
+      head.append(bar);
+    }
+
+    // Say which TPS row this lands on. That was never stated, so a result
+    // that quietly replaced the full-length row looked correct.
+    const note = document.createElement('p');
+    note.className = 'tko-note';
+    const target = document.createElement('b');
+    target.textContent = identifier;
+    note.append('Applies to the ', target, ' row. ');
+    note.append(isIntersection
+      ? 'Runway ' + result.runway + ' keeps the plan’s full-length data.'
+      : 'This is the full-length runway.');
+    note.append(' Aircraft ' + result.registration + '.');
+    head.append(note);
+    card.append(head);
+
+    const margin = result.limit_lb - result.weight_lb;
+    const groups = document.createElement('div');
+    groups.className = 'tko-groups';
+    for(const group of [
+      tkoGroup('Weights', [
+        ['Takeoff', result.weight_lb.toLocaleString() + ' lb'],
+        ['Runway limit', result.limit_lb.toLocaleString() + ' lb'],
+        ['Margin', (margin >= 0 ? '' : '−')
+          + Math.abs(margin).toLocaleString() + ' lb', margin <= 0],
+        ['Limit code', result.limit_code],
+      ]),
+      tkoGroup('Speeds', [
+        ['V1', result.v1 + ' kt'],
+        ['VR', result.vr + ' kt'],
+        ['V2', result.v2 + ' kt'],
+        ['VREF40', result.vref40 ? result.vref40 + ' kt' : ''],
+      ]),
+      tkoGroup('Configuration', [
+        ['Flaps', result.flaps],
+        ['Thrust', result.thrust],
+        ['Assumed temp', result.assumed_temp_c === null || result.assumed_temp_c === undefined
+          ? 'None' : result.assumed_temp_c + ' °C'],
+        ['Bleeds', result.bleeds],
+        ['Anti-ice', result.anti_ice],
+      ]),
+      tkoGroup('Conditions', [
+        ['Wind', result.wind],
+        ['OAT', result.oat_c + ' °C'],
+        ['QNH', result.qnh],
+        ['Surface', result.condition],
+        ['Stop margin', result.stop_margin_ft ? result.stop_margin_ft.toLocaleString() + ' ft' : ''],
+      ]),
+    ]) if(group) groups.append(group);
+    card.append(groups);
+    preview.append(card);
+    preview.hidden = false;
+  }
+
+  async function refresh(request, value){
+    try {
+      const response = await fetch('/fos/' + LEG_ID + '/takeoff-preview', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text: value, runway: selection.runway, taxiway: selection.taxiway}),
+      });
+      const data = await readJson(response);
+      if(request !== sequence) return;
+      if(data.runways) showIntersections(data);
+      if(!response.ok) throw new Error(data.error || 'Could not check this result.');
+      const results = data.scenarios || (data.scenario ? [data.scenario] : []);
+      previewStatus.textContent = results.length
+        ? (results.length === 1 ? 'Calculator result ready to review'
+                                : results.length + ' calculator results ready to review')
+        : '';
+      if(!results.length) return;
+      for(const result of results) renderScenario(data, result);
+    } catch(error) {
+      if(request !== sequence) return;
+      previewStatus.textContent = error.message || 'Could not check this result.';
+      if(!choices){
+        intersectionStatus.textContent = 'Intersection list unavailable.';
+      }
+    }
+  }
+
+  function queuePreview(){
+    clearTimeout(timer);
+    const request = ++sequence;
+    const value = input.value.trim();
+    preview.hidden = true;
+    preview.replaceChildren();
+    previewStatus.textContent = value ? 'Checking calculator result…' : '';
+    timer = setTimeout(() => refresh(request, value), 280);
+  }
+
+  function saveDraft(){
+    try {
+      const hasDraft = input.value.trim() || selection.runway;
+      if(hasDraft) localStorage.setItem(draftKey, JSON.stringify({
+        text: input.value, runway: selection.runway, taxiway: selection.taxiway,
+      }));
+      else localStorage.removeItem(draftKey);
+      draftStatus.textContent = hasDraft ? 'Draft saved on this browser.' : '';
+    } catch(error) {
+      draftStatus.textContent = 'Browser storage unavailable.';
+    }
+    queuePreview();
+  }
+
+  try {
+    const stored = localStorage.getItem(draftKey) || '';
+    if(stored.startsWith('{')){
+      const draft = JSON.parse(stored);
+      input.value = draft.text || '';
+      selection.runway = draft.runway || '';
+      selection.taxiway = draft.taxiway || '';
+    } else {
+      input.value = stored;
+    }
+    if(input.value || selection.runway) draftStatus.textContent = 'Draft restored from this browser.';
+  } catch(error) {
+    draftStatus.textContent = 'Browser storage unavailable.';
+  }
+  input.addEventListener('input', saveDraft);
+  runway.addEventListener('change', () => {
+    selection.runway = runway.value;
+    selection.taxiway = '';
+    updateTaxiways();
+    saveDraft();
+  });
+  taxiway.addEventListener('change', () => {
+    selection.taxiway = taxiway.value;
+    primeResult();
+    saveDraft();
+  });
+  document.getElementById('dispatch-tps-clear').addEventListener('click', () => {
+    input.value = '';
+    runway.value = selection.runway = selection.taxiway = '';
+    updateTaxiways();
+    saveDraft();
+    input.focus();
+  });
+  document.getElementById('dispatch-tps-paste').addEventListener('click', async () => {
+    try {
+      const pasted = await navigator.clipboard.readText();
+      if(!pasted.trim()) throw new Error('Clipboard is empty');
+      if(pasted.length > input.maxLength){
+        previewStatus.textContent = 'Paste one calculator result of up to 8,192 characters.';
+        return;
+      }
+      input.value = pasted;
+      saveDraft();
+    } catch(error) {
+      previewStatus.textContent = 'Use your browser’s Paste command in the calculator result field.';
+    } finally {
+      input.focus();
+    }
+  });
+  queuePreview();
+}
+
+async function refreshReleaseSummary(){
+  try {
+    const response = await fetch('/fos/' + LEG_ID + '/release-summary');
+    if(!response.ok) return;
+    const summary = await response.json();
+    document.querySelectorAll('[data-release-summary]').forEach(el => {
+      const value = summary[el.dataset.releaseSummary];
+      if(value) el.textContent = value;
+    });
+  } catch(e) {
+    // The saved flight summary is already displayed.
+  }
+}
+
 function generateRelease(force, readOnly){
+  if(_ofpRefreshBusy) return;
   const btn = document.getElementById('release-gen-btn');
   const status = document.getElementById('release-status');
+  const override = document.getElementById('dispatch-tps-override')?.value.trim() || '';
   const userId = document.getElementById('release-user').value.trim();
-  if(!userId){ status.textContent = 'No SimBrief username on file — set one in Settings first.'; status.style.color = '#c0392b'; return; }
+  if(!readOnly && !userId){ status.textContent = 'No SimBrief username on file — set one in Settings first.'; status.style.color = '#c0392b'; return; }
+  _ofpRefreshBusy = true;
   btn.disabled = true;
-  const regenBtn = document.getElementById('release-regen-btn');
-  if(regenBtn) regenBtn.disabled = true;
   status.style.color = '';
   status.textContent = force ? 'Regenerating — this can take up to a minute…' : 'Generating release — this can take up to a minute…';
   document.getElementById('release-downloads').style.display = 'none';
@@ -8275,26 +11038,31 @@ function generateRelease(force, readOnly){
   // FFD, which is why this went unnoticed.
   fetch('/fos/' + LEG_ID + '/release', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(readOnly ? {cached_only: true}
-                                  : {user_id: userId, force: !!force}),
+    body: JSON.stringify(readOnly ? {cached_only: true} : {
+      user_id: userId, force: !!force, dispatch_tps_override: override,
+      dispatch_tps_runway: _takeoffDepartureSelection.runway,
+      dispatch_tps_taxiway: _takeoffDepartureSelection.taxiway,
+    }),
   })
-    .then(r => r.json().then(data => ({ok:r.ok, data})))
-    .then(({ok, data}) => {
+    .then(r => readJson(r).then(data => ({ok:r.ok, data})))
+    .then(async ({ok, data}) => {
       btn.disabled = false;
-      if(regenBtn) regenBtn.disabled = false;
       // cached_only 404s when nothing is on file, which is the normal state
       // of a fresh flight rather than a failure worth a red line.
       if(readOnly && !ok){ status.textContent = ''; return; }
       if(!ok){ status.textContent = 'Failed: ' + (data.error || 'unknown error'); status.style.color = '#c0392b'; return; }
-      _setReleaseCache(data); // ensureRelease()/viewDoc() reuse this — one generation serves both paths
+      await _replaceReleaseDocs(data);
+      _applyCommandAvailability(data);
       // Generation itself is never blocked (soft gate) — the PDF renders
       // fine via viewDoc() either way. Only the Download links here stay
       // locked until FFD is signed, same as pdf-view's Export link.
       // Regenerating is possible the moment a release exists, signed or
       // not — it rebuilds the OFP and the TPS together.
-      document.getElementById('release-regen-btn').style.display = 'block';
+      _setReleaseOnFile(true);
+      const updatedRunway = data.takeoff_performance?.runways?.find(row => row.tps_values?.dispatch_override);
+      const overrideStatus = updatedRunway ? ' · TPS override applied to runway ' + updatedRunway.identifier : '';
       if(!data.fit_for_duty){
-        status.textContent = 'Release generated — sign Fit for Duty (All Commands > FFD) to unlock downloads.';
+        status.textContent = 'Release generated' + overrideStatus + '. Sign Fit for Duty (All Commands > FFD) to unlock downloads.';
         status.style.color = 'var(--red)';
         document.getElementById('release-rls-link').style.display = 'none';
         document.getElementById('release-wb-link').style.display = 'none';
@@ -8306,16 +11074,14 @@ function generateRelease(force, readOnly){
       const _gen = (data.generation === undefined || data.generation === null) ? '' : (' \u00b7 rev .' + data.generation);
       status.textContent = (data.cached
         ? 'Release on file, generated ' + new Date(data.generated_at).toLocaleString()
-        : 'Release generated') + _gen;
+        : 'Release generated') + _gen + overrideStatus;
       status.style.color = 'var(--blue-dark)';
       const rlsLink = document.getElementById('release-rls-link');
-      rlsLink.href = 'data:application/pdf;base64,' + data.rls_pdf_b64;
-      rlsLink.download = data.filename;
+      rlsLink.href = '/fos/' + LEG_ID + '/release/download/rls';
       rlsLink.style.display = 'inline-block';
       const wbLink = document.getElementById('release-wb-link');
       if(data.wb_pdf_b64){
-        wbLink.href = 'data:application/pdf;base64,' + data.wb_pdf_b64;
-        wbLink.download = data.filename.replace('-RLS.pdf', '-WB.pdf');
+        wbLink.href = '/fos/' + LEG_ID + '/release/download/wb';
         wbLink.style.display = 'inline-block';
       } else {
         wbLink.style.display = 'none';
@@ -8323,9 +11089,20 @@ function generateRelease(force, readOnly){
       document.getElementById('release-downloads').style.display = 'flex';
       document.getElementById('confirm-continue-btn').style.display = 'block';
       paintReleaseState();
+      // Once the release exists the generation form has nothing left to do,
+      // and its documents are all reachable from Overview — so go there
+      // instead of leaving the pilot on the form to tap Continue to Flight.
+      // The button stays for anyone who navigates back. Not on the read-only
+      // path: that one runs in the background after signing and must not
+      // move the view out from under whatever is on screen.
+      if(!readOnly){
+        showToast(force ? 'Release regenerated' : 'Release generated');
+        showView('overview');
+      }
     })
-    .catch(e => { btn.disabled = false; if(regenBtn) regenBtn.disabled = false;
-                  status.textContent = 'Request failed: ' + e; status.style.color = '#c0392b'; });
+    .catch(e => { btn.disabled = false;
+                  status.textContent = 'Request failed: ' + e; status.style.color = '#c0392b'; })
+    .finally(() => { _ofpRefreshBusy = false; });
 }
 function toggleSection(name){
   const bar = document.getElementById(name+'-bar');
@@ -8364,14 +11141,17 @@ function exportToForeFlight(){
   // LEG_ROUTE is SimBrief's general/route (enroute waypoints only, no
   // orig/dest), so orig + route + dest gets the full routing.
   //
-  // Deliberately NOT appending a tail number: ForeFlight's docs only show
-  // one working with a registration when it directly follows speed/
-  // altitude tokens (e.g. "...14000ft+N12345") — those apparently tell
-  // its parser "the route list just ended, aircraft data starts here."
-  // We don't have cruise altitude/speed to supply that context, and a
-  // bare tail number with nothing in front of it broke the whole import
-  // in practice, not just the registration part.
-  const parts = [LEG_ORIGIN, LEG_ROUTE, LEG_DESTINATION].filter(Boolean);
+  const parts = [LEG_ORIGIN, LEG_FORE_FLIGHT_ROUTE || LEG_ROUTE, LEG_DESTINATION].filter(Boolean);
+  const numeric = value => /^\d+(?:\.\d+)?$/.test(String(value || '').trim());
+  if(numeric(LEG_CRUISE_TAS)) parts.push(String(LEG_CRUISE_TAS).trim() + 'kts');
+  const flowUnits = LEG_FUEL_FLOW_UNITS === 'kgph' ? 'kgph' : 'pph';
+  if(numeric(LEG_AVG_FUEL_FLOW)) parts.push(String(LEG_AVG_FUEL_FLOW).trim() + flowUnits);
+  if(numeric(LEG_CRUISE_ALTITUDE)) parts.push(String(LEG_CRUISE_ALTITUDE).trim() + 'ft');
+  // Do not send the registration. ForeFlight treats it as an aircraft-profile
+  // selector; a SimBrief dispatch tail that is absent from this device's
+  // profiles can make ForeFlight fall back to the wrong/default aircraft.
+  const etd = String(LEG_ETD_ZULU || '').trim();
+  if(/^\d{8}T\d{2}:\d{2}:\d{2}Z$/.test(etd)) parts.push(etd);
   const url = 'foreflightmobile://maps/search?q=' + encodeURIComponent(parts.join(' ')).replace(/%20/g, '+');
   const link = document.createElement('a');
   link.href = url;
@@ -8456,7 +11236,9 @@ function showToast(msg){
 // reached.
 let _releaseCache = null;
 let _releaseCacheLeg = null;
+let _releaseCacheEpoch = 0;
 function _setReleaseCache(data){
+  _releaseCacheEpoch++;
   _releaseCache = data;
   _releaseCacheLeg = data ? String(LEG_ID) : null;
 }
@@ -8474,16 +11256,21 @@ function _getReleaseCache(){
 // must say nothing on a leg that simply has no release yet.
 async function ensureRelease(quiet){
   const held = _getReleaseCache();
-  if(held) return held;
+  if(held){
+    await syncReleaseDocs();
+    return _getReleaseCache();
+  }
   const say = (m) => { if(!quiet) showToast(m); };
   if(!LEG_ID){ say('Open a flight first'); return null; }
   let r, data;
+  const epoch = _releaseCacheEpoch;
   try {
     r = await fetch('/fos/' + LEG_ID + '/release', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({cached_only: true})});
     data = await r.json();
   } catch(e) { say('Request failed: ' + e); return null; }
   if(r.status === 404){ say('No release generated for this flight yet — generate one under Release'); return null; }
   if(!r.ok){ say('Failed: ' + (data.error || 'unknown error')); return null; }
+  if(epoch !== _releaseCacheEpoch) return _getReleaseCache();
   _setReleaseCache(data);
   return data;
 }
@@ -8493,10 +11280,101 @@ function b64ToBytes(b64){
   for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
+
+// Refresh every open release tab from the same server snapshot. Keep its
+// position and label, and never mix new metadata with old PDF bytes.
+async function _replaceReleaseDocs(data){
+  _setReleaseCache(data);
+  const fields = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64',
+    wb:'wb_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64', weather:'weather_pdf_b64',
+    notams:'notams_pdf_b64', field_report:'field_report_pdf_b64'};
+  _pdfTabs = _pdfTabs.filter(tab => {
+    if(tab.kind !== 'release') return true;
+    const kind = tab.key.replace(/^rel:/, '');
+    const b64 = data && data[fields[kind]];
+    if(!b64) return false;
+    tab.bytes = b64ToBytes(b64);
+    tab.meta = {fitForDuty: !!data.fit_for_duty,
+      exportName: kind === 'loadplan' ? data.loadplan_filename : kind === 'rls' ? data.filename
+        : (data.filename || 'release.pdf').replace('-RLS.pdf', '-' + kind.toUpperCase() + '.pdf')};
+    return true;
+  });
+  if(_activePdfTab && _pdfTabIndex(_activePdfTab) < 0) _activePdfTab = null;
+  _savePdfTabs();
+  renderPdfTabs();
+  const viewer = document.getElementById('pdf-view');
+  if(viewer && viewer.classList.contains('active')){
+    if(_activePdfTab) await activatePdfTab(_activePdfTab);
+    else if(!data) closePdfView();
+  }
+  if(data) _applyCommandAvailability(data);
+}
+
+let _releaseSyncBusy = false;
+let _releaseLastCheck = 0;
+async function syncReleaseDocs(manual = false){
+  if(!LEG_ID || _releaseSyncBusy || _ofpRefreshBusy) return;
+  if(!manual && Date.now() - _releaseLastCheck < 15000) return;
+  _releaseSyncBusy = true;
+  const epoch = _releaseCacheEpoch;
+  try {
+    const r = await fetch('/fos/' + LEG_ID + '/release', {
+      method:'POST', cache:'no-store', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({cached_only:true, metadata_only:true}),
+    });
+    if(epoch !== _releaseCacheEpoch || _ofpRefreshBusy) return;
+    if(r.status === 404){
+      await _replaceReleaseDocs(null);
+      const el = document.getElementById('ov-release-state');
+      if(el) el.textContent = 'Not generated yet';
+      if(manual) showToast('No saved release for this flight yet');
+      return;
+    }
+    if(!r.ok) throw new Error('Could not sync documents');
+    const meta = await r.json();
+    if(epoch !== _releaseCacheEpoch || _ofpRefreshBusy) return;
+    const held = _getReleaseCache();
+    const changed = held && (held.generated_at !== meta.generated_at ||
+      held.generation !== meta.generation || !!held.fit_for_duty !== !!meta.fit_for_duty);
+    let shown = meta;
+    if(manual || changed){
+      const full = await fetch('/fos/' + LEG_ID + '/release', {
+        method:'POST', cache:'no-store', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({cached_only:true}),
+      });
+      if(!full.ok) throw new Error('Could not download updated documents');
+      const data = await full.json();
+      if(epoch !== _releaseCacheEpoch || _ofpRefreshBusy) return;
+      await _replaceReleaseDocs(data);
+      shown = data;
+    }
+    _releaseLastCheck = Date.now();
+    const el = document.getElementById('ov-release-state');
+    if(el) el.textContent = 'Generated ' + new Date(shown.generated_at).toLocaleString() +
+      ' · rev .' + shown.generation;
+    if(manual) showToast('Documents synced');
+  } catch(e) {
+    if(manual) showToast('Could not sync documents — try again');
+  } finally {
+    _releaseSyncBusy = false;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if(document.visibilityState === 'visible') syncReleaseDocs();
+});
+window.addEventListener('pageshow', () => syncReleaseDocs());
+window.addEventListener('focus', () => syncReleaseDocs());
+setInterval(() => {
+  if(document.visibilityState === 'visible' &&
+     document.getElementById('pdf-view')?.classList.contains('active') &&
+     _pdfTabs.some(tab => tab.kind === 'release')){
+    syncReleaseDocs();
+  }
+}, 15000);
 if(window.pdfjsLib){
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 }
-let _pdfObjectUrl = null;
 let _pdfRenderToken = 0;
 // Every page gets a correctly-sized placeholder up front, but only the
 // pages near the viewport are ever rasterised, and they are released again
@@ -8508,20 +11386,78 @@ let _pdfRenderToken = 0;
 // The placeholders carry each page's real aspect ratio, so the scrollbar is
 // honest from the first paint and nothing jumps around as pages fill in.
 let _pdfObserver = null;
+let _pdfZoom = 'fit';
+let _pdfApplyZoom = null;
+// Own the two-finger gesture inside the PDF; never scale the app chrome.
+function bindPdfPinch(container){
+  if(container.dataset.pinchBound) return;
+  container.dataset.pinchBound = '1';
+  let pinch = null;
+  const measure = touches => ({
+    distance: Math.hypot(touches[0].clientX - touches[1].clientX,
+                         touches[0].clientY - touches[1].clientY),
+    x: (touches[0].clientX + touches[1].clientX) / 2,
+    y: (touches[0].clientY + touches[1].clientY) / 2,
+  });
+  container.addEventListener('touchstart', e => {
+    if(e.touches.length !== 2) return;
+    e.preventDefault();
+    if(!_pdfApplyZoom) return;
+    pinch = {...measure(e.touches), scale: _pdfApplyZoom.scale, apply: _pdfApplyZoom};
+  }, {passive:false, capture:true});
+  container.addEventListener('touchmove', e => {
+    if(e.touches.length !== 2) return;
+    e.preventDefault();
+    if(!pinch) return;
+    if(pinch.apply !== _pdfApplyZoom){ pinch = null; return; }
+    const point = measure(e.touches);
+    const scale = pinch.scale * point.distance / Math.max(pinch.distance, 1);
+    pinch.apply(scale, {x:pinch.x, y:pinch.y, nextX:point.x, nextY:point.y}, true);
+    pinch.distance = point.distance;
+    pinch.scale = pinch.apply.scale;
+    pinch.x = point.x;
+    pinch.y = point.y;
+  }, {passive:false, capture:true});
+  const finish = e => {
+    if(!pinch || e.touches.length >= 2) return;
+    const apply = pinch.apply;
+    pinch = null;
+    if(apply === _pdfApplyZoom) apply(apply.scale);
+  };
+  container.addEventListener('touchend', finish);
+  container.addEventListener('touchcancel', finish);
+  // Safari also emits gesture events; block its page-level zoom while
+  // touch events above provide the document's scale and focal point.
+  ['gesturestart','gesturechange','gestureend'].forEach(type =>
+    container.addEventListener(type, e => e.preventDefault(), {passive:false, capture:true}));
+  container.addEventListener('wheel', e => {
+    if(!e.ctrlKey || !_pdfApplyZoom) return;
+    e.preventDefault();
+    _pdfApplyZoom(_pdfApplyZoom.scale * Math.exp(-e.deltaY * 0.01),
+      {x:e.clientX, y:e.clientY, nextX:e.clientX, nextY:e.clientY});
+  }, {passive:false, capture:true});
+}
 
 function _teardownPdfObserver(){
   if(_pdfObserver){ _pdfObserver.disconnect(); _pdfObserver = null; }
 }
 
-async function renderPdfInline(bytes){
+async function renderPdfInline(bytes, fitPage = false){
   const token = ++_pdfRenderToken;
   const container = document.getElementById('pdf-pages');
+  // Capture on the whole viewer: a pinch can start on the unsigned
+  // banner or toolbar, or straddle the banner and page.
+  bindPdfPinch(document.getElementById('pdf-view'));
+  _pdfZoom = 'fit';
   _teardownPdfObserver();
+  _pdfApplyZoom = null;
   container.innerHTML = '<p style="color:#fff;">Rendering…</p>';
   const pdf = await pdfjsLib.getDocument({data: bytes}).promise;
   if(token !== _pdfRenderToken) return; // a newer open superseded this one
   container.innerHTML = '';
-  const targetWidth = Math.max(container.clientWidth - 24, 280);
+  const availableWidth = Math.max(container.clientWidth - 24, 1);
+  let targetWidth;
+  let layoutVersion = 0;
   // Render the bitmap at the screen's real device pixel ratio, not just
   // the CSS width — a canvas sized 1:1 to CSS pixels looks soft once the
   // browser upscales it on a Retina/high-DPI iPad. Same DPR-scaling
@@ -8538,12 +11474,16 @@ async function renderPdfInline(bytes){
   const first = await pdf.getPage(1);
   if(token !== _pdfRenderToken) return;
   const nominal = first.getViewport({scale: 1});
+  const availableHeight = Math.max(window.innerHeight - container.getBoundingClientRect().top - 44, 1);
+  const fitWidth = fitPage
+    ? Math.min(availableWidth, availableHeight * nominal.width / nominal.height)
+    : Math.max(availableWidth, 280);
+  targetWidth = _pdfZoom === 'fit' ? fitWidth : nominal.width * _pdfZoom;
   const slots = [];
   for(let n = 1; n <= pdf.numPages; n++){
     const slot = document.createElement('div');
     slot.className = 'pdf-slot';
-    slot.style.width = '100%';
-    slot.style.maxWidth = targetWidth + 'px';
+    slot.style.width = targetWidth + 'px';
     // Reserve the height this page is expected to occupy, so the scrollbar
     // is honest from the first paint.
     slot.style.aspectRatio = nominal.width + ' / ' + nominal.height;
@@ -8558,6 +11498,7 @@ async function renderPdfInline(bytes){
   async function fill(entry){
     if(entry.rendered || entry.rendering || token !== _pdfRenderToken) return;
     entry.rendering = true;
+    const version = layoutVersion;
     try {
       // Fetched here, not up front — this is the per-page cost that used to
       // be paid for the whole document before anything was shown.
@@ -8578,17 +11519,19 @@ async function renderPdfInline(bytes){
       canvas.style.width = '100%';
       canvas.style.display = 'block';
       await entry.page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
-      if(token !== _pdfRenderToken) return;
+      if(token !== _pdfRenderToken || version !== layoutVersion){ canvas.width = 0; canvas.height = 0; return; }
       entry.slot.innerHTML = '';
       entry.slot.appendChild(canvas);
       entry.rendered = true;
     } catch(e) {
+      if(token !== _pdfRenderToken || version !== layoutVersion) return;
       // A page that will not render should not take the document with it.
       entry.slot.innerHTML = '<p style="color:#900;padding:12px;font-size:12px;">page ' +
         entry.slot.dataset.page + ' failed to render</p>';
       entry.rendered = true;
     } finally {
       entry.rendering = false;
+      if(token === _pdfRenderToken && version !== layoutVersion && nearby(entry)) fill(entry);
     }
   }
 
@@ -8601,6 +11544,38 @@ async function renderPdfInline(bytes){
     entry.slot.innerHTML = '';
     entry.rendered = false;
   }
+
+  function nearby(entry){
+    const rect = entry.slot.getBoundingClientRect();
+    return rect.bottom > -window.innerHeight && rect.top < window.innerHeight * 2;
+  }
+  _pdfApplyZoom = (scale, focal, preview = false) => {
+    if(token !== _pdfRenderToken) return;
+    const y = focal ? focal.y : 0;
+    const anchor = slots.find(e => e.slot.getBoundingClientRect().bottom > y);
+    const before = anchor ? anchor.slot.getBoundingClientRect() : null;
+    const fractionX = before && focal ? (focal.x - before.left) / before.width : 0;
+    const fractionY = before && focal ? (focal.y - before.top) / before.height : 0;
+    _pdfZoom = Math.max(fitWidth / nominal.width, Math.min(fitWidth * 4 / nominal.width, scale));
+    targetWidth = nominal.width * _pdfZoom;
+    _pdfApplyZoom.scale = _pdfZoom;
+    // Stretch existing canvases during the gesture, then rasterise once
+    // fingers lift. Do not blank pages or start a render on every move.
+    if(!preview) layoutVersion++;
+    slots.forEach(e => {
+      if(!preview) release(e);
+      e.slot.style.width = targetWidth + 'px';
+    });
+    if(anchor && before){
+      let after = anchor.slot.getBoundingClientRect();
+      if(focal){
+        container.scrollLeft += after.left + fractionX * after.width - focal.nextX;
+        window.scrollBy(0, after.top + fractionY * after.height - focal.nextY);
+      } else window.scrollBy(0, after.top - before.top);
+    }
+    if(!preview) slots.filter(nearby).forEach(fill);
+  };
+  _pdfApplyZoom.scale = targetWidth / nominal.width;
 
   // Without IntersectionObserver there is no way to know what is on screen,
   // and a viewer stuck on page 1 forever is worse than a heavy one. Fall
@@ -8687,7 +11662,7 @@ async function restorePdfTabs(){
   if(!keys.length) return;
   const data = await ensureRelease(true);
   if(!data) return;                        // nothing on file — nothing to reopen
-  const byKind = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64',
+  const byKind = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64',
                   weather:'weather_pdf_b64', notams:'notams_pdf_b64',
                   field_report:'field_report_pdf_b64'};
   const labelFor = {};
@@ -8704,7 +11679,7 @@ async function restorePdfTabs(){
       bytes: b64ToBytes(b64),
       meta: {
         fitForDuty: !!data.fit_for_duty,
-        exportName: kind === 'rls' ? data.filename
+        exportName: kind === 'loadplan' ? data.loadplan_filename : kind === 'rls' ? data.filename
                   : (data.filename || 'release.pdf').replace('-RLS.pdf', '-' + kind.toUpperCase() + '.pdf'),
       },
     });
@@ -8854,9 +11829,11 @@ async function shareCurrentPdf(){
   showToast('Sharing is not available on this device — use Download');
 }
 
-function reloadCurrentPdf(){
+async function reloadCurrentPdf(){
   closePdfMore();
-  if(_activePdfTab) activatePdfTab(_activePdfTab);
+  const tab = _pdfTabs[_pdfTabIndex(_activePdfTab)];
+  if(tab && tab.kind === 'release') await syncReleaseDocs(true);
+  else if(_activePdfTab) activatePdfTab(_activePdfTab);
   else showToast('Nothing open');
 }
 
@@ -8878,8 +11855,6 @@ async function activatePdfTab(key){
   document.getElementById('pdf-view-title').textContent = tab.label;
   const exportLink = document.getElementById('pdf-export-link');
   const banner = document.getElementById('pdf-ffd-banner');
-  // One blob URL at a time, for whichever tab is showing.
-  if(_pdfObjectUrl){ URL.revokeObjectURL(_pdfObjectUrl); _pdfObjectUrl = null; }
   if(tab.kind === 'company'){
     // The same object the tab holds, so acknowledging updates both at once.
     _currentCompanyDoc = tab.meta;
@@ -8891,17 +11866,12 @@ async function activatePdfTab(key){
   } else {
     _currentCompanyDoc = null;
     document.getElementById('pdf-ack-bar').style.display = 'none';
-    // Export uses a blob URL (fine for downloads); the inline VIEW uses
-    // PDF.js on canvas, since iOS Safari routinely refuses to render a PDF
-    // inside an iframe at all and kicks out to the system viewer instead.
-    _pdfObjectUrl = URL.createObjectURL(new Blob([tab.bytes], {type:'application/pdf'}));
     _setPdfActions(true);
     // Soft gate — viewing always works; Download locks until FFD is signed.
     // Print and Share stay available: both are ways of READING the document,
     // which the gate has never blocked.
     if(tab.meta.fitForDuty){
-      exportLink.href = _pdfObjectUrl;
-      exportLink.download = tab.meta.exportName;
+      exportLink.href = '/fos/' + LEG_ID + '/release/download/' + encodeURIComponent(tab.key.slice(4));
       exportLink.style.opacity = '';
       exportLink.onclick = null;
       banner.style.display = 'none';
@@ -8916,7 +11886,7 @@ async function activatePdfTab(key){
     // .slice() is load-bearing: PDF.js takes ownership of the buffer it is
     // handed and detaches it, which would leave this tab holding an empty
     // array the second time it is selected.
-    await renderPdfInline(tab.bytes.slice());
+    await renderPdfInline(tab.bytes.slice(), tab.key === 'rel:cabin_zone');
   } catch(e) {
     document.getElementById('pdf-pages').innerHTML = '<p style="color:#fff;padding:20px;">Failed to render this PDF: ' + e + '</p>';
   }
@@ -8941,7 +11911,7 @@ function closePdfTab(key){
 async function viewDoc(kind, label){
   const data = await ensureRelease();
   if(!data) return;
-  const field = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', weather:'weather_pdf_b64', notams:'notams_pdf_b64', field_report:'field_report_pdf_b64'}[kind];
+  const field = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64', weather:'weather_pdf_b64', notams:'notams_pdf_b64', field_report:'field_report_pdf_b64'}[kind];
   const b64 = data[field];
   if(!b64){ showToast(label + ' not available in this release'); return; }
   await openPdfTab({
@@ -8951,7 +11921,7 @@ async function viewDoc(kind, label){
     bytes: b64ToBytes(b64),
     meta: {
       fitForDuty: !!data.fit_for_duty,
-      exportName: kind === 'rls' ? data.filename
+      exportName: kind === 'loadplan' ? data.loadplan_filename : kind === 'rls' ? data.filename
                 : (data.filename || 'release.pdf').replace('-RLS.pdf', '-' + kind.toUpperCase() + '.pdf'),
     },
   });
@@ -8963,8 +11933,8 @@ async function viewDoc(kind, label){
 function closePdfView(){
   _pdfRenderToken++; // cancel any render still in flight
   _teardownPdfObserver();
+  _pdfApplyZoom = null;
   document.getElementById('pdf-pages').innerHTML = '';
-  if(_pdfObjectUrl){ URL.revokeObjectURL(_pdfObjectUrl); _pdfObjectUrl = null; }
   // pdf-view is shared: a release PDF backs out to All Commands, but a
   // company doc came from the Docs tab — and All Commands is leg-scoped,
   // so on /docs (no leg) backing out there lands on an empty view.
@@ -8973,67 +11943,145 @@ function closePdfView(){
   _currentCompanyDoc = null;
   showView(wasCompanyDoc ? 'doclocker' : 'allcommands');
 }
-async function showMotLog(notice=''){
+// Refresh received aircraft times without replacing an edited HI117 form.
+let _aircraftCompletionKey = null;
+let _aircraftFfdKey = null;
+setInterval(async () => {
+  if(typeof LEG_ID === 'undefined' || !LEG_ID || document.hidden) return;
+  try {
+    const response = await fetch('/fos/' + LEG_ID + '/completion', {cache:'no-store'});
+    if(!response.ok) return;
+    const data = await response.json();
+    const key = JSON.stringify([data.completion, data.flight_status]);
+    const ffdKey = JSON.stringify([data.fit_for_duty, data.ffd_signed_at, data.ffd_signed_by]);
+    if(ffdKey !== _aircraftFfdKey && data.fit_for_duty && data.ffd_signed_at){
+      _applySignedRow('ffd', data.ffd_signed_by || '', data.ffd_signed_at);
+      const badge = document.getElementById('ffd-badge');
+      if(badge) badge.classList.remove('inactive');
+      const banner = document.getElementById('allcommands-ffd-banner');
+      if(banner) banner.style.display = 'none';
+      const cached = _getReleaseCache();
+      if(cached) _setReleaseCache({...cached, fit_for_duty:true});
+      _pdfTabs.forEach(tab => { if(tab.kind === 'release') tab.meta.fitForDuty = true; });
+      const active = _pdfTabs[_pdfTabIndex(_activePdfTab)];
+      if(active?.kind === 'release' && document.getElementById('pdf-view')?.classList.contains('active')) await activatePdfTab(_activePdfTab);
+    }
+    _aircraftFfdKey = ffdKey;
+    for(const [id, value] of [['ov-dep-time',data.departure_time_html], ['ov-arr-time',data.arrival_time_html]]){
+      const element = document.getElementById(id);
+      if(element && typeof value === 'string') element.innerHTML = value;
+    }
+    const arrivalDate = document.getElementById('ov-arr-date');
+    if(arrivalDate && typeof data.arrival_date_display === 'string') arrivalDate.textContent = data.arrival_date_display;
+    const form = document.querySelector('#motlog-body form');
+    if(key !== _aircraftCompletionKey && document.getElementById('motlog-view')?.classList.contains('active') && !form?.dataset.dirty && !form?.contains(document.activeElement)) await showMotLog();
+    _aircraftCompletionKey = key;
+  } catch(e) { /* Keep the current display during a connection interruption. */ }
+}, 10000);
+let _oooiLegId = LEG_ID;
+async function showMotLog(notice='', selectedLegId=_oooiLegId){
+  _oooiLegId = selectedLegId;
   showView('motlog');
   const body = document.getElementById('motlog-body');
   showLoading(body);
   body.innerHTML = '';
+    const hhmm = minutes => Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
   try {
-    const response = await fetch('/fos/' + LEG_ID + '/completion');
+    const response = await fetch('/fos/' + selectedLegId + '/completion');
     const history = await response.json();
     if(!response.ok) throw new Error(history.error || 'Could not load flight time');
+    const choicesResponse = await fetch('/flight-time/legs', {cache:'no-store'});
+    const choices = await choicesResponse.json();
+    if(!choicesResponse.ok) throw new Error(choices.error || 'Could not load saved flights');
+    const picker = document.createElement('label');
+    picker.className = 'recovery-context-note hi117-flight-picker';
+    picker.textContent = 'Flight to correct';
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Flight to correct');
+    (choices.legs || []).forEach(leg => {
+      const option = document.createElement('option');
+      option.value = leg.id;
+      option.textContent = leg.date + ' · ' + (leg.flight_number || '—') + ' ' + leg.origin + ' → ' + leg.destination +
+        (leg.seq ? ' · SEQ ' + leg.seq : '') + (leg.duty_day ? ' · Day ' + leg.duty_day : '') +
+        (leg.recorded ? ' · Recorded' : '');
+      option.selected = Number(leg.id) === Number(selectedLegId);
+      select.appendChild(option);
+    });
+    select.onchange = () => showMotLog('', Number(select.value));
+    picker.appendChild(select);
+    body.appendChild(picker);
     const card = document.createElement('div');
-    card.className = 'panel-card';
-    const hhmm = minutes => Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
-    card.innerHTML = '<div class="panel-card-hdr">Completed flight time</div>';
+    card.className = 'panel-card hi117-card';
+    card.innerHTML = '<div class="panel-card-hdr">Flight time</div>';
+    const metrics = document.createElement('div'); metrics.className = 'hi117-metrics';
     history.scorecard.windows.forEach(w => {
       const row = document.createElement('div');
-      row.className = 'doc-row';
-      row.textContent = (w.days === 28 ? 'Past 672 hours (28 days)' : 'Past ' + w.days + ' days') + ' · ' + hhmm(w.used_minutes) + ' flown' +
-        (w.limit_minutes === null ? ' · Informational' : ' · ' + hhmm(w.available_minutes) + ' available of ' + hhmm(w.limit_minutes)) +
-        (w.exceeded_minutes ? ' · Over limit by ' + hhmm(w.exceeded_minutes) : '');
-      card.appendChild(row);
+      row.className = 'hi117-metric' + (w.exceeded_minutes ? ' over-limit' : '');
+      const title = document.createElement('span'); title.className = 'hi117-period';
+      title.textContent = w.days === 28 ? '28 days · 672 hours' : w.days + ' days';
+      const used = document.createElement('strong'); used.textContent = hhmm(w.used_minutes);
+      const unit = document.createElement('span'); unit.textContent = 'hours flown';
+      const available = document.createElement('span'); available.className = 'hi117-available';
+      available.textContent = w.limit_minutes === null ? 'Informational' : w.exceeded_minutes ? hhmm(w.exceeded_minutes) + ' over limit' : hhmm(w.available_minutes) + ' available';
+      row.append(title, used, unit, available);
+      if(w.limit_minutes !== null){
+        const progress = document.createElement('progress'); progress.max = w.limit_minutes; progress.value = w.used_minutes;
+        progress.setAttribute('aria-label', title.textContent + ' flight time used');
+        const limit = document.createElement('span'); limit.className = 'hi117-limit'; limit.textContent = hhmm(w.limit_minutes) + ' hour limit';
+        row.append(progress, limit);
+      }
+      metrics.appendChild(row);
     });
+    card.appendChild(metrics);
     const note = document.createElement('p');
     note.className = 'recovery-context-note';
     note.textContent = history.scorecard.completed_legs + ' recorded completed legs. Availability uses only recorded flying; planned, cancelled and deadhead legs must not be logged. Annual window uses UTC calendar days. Duty/rest history is not inferred from flight time.';
     card.appendChild(note);
     const form = document.createElement('form');
     form.className = 'actual-time-form';
-    form.innerHTML = '<strong>Actual OUT / IN · Zulu</strong><p class="recovery-context-note">Enter HHMM, for example 0935. Save OUT now and add IN after arrival.</p>' +
-      ['out','in'].map(key => '<div style="display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:12px;"><label style="flex:1;min-width:100px;">' + key.toUpperCase() + ' (Z)<input name="' + key + '" type="text" inputmode="numeric" maxlength="5" placeholder="HHMM" style="width:100%;font-size:20px;" ' + (key === 'out' ? 'required' : '') + '></label><label>Date (UTC)<input type="date" name="' + key + '_date" required></label><button type="button" data-now="' + key + '" class="back-link">Now</button></div>').join('') +
+    form.addEventListener('input', () => { form.dataset.dirty = 'true'; });
+    form.addEventListener('change', () => { form.dataset.dirty = 'true'; });
+    form.addEventListener('click', event => { if(event.target.closest('[data-now]')) form.dataset.dirty = 'true'; });
+    form.innerHTML = '<strong>Actual OUT / OFF / ON / IN · Zulu</strong><p class="recovery-context-note">HHMM · UTC date for each event.</p>' +
+      ['out','off','on','in'].map(key => '<div class="hi117-time-row"><label>' + key.toUpperCase() + ' (Z)<input name="' + key + '" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="HHMM" ' + (key === 'out' ? 'required' : '') + '></label><label>Date (UTC)<input type="date" name="' + key + '_date" required></label><button type="button" data-now="' + key + '" class="back-link">Now</button></div>').join('') +
       '<p data-preview class="recovery-context-note"></p><button type="submit">Save times</button> <button type="button" data-clear class="back-link">Clear times</button><p role="status" aria-live="polite"></p>';
     const today = new Date().toISOString().slice(0,10);
-    ['out', 'in'].forEach(key => {
+    ['out', 'off', 'on', 'in'].forEach(key => {
       const value = history.completion && history.completion[key];
-      form.elements[key].value = value ? value.slice(11,16).replace(':','') : '';
-      form.elements[key + '_date'].value = value ? value.slice(0,10) : today;
+      form.elements[key].value = value ? new Date(value).toISOString().slice(11,16).replace(':','') : '';
+      form.elements[key + '_date'].value = value ? new Date(value).toISOString().slice(0,10) : (history.completion?.out ? new Date(history.completion.out).toISOString().slice(0,10) : today);
     });
     const timeValue = key => {
-      const value = form.elements[key].value.replace(':','').trim();
+      const value = form.elements[key].value.trim();
       if(!/^[0-2][0-9][0-5][0-9]$/.test(value) || Number(value.slice(0,2)) > 23) return null;
       return value.slice(0,2) + ':' + value.slice(2);
     };
-    let arrivalDateEdited = !!(history.completion && history.completion.in);
     const preview = () => {
       const out = timeValue('out'), incoming = timeValue('in');
-      if(!arrivalDateEdited && out){
-        const date = new Date(form.elements.out_date.value + 'T00:00:00Z');
-        if(incoming && incoming < out) date.setUTCDate(date.getUTCDate()+1);
-        if(!isNaN(date)) form.elements.in_date.value = date.toISOString().slice(0,10);
-      }
       const target = form.querySelector('[data-preview]');
       if(!out || !incoming){ target.textContent = 'Only flights with both OUT and IN count toward completed flight time.'; return; }
-      const duration = (Date.parse(form.elements.in_date.value + 'T' + incoming + ':00Z') - Date.parse(form.elements.out_date.value + 'T' + out + ':00Z')) / 60000;
-      target.textContent = duration > 0 ? 'Block ' + hhmm(duration) + ' · IN ' + form.elements.in_date.value + ' at ' + incoming + 'Z' : 'IN must be later than OUT. Check the arrival date.';
+      const arrival = new Date(form.elements.in_date.value + 'T' + incoming + ':00Z');
+      const duration = (arrival - Date.parse(form.elements.out_date.value + 'T' + out + ':00Z')) / 60000;
+      if(!(duration > 0)){ target.textContent = 'IN must be later than OUT. Check the arrival date.'; return; }
+      target.textContent = 'Block ' + hhmm(duration) + ' · IN ' + form.elements.in_date.value + ' at ' + incoming + 'Z';
+      if(history.arrival_timezone){
+        const localArrival = new Intl.DateTimeFormat('en-US', {
+          timeZone: history.arrival_timezone, month: 'short', day: 'numeric',
+          year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+        }).format(arrival);
+        target.textContent += ' · Destination local ' + localArrival;
+      }
     };
-    form.elements.in_date.oninput = () => { arrivalDateEdited = true; preview(); };
-    ['out','in','out_date'].forEach(key => { form.elements[key].oninput = preview; });
+    ['out','off','on','in'].forEach(key => {
+      [key, key + '_date'].forEach(name => {
+        form.elements[name].addEventListener('input', preview);
+        form.elements[name].addEventListener('change', preview);
+      });
+    });
     form.querySelectorAll('[data-now]').forEach(button => { button.onclick = () => {
       const key = button.dataset.now, now = new Date().toISOString();
       form.elements[key].value = now.slice(11,16).replace(':','');
       form.elements[key + '_date'].value = now.slice(0,10);
-      if(key === 'in') arrivalDateEdited = true;
       preview();
     }; });
     form.querySelector('[role="status"]').textContent = notice;
@@ -9043,20 +12091,34 @@ async function showMotLog(notice=''){
       const buttons = form.querySelectorAll('button');
       try {
         const out = timeValue('out'), incoming = timeValue('in');
-        if(method === 'POST' && (!out || (form.elements.in.value.trim() && !incoming))) throw new Error('Use four-digit Zulu times, such as 0935.');
+        if(method === 'POST' && (!out || (form.elements.in.value.trim() && !incoming))) throw new Error('Choose an OUT time and check the IN time. All dates and times are UTC (Zulu).');
         buttons.forEach(button => { button.disabled = true; });
         status.textContent = 'Saving times and updating following legs…';
-        const r = await fetch('/fos/' + LEG_ID + '/completion', {method, headers:{'Content-Type':'application/json'},
-          body: method === 'POST' ? JSON.stringify({out:form.elements.out_date.value + 'T' + out + ':00Z', in:incoming ? form.elements.in_date.value + 'T' + incoming + ':00Z' : ''}) : undefined});
+        const r = await fetch('/fos/' + selectedLegId + '/completion', {method, headers:{'Content-Type':'application/json'},
+          body: method === 'POST' ? JSON.stringify(Object.fromEntries(['out','off','on','in'].map(key => { const time = timeValue(key); if(form.elements[key].value.trim() && !time) throw new Error('Check ' + key.toUpperCase() + ' time.'); return [key, time ? form.elements[key + '_date'].value + 'T' + time + ':00Z' : '']; }))) : undefined});
         const result = await r.json();
         if(!r.ok) throw new Error(result.error || 'Could not save');
+        const departureTime = Number(selectedLegId) === Number(LEG_ID) && document.getElementById('ov-dep-time');
+        if(departureTime && typeof result.departure_time_html === 'string') departureTime.innerHTML = result.departure_time_html;
+        const arrivalTime = Number(selectedLegId) === Number(LEG_ID) && document.getElementById('ov-arr-time');
+        if(arrivalTime && typeof result.arrival_time_html === 'string') arrivalTime.innerHTML = result.arrival_time_html;
+        const arrivalDate = Number(selectedLegId) === Number(LEG_ID) && document.getElementById('ov-arr-date');
+        if(arrivalDate && typeof result.arrival_date_display === 'string') arrivalDate.textContent = result.arrival_date_display;
         const count = (result.adjusted_legs || []).length;
-        await showMotLog((method === 'DELETE' ? 'Times cleared.' : 'Times saved.') + (count ? ' ' + count + ' following leg(s) adjusted for turn or rest.' : ' Following legs checked; no delay required.'));
+        const outDelay = Number(result.out_delay_minutes || 0);
+        let noticeText = method === 'DELETE' ? 'Times cleared.' : 'Dates and times saved. Flight time recalculated.';
+        if(method === 'POST' && outDelay > 0) noticeText += ' Actual OUT delays this flight ' + outDelay + ' minute(s).';
+        noticeText += count ? ' ' + count + ' following leg(s) adjusted for turn or rest.' : ' Following legs checked; no additional turn or rest delay required.';
+        await showMotLog(noticeText, selectedLegId);
       } catch(e) { status.textContent = e.message; }
       finally { buttons.forEach(button => { button.disabled = false; }); }
     };
     form.onsubmit = event => { event.preventDefault(); save('POST'); };
     form.querySelector('[data-clear]').onclick = () => save('DELETE');
+    const flightStatus = document.createElement('p');
+    flightStatus.className = 'hi117-status';
+    flightStatus.textContent = 'Flight status: ' + history.flight_status;
+    card.appendChild(flightStatus);
     card.appendChild(form);
     if((history.adjusted_legs || []).length){
       const heading = document.createElement('div');
@@ -9098,7 +12160,7 @@ async function showMotLog(notice=''){
           const basis = leg.mot_basis;
           anchor.textContent = 'First FFD: ' + basis.duty_start_display + ' · ' + basis.fdp_limit_hours +
             'h FDP · Final IN deadline: ' + basis.deadline_display +
-            '. Each MOT counts back remaining block time and 30-minute turns. Home-base acclimation assumed; no extension.';
+            '. Each MOT counts back remaining block time and 30-minute turns.';
         }
         body.appendChild(anchor);
       }
@@ -9153,7 +12215,23 @@ function _applySignedRow(kind, signedBy, signedAtIso){
   // corrupt this exact script block.
   action.innerHTML =
     `<svg id="${elemId}" class="check signed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" onclick="openSignPad('${kind}')"><path d="M20 6L9 17l-5-5"/></svg>` +
-    `<a href="#" class="resign-link" onclick="openSignPad('${kind}');return false;">Re-sign</a>`;
+    `<a href="#" class="resign-link" onclick="openSignPad('${kind}');return false;">Re-sign</a>` +
+    (kind === 'ffd' ? `<a href="#" class="resign-link" onclick="unsignFFD();return false;">Unsign</a>` : '');
+}
+async function unsignFFD(){
+  if(!confirm('Clear Fit for Duty for this flight? The duty clock will be recalculated from remaining signatures.')) return;
+  try {
+    const r = await fetch('/fos/' + LEG_ID + '/unsign-ffd', {method: 'POST'});
+    const data = await r.json();
+    if(!r.ok){ showToast(data.error || 'Could not clear FFD'); return; }
+    _setReleaseCache(null);
+    window.location.reload();
+  } catch(e){ showToast('Could not clear FFD. Please try again.'); }
+}
+function _applyCommandAvailability(data){
+  document.querySelectorAll('.command-file-row[data-release-field]').forEach(row => {
+    row.style.display = data && data[row.dataset.releaseField] ? '' : 'none';
+  });
 }
 function openSignPad(kind){
   _signKind = kind || 'eflightplan';
@@ -9225,6 +12303,8 @@ async function submitSignature(){
       if(mot) mot.textContent = data.mot_overview_display || data.mot_display;
     }
     if(_signKind === 'ffd'){
+      const banner = document.getElementById('allcommands-ffd-banner');
+      if(banner) banner.style.display = 'none';
       // The signature itself always persists server-side (sign_leg sets
       // fit_for_duty=True unconditionally) — the "signature doesn't save,
       // downloads stay locked" reports were this stale client cache: once
@@ -9275,7 +12355,9 @@ const CHEVRON_UP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColo
 const CHEVRON_DOWN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="width:11px;height:11px;"><path d="M6 9l6 6 6-6"/></svg>';
 const TRASH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>';
 let _libraryLoaded = false;
+let _libraryLoading;
 function showScheduleTab(tab){
+  if(tab !== 'library'){ _librarySort = ''; _librarySortCategory = ''; _librarySearch = ''; }
   document.getElementById('tab-network').classList.toggle('active', tab==='network');
   document.getElementById('tab-network-btn').classList.toggle('active', tab==='network');
   if(tab === 'network') initNetworkSearch();
@@ -9287,7 +12369,7 @@ function showScheduleTab(tab){
   document.getElementById('tab-layers-btn').classList.toggle('active', tab==='layers');
   if(tab === 'library' && !_libraryLoaded){
     _libraryLoaded = true;
-    initLibraryView();
+    _libraryLoading = initLibraryView();
   }
   if(tab === 'layers' && !_layersLoaded){
     _layersLoaded = true;
@@ -9307,14 +12389,14 @@ async function initPairingView(){
   // sequence's updated view rather than the whole-pool list below, same
   // as before Schedule became leg-independent. Only /schedule itself
   // (LEG_SEQ empty) falls through to the pool-wide list/empty-state.
-  if(LEG_SEQ){ await myTripShowDetail(LEG_SEQ, false); return; }
   showLoading(body);
   try {
     const r = await fetch('/pbs/sequences');
     const seqs = await r.json();
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (seqs.error || 'Failed to load') + '</p>'; return; }
     if(!seqs.length){ renderMyTripEmptyState(body); return; }
-    if(seqs.length === 1){ await myTripShowDetail(seqs[0].seq, false); return; }
+    const active = seqs.find(s => s.active);
+    if(active){ await myTripShowDetail(active.seq, true); return; }
     myTripShowList(seqs);
   } catch(e) {
     body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>';
@@ -9339,7 +12421,8 @@ function renderMyTripEmptyState(body){
   wrap.appendChild(msg); wrap.appendChild(loadBtn); wrap.appendChild(genBtn);
   body.appendChild(wrap);
 }
-function myTripShowList(seqs){
+function myTripShowList(seqs, group){
+  group = group || (seqs.some(s => s.active) ? 'active' : 'inactive');
   const body = document.getElementById('pairing-body');
   body.innerHTML = '';
   // Lives inside the pane's own blue title bar (via libraryBar's actionEl
@@ -9353,7 +12436,19 @@ function myTripShowList(seqs){
   tidyBtn.title = 'Remove every trip you promoted but never flew or saved';
   tidyBtn.onclick = (e) => { e.stopPropagation(); tidyMyTrips(); };
   const {pane, list} = libraryPane('My Trips', null, tidyBtn);
-  seqs.forEach(s => list.appendChild(sequenceListRow(s, () => myTripShowDetail(s.seq, true))));
+  const tabs = document.createElement('div');
+  tabs.className = 'trip-nav';
+  ['active', 'inactive'].forEach(kind => {
+    const button = document.createElement('button');
+    button.textContent = (kind === 'active' ? 'Active' : 'Inactive') + ' (' + seqs.filter(s => !!s.active === (kind === 'active')).length + ')';
+    button.setAttribute('aria-pressed', String(group === kind));
+    button.onclick = () => myTripShowList(seqs, kind);
+    tabs.appendChild(button);
+  });
+  body.appendChild(tabs);
+  const filtered = seqs.filter(s => !!s.active === (group === 'active'));
+  filtered.forEach(s => list.appendChild(sequenceListRow(s, () => myTripShowDetail(s.seq, true))));
+  if(!filtered.length) list.textContent = 'No ' + group + ' trips.';
   // Same call-to-action Home carries, repeated here because this is where
   // the pilot lands after tapping it — otherwise the trail goes cold at a
   // list of trips with no indication that one of them needs signing in to.
@@ -9380,12 +12475,17 @@ async function myTripShowDetail(seqNumber, showBack){
   showLoading(body);
   try {
     const r = await fetch('/pbs/sequences/' + encodeURIComponent(seqNumber));
-    const data = await r.json();
-    if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (data.error || 'Failed to load') + '</p>'; return; }
+    const data = await readJson(r);
+    if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + _escHtml(data.error || 'Failed to load') + '</p>'; return; }
     renderPairing(data);
-    if(showBack) body.insertBefore(libraryBackLink('Back to My Trips', initPairingView), body.firstChild);
+    if(showBack) body.insertBefore(libraryBackLink('All Trips · Active / Inactive', async () => {
+      const response = await fetch('/pbs/sequences');
+      const sequences = await readJson(response);
+      if(response.ok) myTripShowList(sequences);
+      else showToast(sequences.error || 'Could not load trips');
+    }), body.firstChild);
   } catch(e) {
-    body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>';
+    body.innerHTML = '<p class="placeholder-note">' + _escHtml(e.message || e) + '</p>';
   }
 }
 // Duty-day card — shared by My Trip (renderPairing, interactive: tap a
@@ -9423,6 +12523,10 @@ function _dayCalendarNumber(day){
   }
   return day.duty_day;
 }
+function tripDateLabel(value){
+  if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value || '')) return value || '';
+  return new Date(value + 'T12:00:00').toLocaleDateString(undefined, {weekday:'short',month:'short',day:'numeric'});
+}
 function dutyDayCardHtml(day, withEditIcons){
   const legs = day.legs || [];
   const colCount = 6;
@@ -9439,24 +12543,28 @@ function dutyDayCardHtml(day, withEditIcons){
     const editIcon = withEditIcons
       ? '<svg class="edit-icon" data-leg-index="' + i + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><title>Edit this leg</title><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>'
       : '';
-    const delayAction = withEditIcons
+    const delayAction = withEditIcons && !leg.edit_locked
       ? '<button type="button" class="delay-leg-action" data-leg-index="' + i + '">Delay</button>'
       : '';
     const delayed = (leg.flight_status || leg.status) === 'Delayed';
+    const actualOutDelayed = leg.actual_out_recorded && Number(leg.departure_delay_minutes || 0) > 0;
     const delayLine = delayed
       ? '<div class="sub delay-status">Est ' + (leg.est_out || leg.dep_local) + ' · DELAYED ' + (leg.delay_code || '') + (leg.delay_code_alpha ? (' ' + leg.delay_code_alpha) : '') + '</div>'
-      : (leg.turn_delay_minutes ? '<div class="sub">Est ' + leg.est_out + (leg.departure_day_offset ? ' (+' + leg.departure_day_offset + ' day)' : '') + ' · ' + (leg.turn_reason === 'Rest after previous duty day' ? 'Rest adjustment' : '30-min turn') + '</div>' : '');
+      : (actualOutDelayed ? '<div class="sub delay-status">Actual OUT ' + (leg.est_out || leg.dep_local) + ' · DELAYED ' + leg.departure_delay_minutes + ' min</div>'
+      : (leg.turn_delay_minutes ? '<div class="sub">Est ' + leg.est_out + (leg.departure_day_offset ? ' (+' + leg.departure_day_offset + ' day)' : '') + ' · ' + (leg.turn_reason === 'Rest after previous duty day' ? 'Rest adjustment' : '30-min turn') + '</div>' : ''));
     rows += '<tr data-leg-index="' + i + '">' +
       '<td><div class="dp-cell">' + (i + 1) + editIcon + '</div></td>' +
       '<td>' + (leg.da || '') + '</td>' +
       '<td><div class="flt">' + fltText + '</div><div class="sub">' + (leg.equipment || '') + '</div></td>' +
-      '<td><div class="sta">' + leg.origin + '</div><div class="sub">' + leg.dep_local + '/' + leg.dep_z + '</div>' + delayLine + delayAction + '</td>' +
-      '<td><div class="sta">' + leg.destination + '</div><div class="sub">' + leg.arr_local + '/' + leg.arr_z + '</div>' + (leg.turn_delay_minutes ? '<div class="sub">Est ' + leg.est_in + '</div>' : '') + '</td>' +
+      '<td><div class="sta">' + leg.origin + '</div><div class="sub">' + (leg.dep_local || '—') + (leg.dep_z ? '/' + leg.dep_z : '') + '</div>' + delayLine + delayAction + '</td>' +
+      '<td><div class="sta">' + leg.destination + '</div><div class="sub">' + (leg.arr_local || '—') + (leg.arr_z ? '/' + leg.arr_z : '') + '</div>' + (leg.turn_delay_minutes ? '<div class="sub">Est ' + leg.est_in + '</div>' : '') + '</td>' +
       '<td><div class="blk">' + (leg.block || '') + '</div>' + gndLine + '</td>' +
       '</tr>';
   });
   if(day.release){
-    rows += '<tr class="marker-row"><td colspan="' + colCount + '">RLS <b>' + day.release + '/' + (day.release_hbt || day.release) + '</b></td></tr>';
+    rows += '<tr class="marker-row"><td colspan="' + colCount + '">RLS <b>' + day.release + '/' + (day.release_hbt || day.release) + '</b>'
+      + (day.release_day && day.release_day !== _dayCalendarNumber(day) ? ' · Calendar day ' + day.release_day : '')
+      + '</td></tr>';
   }
   // No per-day TAFB — it's only a whole-pairing figure (see pbs_parser's
   // RLS_RE comment); the real cumulative one shows on the TOTAL card below.
@@ -9465,7 +12573,7 @@ function dutyDayCardHtml(day, withEditIcons){
     day.duty ? ('Duty <b>' + day.duty + '</b>') : '',
   ].filter(Boolean).join(' &middot; ');
   return '<div class="dd-card">' +
-    '<div class="dd-hdr">Day ' + _dayCalendarNumber(day) + '</div>' +
+    '<div class="dd-hdr">Day ' + _dayCalendarNumber(day) + (day.date ? ' · ' + _escHtml(tripDateLabel(day.date)) : '') + '</div>' +
     '<div class="dd-table-wrap"><table class="dd-table"><thead><tr>' +
       '<th>Dp</th><th>D/A</th><th>Flt/Eq</th>' +
       '<th>STA<br>DLCL/DHBT</th><th>STA<br>ALCL/AHBT</th><th>Blk/Gnd</th>' +
@@ -9498,6 +12606,7 @@ function renderDutyDayCards(container, seqData, opts){
     const wrap = document.createElement('div');
     wrap.innerHTML = dutyDayCardHtml(day, !!opts.interactive);
     const cardEl = wrap.firstElementChild;
+    cardEl.id = 'trip-day-' + day.duty_day;
     if(opts.interactive){
       cardEl.querySelectorAll('tbody tr[data-leg-index]').forEach((row) => {
         const i = Number(row.dataset.legIndex);
@@ -9536,6 +12645,8 @@ function renderDutyDayCards(container, seqData, opts){
           }, true);
         }
         const editIcon = row.querySelector('.edit-icon');
+        if(leg.edit_locked){row.classList.add('trip-leg-locked');row.title='Recorded flying · pairing edit locked';}
+        if(editIcon && leg.edit_locked){editIcon.setAttribute('aria-label','Recorded flying locked');editIcon.style.opacity='.35';}
         if(editIcon) editIcon.onclick = (e) => { e.stopPropagation(); opts.onEditClick(row, day, i, leg); };
         const delayButton = row.querySelector('.delay-leg-action');
         if(delayButton) delayButton.onclick = (e) => { e.stopPropagation(); opts.onDelayClick(row, day, i, leg); };
@@ -9545,6 +12656,16 @@ function renderDutyDayCards(container, seqData, opts){
     const layoverWrap = document.createElement('div');
     layoverWrap.innerHTML = layoverHtml(day);
     if(layoverWrap.firstElementChild) container.appendChild(layoverWrap.firstElementChild);
+    const nextDay=dutyDays[dutyDays.indexOf(day)+1];
+    if(opts.interactive && nextDay && (day.legs||[]).length && (nextDay.legs||[]).length){
+      const station=day.legs[day.legs.length-1].destination;
+      if(station===nextDay.legs[0].origin){
+        const gap=document.createElement('div');gap.className='trip-layover-editor';
+        const label=document.createElement('div');const title=document.createElement('strong');title.textContent='Layover · '+station;const dates=document.createElement('span');dates.textContent='Next duty '+(nextDay.date||'undated');label.append(title,dates);
+        const button=document.createElement('button');button.type='button';button.textContent='Add day off / edit layover';button.disabled=(nextDay.legs||[]).some(leg=>leg.edit_locked);button.onclick=()=>openLayoverEditor(seqData,day,nextDay,station);
+        gap.append(label,button);container.appendChild(gap);
+      }
+    }
   });
   if(!dutyDays.length){
     container.innerHTML = '<p class="placeholder-note">No duty days on this sequence.</p>';
@@ -9553,6 +12674,167 @@ function renderDutyDayCards(container, seqData, opts){
   const totalWrap = document.createElement('div');
   totalWrap.innerHTML = totalCardHtml(seqData);
   if(totalWrap.firstElementChild) container.appendChild(totalWrap.firstElementChild);
+}
+function renderTripNavigator(body, seqData, position){
+  const panel = document.createElement('div');
+  panel.className = 'trip-navigator';
+  const calendarCard = document.createElement('section');
+  calendarCard.className = 'trip-calendar-card';
+  const heading = document.createElement('h2'); heading.textContent = 'Trip calendar';
+  calendarCard.appendChild(heading);
+  const dateRow = document.createElement('div'); dateRow.className = 'trip-date-row';
+  const label = document.createElement('label');
+  label.textContent = 'Starts'; label.htmlFor = 'trip-start-date';
+  const date = document.createElement('input');
+  date.id = 'trip-start-date'; date.setAttribute('aria-label', 'Trip start date');
+  date.type = 'date'; date.value = seqData.start_date || '';
+  date.disabled = (seqData.duty_days || []).some(day => (day.legs || []).some(leg => leg.edit_locked));
+  dateRow.appendChild(label); dateRow.appendChild(date);
+  const save = document.createElement('button');
+  save.textContent = 'Save'; save.className = 'trip-date-save';
+  save.setAttribute('aria-label', 'Save start date');
+  save.disabled = true;
+  date.onchange = () => { save.disabled = !date.value || date.value === seqData.start_date; };
+  const status = document.createElement('p'); status.className = 'trip-calendar-status';
+  status.setAttribute('role', 'status');
+  save.onclick = async () => {
+    save.disabled = true;
+    status.textContent = 'Saving…';
+    try {
+      const response = await fetch('/pbs/sequences/' + encodeURIComponent(seqData.seq) + '/start-date', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({start_date:date.value}),
+      });
+      const data = await readJson(response);
+      if(!response.ok) throw new Error(data.error || 'Could not save date');
+      await myTripShowDetail(seqData.seq, true);
+    } catch(error){ status.textContent = error.message; }
+    finally { save.disabled = !date.value || date.value === seqData.start_date; }
+  };
+  dateRow.appendChild(save); calendarCard.appendChild(dateRow);
+  const days = seqData.duty_days || [];
+  let selectedDay = days[0] && days[0].duty_day;
+  const jump = day => {
+    selectedDay = day.duty_day;
+    panel.querySelectorAll('[data-trip-day]').forEach(button => {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.tripDay) === selectedDay));
+    });
+    const card = document.getElementById('trip-day-' + day.duty_day);
+    if(card) card.scrollIntoView({behavior:'smooth', block:'start'});
+  };
+  const nav = document.createElement('section'); nav.className = 'trip-day-list';
+  const dayHeading = document.createElement('h2'); dayHeading.textContent = 'Duty days';
+  nav.appendChild(dayHeading);
+  days.forEach(day => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.dataset.tripDay = day.duty_day;
+    button.setAttribute('aria-pressed', String(day.duty_day === selectedDay));
+    const title = document.createElement('span'); title.className = 'trip-day-title';
+    title.textContent = 'Day ' + _dayCalendarNumber(day);
+    const detail = document.createElement('span'); detail.className = 'trip-day-detail';
+    const legs = day.legs || [];
+    detail.textContent = (day.date ? new Date(day.date + 'T12:00:00').toLocaleDateString(undefined, {weekday:'short',month:'short',day:'numeric'}) + ' · ' : '')
+      + legs.length + (legs.length === 1 ? ' flight' : ' flights');
+    const text = document.createElement('span'); text.append(title, detail);
+    const arrow = document.createElement('span'); arrow.className = 'trip-disclosure';
+    arrow.textContent = '›'; arrow.setAttribute('aria-hidden','true');
+    button.append(text, arrow);
+    button.onclick = () => jump(day); nav.appendChild(button);
+  });
+  const flightRow = document.createElement('div'); flightRow.className = 'trip-flight-picker';
+  const flightLabel = document.createElement('label'); flightLabel.htmlFor = 'trip-flight-choice';
+  flightLabel.textContent = 'Flight';
+  const select = document.createElement('select');
+  select.id = 'trip-flight-choice';
+  select.setAttribute('aria-label', 'Open a flight in this trip');
+  const placeholder = document.createElement('option');
+  placeholder.textContent = 'Choose a flight…'; placeholder.value = '';
+  select.appendChild(placeholder);
+  days.forEach(day => (day.legs || []).forEach((leg, i) => {
+    const option = document.createElement('option');
+    option.value = day.duty_day + ':' + i;
+    option.textContent = 'Day ' + _dayCalendarNumber(day) + ' · Leg ' + (i+1) + ' · ' + leg.flight_number + ' ' + leg.origin + ' → ' + leg.destination;
+    select.appendChild(option);
+  }));
+  select.onchange = () => {
+    if(!select.value) return;
+    const parts = select.value.split(':').map(Number);
+    generatePairingLeg(seqData.seq, parts[0], parts[1], position);
+  };
+  flightRow.append(flightLabel, select);
+  if(seqData.start_date){
+    const calendar = document.createElement('div');
+    let month = new Date(seqData.start_date + 'T12:00:00'); month.setDate(1);
+    const paint = () => {
+      calendar.replaceChildren();
+      const bar = document.createElement('div'); bar.className = 'trip-month-bar';
+      const monthLabel = document.createElement('h3');
+      monthLabel.textContent = month.toLocaleDateString(undefined, {month:'long',year:'numeric'});
+      monthLabel.setAttribute('aria-live','polite'); bar.appendChild(monthLabel);
+      [-1, 1].forEach(direction => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-label', direction === -1 ? 'Previous month' : 'Next month');
+        button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + (direction === -1 ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7') + '"/></svg>';
+        button.onclick = () => { month.setMonth(month.getMonth() + direction); paint(); };
+        bar.appendChild(button);
+      });
+      calendar.appendChild(bar);
+      const grid = document.createElement('div'); grid.className = 'trip-calendar';
+      ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(name => {
+        const header = document.createElement('span'); header.className = 'trip-weekday'; header.textContent = name; grid.appendChild(header);
+      });
+      const cursor = new Date(month); cursor.setDate(1 - month.getDay());
+      const start = new Date(seqData.start_date + 'T12:00:00');
+      for(let i=0; i<42; i++){
+        const iso = cursor.getFullYear() + '-' + String(cursor.getMonth()+1).padStart(2,'0') + '-' + String(cursor.getDate()).padStart(2,'0');
+        const day = days.find(d => d.date === iso);
+        const end = new Date(start); end.setDate(end.getDate() + Number(seqData.days || days.length) - 1);
+        const rest = !day && cursor >= start && cursor <= end;
+        const cell = document.createElement('button');
+        const number = document.createElement('span'); number.className = 'trip-date-number'; number.textContent = cursor.getDate();
+        cell.appendChild(number);
+        cell.disabled = !day;
+        cell.className = (day ? 'has-duty' : rest ? 'trip-rest' : '') + (cursor.getMonth() !== month.getMonth() ? ' outside-month' : '');
+        if(day || rest){ const dot = document.createElement('span'); dot.className = 'trip-calendar-dot'; dot.setAttribute('aria-hidden','true'); cell.appendChild(dot); }
+        cell.setAttribute('aria-label', iso + (day ? ' · Duty day ' + day.duty_day : rest ? ' · Rest day' : ''));
+        if(day){
+          cell.dataset.tripDay = day.duty_day;
+          cell.setAttribute('aria-pressed', String(day.duty_day === selectedDay));
+          cell.onclick = () => jump(day);
+        }
+        grid.appendChild(cell); cursor.setDate(cursor.getDate()+1);
+      }
+      calendar.appendChild(grid);
+    };
+    paint(); calendarCard.appendChild(calendar);
+    const legend = document.createElement('p'); legend.className = 'trip-calendar-legend';
+    legend.innerHTML = '<span><i></i> Duty</span><span><i class="rest-dot"></i> Rest</span>';
+    calendarCard.appendChild(legend);
+  } else {
+    const note = document.createElement('p'); note.className = 'trip-calendar-note';
+    note.textContent = 'Choose a start date to see this trip on the calendar.';
+    calendarCard.appendChild(note);
+  }
+  calendarCard.appendChild(status);
+  panel.append(calendarCard, flightRow, nav);
+  body.appendChild(panel);
+}
+function openLegActions(row, seqData, day, i, leg){
+  const previous = row.parentNode.querySelector('.leg-action-review');
+  if(previous) previous.remove();
+  const review = document.createElement('tr'); review.className = 'leg-action-review';
+  const cell = document.createElement('td'); cell.colSpan = 6;
+  const note = document.createElement('p');
+  note.textContent = leg.flight_number + ' · ' + leg.origin + ' → ' + leg.destination + (leg.edit_locked ? ' · Recorded flying locked' : '');
+  cell.appendChild(note);
+  [['Report a Disruption', () => openRecovery(seqData, day, i, leg)],
+   ['Edit flight', () => { review.remove(); toggleLegEditForm(row, seqData.seq, day.duty_day, i, leg); }],
+   ['Cancel', () => review.remove()]].forEach(([title, action]) => {
+    const button = document.createElement('button'); button.textContent = title;
+    button.type = 'button'; button.disabled = !!leg.edit_locked && title !== 'Cancel';
+    button.onclick = event => { event.stopPropagation(); action(); }; cell.appendChild(button);
+  });
+  review.appendChild(cell); row.after(review);
 }
 function renderPairing(seqData){
   const body = document.getElementById('pairing-body');
@@ -9566,8 +12848,7 @@ function renderPairing(seqData){
   const lastDay = dutyDays[dutyDays.length - 1];
   const lastLeg = lastDay && lastDay.legs && lastDay.legs[lastDay.legs.length - 1];
   const summary = document.createElement('div');
-  summary.className = 'flight-summary';
-  summary.style.flexWrap = 'wrap';
+  summary.className = 'flight-summary trip-summary';
   const tripDays = seqData.days || dutyDays.length;
   const summaryBits = [
     tripDays + ' day' + (tripDays === 1 ? '' : 's'),
@@ -9577,7 +12858,10 @@ function renderPairing(seqData){
   if(seqData.active) summaryBits.unshift('ACTIVE');
   if(firstLeg && lastLeg) summaryBits.unshift(firstLeg.origin + ' → ' + lastLeg.destination);
   if(flightPrefix) summaryBits.unshift(flightPrefix);
-  summary.textContent = summaryBits.filter(Boolean).join('  ·  ');
+  const summaryLabel = document.createElement('span');
+  summaryLabel.style.cssText = 'min-width:0;line-height:1.5;';
+  summaryLabel.textContent = summaryBits.filter(Boolean).join('  ·  ');
+  summary.appendChild(summaryLabel);
   if(seqData.active){
     const dot = document.createElement('span');
     dot.className = 'trip-active-dot';
@@ -9585,6 +12869,21 @@ function renderPairing(seqData){
     summary.prepend(dot);
   }
   body.appendChild(summary);
+  const editTools=document.createElement('div');editTools.className='trip-editor-toolbar';
+  const upcoming=dutyDays.flatMap(day=>(day.legs||[]).map((leg,i)=>({day,leg,i}))).find(item=>!item.leg.edit_locked);
+  const lockedCount=dutyDays.reduce((n,day)=>n+(day.legs||[]).filter(leg=>leg.logged).length,0);
+  const retained=document.createElement('span');retained.textContent=lockedCount+' recorded flight'+(lockedCount===1?'':'s')+' retained';editTools.appendChild(retained);
+  if(upcoming){
+    const edit=document.createElement('button');edit.type='button';edit.textContent='Edit upcoming flight';edit.onclick=()=>toggleLegEditForm(null,seqData.seq,upcoming.day.duty_day,upcoming.i,upcoming.leg);
+    const replan=document.createElement('button');replan.type='button';replan.textContent='Replan remaining pairing';replan.onclick=()=>{openRecovery(seqData,upcoming.day,upcoming.i,upcoming.leg);_recKind='reassigned';renderRecovery();};
+    editTools.append(edit,replan);
+  }
+  body.appendChild(editTools);
+  const workspace = document.createElement('div'); workspace.className = 'trip-workspace';
+  const sidebar = document.createElement('aside'); sidebar.className = 'trip-sidebar';
+  const content = document.createElement('div'); content.className = 'trip-content';
+  workspace.append(sidebar, content); body.appendChild(workspace);
+  renderTripNavigator(sidebar, seqData, position);
 
   // Pick Up (trip check-in) and generating legs to SimBrief are
   // independent actions now, usable in either order — Pick Up is a plain
@@ -9614,7 +12913,7 @@ function renderPairing(seqData){
       try { await pickUpTrip(seqData.seq); }
       finally { pickupBtn.disabled = false; pickupBtn.textContent = 'Check In to Trip'; }
     };
-    pickupNote.textContent = 'SEQ ' + seqData.seq + ' · Not checked in. Check-in activates this trip; fit-for-duty is completed separately for each flight.';
+    pickupNote.textContent = 'SEQ ' + seqData.seq + ' · Not checked in';
     const checkSummary = document.createElement('div');
     checkSummary.className = 'trip-check-summary';
     checkSummary.textContent = 'SEQ ' + seqData.seq + ' · ' + tripDays + ' days · ' + totalLegs + ' flights'
@@ -9634,68 +12933,70 @@ function renderPairing(seqData){
     goBtn.onclick = () => generatePairingLeg(seqData.seq, dutyDays[0].duty_day, 0, position);
     pickupWrap.appendChild(goBtn);
   }
-  body.appendChild(pickupWrap);
+  content.appendChild(pickupWrap);
 
   const cacheWrap = document.createElement('div');
   cacheWrap.className = 'trip-prepare';
   const cacheBtn = document.createElement('button');
-  cacheBtn.textContent = 'Prepare All Flights';
+  cacheBtn.textContent = 'Prepare Upcoming Flights';
   cacheBtn.className = 'trip-action-secondary';
   const cacheMsg = document.createElement('div');
   cacheMsg.style.cssText = 'margin-top:8px;font-size:12.5px;color:var(--label);';
   cacheBtn.onclick = () => cacheAllPairingLegs(seqData, position, cacheMsg);
   cacheWrap.appendChild(cacheBtn);
+  const prepareNote = document.createElement('p');
+  prepareNote.className = 'trip-action-note';
+  prepareNote.textContent = 'Prepare upcoming flights.';
+  cacheWrap.appendChild(prepareNote);
   cacheWrap.appendChild(cacheMsg);
-  body.appendChild(cacheWrap);
+  content.appendChild(cacheWrap);
 
   const cardsWrap = document.createElement('div');
-  cardsWrap.style.cssText = 'padding:0 14px 14px;';
+  cardsWrap.className = 'trip-duty-cards';
   renderDutyDayCards(cardsWrap, seqData, {
     interactive: true,
     onRowClick: (day, i, leg) => generatePairingLeg(seqData.seq, day.duty_day, i, position),
-    onEditClick: (row, day, i, leg) => toggleLegEditForm(row, seqData.seq, day.duty_day, i, leg),
+    onEditClick: (row, day, i, leg) => openLegActions(row, seqData, day, i, leg),
     onDelayClick: (row, day, i, leg) => openDelayForm(row, seqData, day, i, leg),
     onLongPress: (day, i, leg) => openRecovery(seqData, day, i, leg),
   });
-  body.appendChild(cardsWrap);
+  content.appendChild(cardsWrap);
 
   const recWrap = document.createElement('div');
-  recWrap.style.cssText = 'padding:0 14px 14px;';
+  recWrap.className = 'trip-secondary-actions';
   const recBtn = document.createElement('button');
   recBtn.type = 'button';
   recBtn.className = 'docs-btn';
-  recBtn.style.cssText = 'border-radius:7px;background:var(--card);color:var(--blue-dark);border:1px solid var(--blue-dark);';
   recBtn.textContent = 'Report a Disruption';
   // The long-press is the fast path; this is the discoverable one. It asks
   // which leg, because nothing about the button says which one you meant.
   recBtn.onclick = () => openRecovery(seqData, null, null, null);
   recWrap.appendChild(recBtn);
-  body.appendChild(recWrap);
+  content.appendChild(recWrap);
 
   // A repaired trip wears a trailing asterisk, and the pairing as
   // published is still in the list beside it — so reverting is offered on
   // the repair rather than buried as an undo.
   if(String(seqData.seq || '').endsWith('*')){
     const revWrap = document.createElement('div');
-    revWrap.style.cssText = 'padding:0 14px 14px;';
+    revWrap.className = 'trip-secondary-actions';
     const revBtn = document.createElement('button');
     revBtn.type = 'button';
     revBtn.className = 'docs-btn';
-    revBtn.style.cssText = 'border-radius:7px;background:var(--card);color:var(--label);border:1px solid var(--border);';
     revBtn.textContent = 'Revert to the Published Pairing';
     revBtn.onclick = () => revertTrip(seqData.seq);
     revWrap.appendChild(revBtn);
-    body.appendChild(revWrap);
+    content.appendChild(revWrap);
   }
 
   const dropWrap = document.createElement('div');
-  dropWrap.style.cssText = 'padding:0 14px 18px;';
+  dropWrap.className = 'trip-secondary-actions';
   const dropBtn = document.createElement('button');
   dropBtn.textContent = 'Drop Trip';
-  dropBtn.style.cssText = 'margin:0;width:100%;background:var(--red);color:#fff;border:none;padding:12px;border-radius:8px;font-size:14px;font-weight:700;cursor:pointer;';
+  dropBtn.className = 'trip-destructive-action';
   dropBtn.onclick = () => dropTrip(seqData.seq);
   dropWrap.appendChild(dropBtn);
-  body.appendChild(dropWrap);
+  content.appendChild(dropWrap);
 }
 async function dropTrip(seq){
   if(!confirm('Drop SEQ ' + seq + ' from My Trips? Any flights you already generated from it stay in your archive — this only removes it from the active list.')) return;
@@ -9789,15 +13090,25 @@ function renderLibraryShortcutBar(){
     label.style.cssText = 'font-size:11px;font-weight:700;color:var(--label);letter-spacing:.04em;padding:2px 14px 6px;';
     crumb.appendChild(label);
     _savedPairings.forEach(p => {
-      const row = document.createElement('a');
-      row.className = 'arow'; row.href = '#';
-      row.innerHTML = '<span style="color:var(--blue);font-weight:600;">SEQ ' + p.seq + '</span>' +
-        '<span>' + p.opr + ' ' + p.base + '/' + p.fleet + '</span>';
-      row.onclick = (e) => {
-        e.preventDefault();
+      const row = document.createElement('div');
+      row.className = 'arow';
+      const link = document.createElement('a');
+      link.className = 'arow-link';
+      link.href = '#';
+      link.textContent = 'SEQ ' + p.seq + ' · ' + p.opr + ' ' + p.base + '/' + p.fleet;
+      link.onclick = (event) => {
+        event.preventDefault();
         _libraryPath = {opr: p.opr, base: p.base, fleet: p.fleet};
         libraryShowSequenceDetail(p.seq);
       };
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'arow-del';
+      remove.title = 'Remove saved pairing';
+      remove.setAttribute('aria-label', 'Remove saved pairing ' + p.seq);
+      remove.innerHTML = TRASH_ICON_SVG;
+      remove.onclick = () => toggleSavedPairing(p.opr, p.base, p.fleet, p.seq, remove, true);
+      row.append(link, remove);
       crumb.appendChild(row);
     });
   }
@@ -9820,20 +13131,31 @@ async function saveBidShortcut(opr, base, fleet){
   const data = await r.json();
   if(r.ok){ _libraryShortcut = data; renderLibraryShortcutBar(); showToast('Saved as your bid'); }
 }
-async function toggleSavedPairing(opr, base, fleet, seq, btnEl){
+let _savedPairingUpdating = false;
+async function toggleSavedPairing(opr, base, fleet, seq, btnEl, remove = false){
+  if(_savedPairingUpdating) return;
+  _savedPairingUpdating = true;
+  if(btnEl) btnEl.disabled = true;
   try {
     const r = await fetch('/settings/saved-pairings/toggle', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({opr, base, fleet, seq}),
+      body: JSON.stringify({opr, base, fleet, seq, remove}),
     });
     const data = await r.json();
     if(!r.ok){ showToast(data.error || 'Could not update saved pairings'); return; }
     _savedPairings = data;
     const nowSaved = isPairingSaved(opr, base, fleet, seq);
-    if(btnEl) btnEl.classList.toggle('saved', nowSaved);
+    const key = JSON.stringify([opr, base, fleet, seq]);
+    document.querySelectorAll('.save-btn[data-saved-pairing]').forEach(button => {
+      if(button.dataset.savedPairing === key) button.classList.toggle('saved', nowSaved);
+    });
     renderLibraryShortcutBar();
     showToast(nowSaved ? 'Pairing saved' : 'Removed from saved');
   } catch(e) { showToast('Request failed: ' + e); }
+  finally {
+    _savedPairingUpdating = false;
+    if(btnEl) btnEl.disabled = false;
+  }
 }
 // Breadcrumb for jumping several levels at once. extraLabel (e.g. "SEQ
 // 149764") is appended as the non-clickable current level, pushing the
@@ -9843,7 +13165,7 @@ function libraryCrumb(extraLabel){
   const parts = [{label: 'Operators', fn: libraryShowOprs}];
   if(p.opr) parts.push({label: p.opr, fn: libraryShowBases});
   if(p.base) parts.push({label: p.base, fn: libraryShowFleets});
-  if(p.fleet) parts.push({label: p.fleet, fn: libraryShowSequences});
+  if(p.fleet) parts.push({label: p.eqp ? p.eqp + (p.division ? ' · /' + p.division : '') : p.fleet, fn: libraryShowSequences});
   const el = document.createElement('div');
   el.className = 'lib-crumb';
   const lastIsCurrent = !extraLabel;
@@ -9899,7 +13221,7 @@ function libraryBar(title, backFn, actionEl){
 }
 function libraryPane(title, backFn, actionEl){
   const pane = document.createElement('div');
-  pane.style.cssText = 'margin:0 14px 14px;border-radius:16px;overflow:hidden;border:1px solid var(--border);';
+  pane.className = 'lib-pane';
   pane.appendChild(libraryBar(title, backFn, actionEl));
   const list = document.createElement('div');
   list.className = 'doc-list';
@@ -9942,7 +13264,91 @@ function libraryRoutingHtml(routing, layoverIndices){
   (layoverIndices || []).forEach(i => { layovers[i] = true; });
   return (routing || []).map((sta, i) => layovers[i] ? ('<b>' + sta + '</b>') : sta).join('-');
 }
+function libraryFleetBrowser(packs){
+  const form = document.createElement('form');
+  form.className = 'panel library-browse';
+  form.innerHTML = '<h2>Browse pairings</h2><div class="library-scope">'
+    + '<label>EQP<select name="fleet"></select></label>'
+    + '<label>Division<select name="division"></select></label></div>'
+    + '<button type="submit">Show Pairings</button>';
+  const fleet = form.elements.namedItem('fleet');
+  const division = form.elements.namedItem('division');
+  const families = [...new Set(packs.map(pack => pack.eqp))].sort();
+  fleet.add(new Option('All EQP', 'ALL'));
+  for(const family of families) fleet.add(new Option(family, family));
+  const refreshDivisions = () => {
+    const selected = division.value;
+    division.replaceChildren(new Option('All divisions', 'ALL'));
+    const divisions = new Set(packs
+      .map(pack => [pack.eqp, pack.division])
+      .filter(([family, code]) => code && (fleet.value === 'ALL' || family === fleet.value))
+      .map(([, code]) => code));
+    for(const code of [...divisions].sort()) division.add(new Option('/' + code, code));
+    if(divisions.has(selected)) division.value = selected;
+  };
+  fleet.onchange = refreshDivisions;
+  refreshDivisions();
+  form.onsubmit = event => {
+    event.preventDefault();
+    libraryShowFleetMatches({fleet:fleet.value, division:division.value});
+  };
+  return form;
+}
+async function libraryShowFleetMatches(scope, sort='', days='', q='', page=1){
+  const body = document.getElementById('library-body');
+  const revision = ++_pairingSearchRevision;
+  if(!body.querySelector('.library-browse-results')) showLoading(body);
+  const previousPane = body.firstChild;
+  const params = new URLSearchParams({...scope, sort, days, q, page});
+  try {
+    const response = await fetch('/pbs/library/pairings?' + params);
+    const data = await response.json();
+    if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
+    if(!response.ok) throw Error('Pairings could not be loaded.');
+    const restoreSearch = body.contains(document.activeElement) && document.activeElement.type === 'search';
+    body.replaceChildren(libraryBackLink('Back to Pairing Library', libraryShowOprs));
+    const fleet = scope.fleet === 'ALL' ? 'All EQP' : scope.fleet;
+    const division = scope.division === 'ALL' ? 'All divisions' : '/' + scope.division;
+    const {pane, list} = libraryPane(fleet + ' · ' + division, libraryShowOprs);
+    pane.classList.add('library-browse-results');
+    pane.insertBefore(_pairingSortControl(sort, value => libraryShowFleetMatches(scope, value, days, q),
+      days, value => libraryShowFleetMatches(scope, sort, value, q)), list);
+    pane.insertBefore(_pairingSearchControl(q, value => libraryShowFleetMatches(scope, sort, days, value)), list);
+    for(const match of data.pairings){
+      list.appendChild(sequenceListRow(match, () => libraryShowSequenceDetail(
+        match.seq, match, () => libraryShowFleetMatches(scope, sort, days, q, page))));
+    }
+    const footer = document.createElement('div');
+    footer.className = 'library-pagination';
+    const count = document.createElement('span');
+    count.textContent = data.total ? ((page - 1) * 100 + 1) + '–'
+      + ((page - 1) * 100 + data.pairings.length) + ' of ' + data.total : 'No matching pairings';
+    footer.appendChild(count);
+    for(const [label, next, disabled] of [['Previous', page - 1, page === 1], ['Next', page + 1, page * 100 >= data.total]]){
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.disabled = disabled;
+      button.onclick = () => libraryShowFleetMatches(scope, sort, days, q, next);
+      footer.appendChild(button);
+    }
+    pane.appendChild(footer);
+    body.appendChild(pane);
+    if(restoreSearch){
+      const input = pane.querySelector('input[type=search]');
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  } catch(error) {
+    if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
+    const note = document.createElement('p');
+    note.className = 'placeholder-note';
+    note.textContent = error.message;
+    body.replaceChildren(libraryBackLink('Back to Pairing Library', libraryShowOprs), note);
+  }
+}
 async function libraryShowOprs(){
+  _librarySort = ''; _librarySortCategory = ''; _librarySearch = '';
   _libraryPath = {opr: null, base: null, fleet: null};
   const body = document.getElementById('library-body');
   showLoading(body);
@@ -9953,6 +13359,7 @@ async function libraryShowOprs(){
     const oprs = {};
     packs.forEach(p => { oprs[p.opr] = (oprs[p.opr] || 0) + p.seq_count; });
     body.innerHTML = '';
+    body.appendChild(libraryFleetBrowser(packs));
     body.appendChild(libraryCrumb());
     const names = Object.keys(oprs).sort();
     if(!names.length){
@@ -9967,6 +13374,7 @@ async function libraryShowOprs(){
   } catch(e) { body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>'; }
 }
 async function libraryShowBases(){
+  _librarySort = ''; _librarySortCategory = ''; _librarySearch = '';
   const body = document.getElementById('library-body');
   showLoading(body);
   try {
@@ -9984,6 +13392,7 @@ async function libraryShowBases(){
   } catch(e) { body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>'; }
 }
 async function libraryShowFleets(){
+  _librarySort = ''; _librarySortCategory = ''; _librarySearch = '';
   const body = document.getElementById('library-body');
   showLoading(body);
   try {
@@ -9991,7 +13400,7 @@ async function libraryShowFleets(){
     const packs = (await r.json()).filter(p => p.opr === _libraryPath.opr && p.base === _libraryPath.base);
     body.innerHTML = '';
     body.appendChild(libraryCrumb());
-    const {pane, list} = libraryPane('Fleets', libraryShowBases);
+    const {pane, list} = libraryPane('EQP and Division', libraryShowBases);
     packs.sort((a,b) => a.fleet.localeCompare(b.fleet)).forEach(p => {
       const star = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       star.setAttribute('viewBox', '0 0 24 24');
@@ -10006,7 +13415,7 @@ async function libraryShowFleets(){
       star.innerHTML += '<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>';
       star.style.color = 'var(--blue)';
       star.onclick = (e) => { e.stopPropagation(); saveBidShortcut(_libraryPath.opr, _libraryPath.base, p.fleet); };
-      list.appendChild(libraryGroupRow(p.fleet, p.seq_count, () => { _libraryPath.fleet = p.fleet; libraryShowSequences(); }, star));
+      list.appendChild(libraryGroupRow(p.eqp + (p.division ? ' · /' + p.division : ''), p.seq_count, () => { Object.assign(_libraryPath, {fleet:p.fleet, eqp:p.eqp, division:p.division}); libraryShowSequences(); }, star));
     });
     body.appendChild(pane);
   } catch(e) { body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>'; }
@@ -10042,16 +13451,35 @@ function sequenceListRow(s, onClick){
     stats.appendChild(payLine);
   }
   const daysLine = document.createElement('div'); daysLine.className = 'days';
-  daysLine.textContent = s.days + ' day' + (s.days === 1 ? '' : 's');
+  daysLine.textContent = s.days + ' day' + (s.days === 1 ? '' : 's')
+    + (s.legs == null ? '' : ' · ' + s.legs + (s.legs === 1 ? ' leg' : ' legs'));
+  if(s.fleet && s.base && s.opr){
+    const scope = document.createElement('div');
+    scope.className = 'desc';
+    scope.textContent = [s.opr, s.base, s.eqp || s.fleet, s.division_code ? '/' + s.division_code : ''].filter(Boolean).join(' · ');
+    left.appendChild(scope);
+    if(s.qualification_tier || (s.qualifications || []).length){
+      const quals = document.createElement('div');
+      quals.className = 'desc';
+      quals.textContent = 'Qual ' + [s.qualification_tier, (s.qualifications || []).join(', ')].filter(Boolean).join(' > ');
+      left.appendChild(quals);
+    }
+  }
   stats.appendChild(daysLine);
   row.appendChild(left); row.appendChild(stats);
   row.onclick = onClick;
   return row;
 }
 let _librarySearch = '';
+let _libraryDays = '';
 let _pairingSearchRevision = 0;
-async function libraryShowSequences(sort, q){
-  sort = sort || '';
+let _librarySort = '', _librarySortCategory = '';
+async function libraryShowSequences(sort, q, days){
+  const category = [_libraryPath.opr, _libraryPath.base, _libraryPath.fleet].join('/');
+  if(category !== _librarySortCategory){ _librarySort = ''; _librarySearch = ''; _librarySortCategory = category; _libraryDays = ''; }
+  if(days !== undefined) _libraryDays = days;
+  if(typeof sort === 'string') _librarySort = sort;
+  sort = _librarySort;
   if(q !== undefined) _librarySearch = q;
   const {opr, base, fleet} = _libraryPath;
   const body = document.getElementById('library-body');
@@ -10062,6 +13490,7 @@ async function libraryShowSequences(sort, q){
     const params = [];
     if(sort) params.push('sort=' + encodeURIComponent(sort));
     if(_librarySearch) params.push('q=' + encodeURIComponent(_librarySearch));
+    if(_libraryDays) params.push('days=' + encodeURIComponent(_libraryDays));
     const r = await fetch('/pbs/packs/' + opr + '/' + base + '/' + fleet + '/sequences'
                           + (params.length ? ('?' + params.join('&')) : ''));
     const seqs = await r.json();
@@ -10072,7 +13501,8 @@ async function libraryShowSequences(sort, q){
     const {pane, list} = libraryPane('Sequences', libraryShowFleets);
     // Search and sort stay on screen even with no results — otherwise a
     // search that matches nothing removes the box you would clear it in.
-    list.parentNode.insertBefore(_pairingSortControl(sort, (v) => libraryShowSequences(v)), list);
+    list.parentNode.insertBefore(_pairingSortControl(sort, (v) => libraryShowSequences(v),
+        _libraryDays, (v) => libraryShowSequences(sort, undefined, v)), list);
     list.parentNode.insertBefore(
       _pairingSearchControl(_librarySearch, (v) => libraryShowSequences(sort, v)), list);
     if(!seqs.length){
@@ -10080,21 +13510,21 @@ async function libraryShowSequences(sort, q){
       none.className = 'placeholder-note';
       none.textContent = _librarySearch
         ? ('Nothing matches \u201c' + _librarySearch + '\u201d in this pack.')
-        : 'No sequences in this pack.';
+        : (_libraryDays ? 'No ' + _libraryDays + '-day sequences in this pack.' : 'No sequences in this pack.');
       list.appendChild(none);
     }
     seqs.forEach(s => list.appendChild(sequenceListRow(s, () => libraryShowSequenceDetail(s.seq))));
     body.appendChild(pane);
     const inp = pane.querySelector('.pairing-search input');
     // Typing re-fetches and rebuilds the pane, so put the caret back.
-    if(inp && _librarySearch){ inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    if(inp && q !== undefined && _librarySearch){ inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   } catch(e) {
     if(revision !== _pairingSearchRevision || body.firstChild !== previousPane) return;
     body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>';
   }
 }
-async function libraryShowSequenceDetail(seqNumber){
-  const {opr, base, fleet} = _libraryPath;
+async function libraryShowSequenceDetail(seqNumber, pack=_libraryPath, back=libraryShowSequences){
+  const {opr, base, fleet} = pack;
   const body = document.getElementById('library-body');
   showLoading(body);
   try {
@@ -10102,8 +13532,8 @@ async function libraryShowSequenceDetail(seqNumber){
     const seqData = await r.json();
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (seqData.error || 'Failed to load') + '</p>'; return; }
     body.innerHTML = '';
-    body.appendChild(libraryCrumb('SEQ ' + seqNumber));
-    body.appendChild(libraryBackLink('Back to Sequences', libraryShowSequences));
+    if(pack === _libraryPath) body.appendChild(libraryCrumb('SEQ ' + seqNumber));
+    body.appendChild(libraryBackLink('Back to Sequences', back));
 
     // Block/TPAY/TAFB moved to the Total card at the bottom (below every
     // duty day, via renderDutyDayCards' own totalCardHtml) — this line is
@@ -10111,6 +13541,7 @@ async function libraryShowSequenceDetail(seqNumber){
     const totalBits = [
       opr,
       (seqData.positions || []).join('/'),
+      (seqData.qualifications || []).join(', '),
     ].filter(Boolean);
     if(totalBits.length){
       const totalEl = document.createElement('div');
@@ -10128,6 +13559,7 @@ async function libraryShowSequenceDetail(seqNumber){
     const saveBtn = document.createElement('button');
     saveBtn.className = 'save-btn';
     saveBtn.title = 'Save this pairing';
+    saveBtn.dataset.savedPairing = JSON.stringify([opr, base, fleet, seqNumber]);
     saveBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg>';
     if(isPairingSaved(opr, base, fleet, seqNumber)) saveBtn.classList.add('saved');
     saveBtn.onclick = () => toggleSavedPairing(opr, base, fleet, seqNumber, saveBtn);
@@ -10173,7 +13605,7 @@ async function layerShowList(){
   const body = document.getElementById('layers-body');
   showLoading(body);
   try {
-    const r = await fetch('/pbs/layers');
+    const r = await fetch('/pbs/layers?counts=0');
     const layers = await r.json();
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (layers.error || 'Failed to load') + '</p>'; return; }
     body.innerHTML = '';
@@ -10201,12 +13633,13 @@ function layerRow(layer){
   const code = document.createElement('div'); code.className = 'code'; code.textContent = layer.name;
   const desc = document.createElement('div'); desc.className = 'desc';
   const layerCount = (layer.criteria || _criteriaFromLegacyProperties(layer.properties)).length;
-  desc.textContent = layer.opr + ' ' + layer.base + '/' + layer.fleet
+  desc.textContent = [layer.opr, layer.base, layer.eqp === 'ALL' ? 'All EQP' : layer.eqp,
+    layer.division ? '/' + layer.division : 'All divisions'].filter(Boolean).join(' · ')
     + ' · ' + layerCount + ' layer' + (layerCount === 1 ? '' : 's');
   left.appendChild(code); left.appendChild(desc);
   const stats = document.createElement('div'); stats.className = 'lib-stats';
   const countLine = document.createElement('div');
-  countLine.textContent = layer.count + ' pairing' + (layer.count === 1 ? '' : 's');
+  countLine.textContent = layer.count == null ? 'View pairings' : layer.count + ' pairing' + (layer.count === 1 ? '' : 's');
   stats.appendChild(countLine);
   row.appendChild(left); row.appendChild(stats);
   row.onclick = () => layerShowPairings(layer);
@@ -10229,41 +13662,14 @@ function _rangeOptionsHtml(values, current){
   });
   return html;
 }
-// 5-minute HHMM steps (0000..2355) — same "round-number dropdown, not a
-// free-typed field" reasoning as _rangeOptionsHtml, just clock-valued.
-// 5 minutes rather than 15: a real cutoff a pilot actually wants to bid
-// (e.g. "released before 2240") is routinely off a quarter-hour grid, and
-// a coarser step silently makes their own stated cutoff unselectable.
-// 288 options is fine for the native scroll-wheel picker this renders as
-// on iOS.
-function _timeOptionsHtml(current){
-  const cur = (current === null || current === undefined || current === '') ? '' : String(current).padStart(4, '0');
-  let html = '<option value=""' + (cur === '' ? ' selected' : '') + '>Any</option>';
-  let seen = cur === '';
-  for(let h = 0; h < 24; h++){
-    for(let m = 0; m < 60; m += 5){
-      const v = String(h).padStart(2, '0') + String(m).padStart(2, '0');
-      const label = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
-      if(v === cur) seen = true;
-      html += '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + label + '</option>';
-    }
-  }
-  // A saved value off the 5-minute grid (from an older save, or any API
-  // caller) gets its own option rather than silently rendering as "Any" —
-  // which would look like the layer had no cutoff at all.
-  if(!seen){
-    html += '<option value="' + cur + '" selected>' + _hhmmLabel(cur) + '</option>';
-  }
-  return html;
-}
-// A bid layer is an ORDERED STACK of single-criterion layers, the way a
-// real PBS bid reads — "Layer 1: 1 day / Layer 2: min block 7 hours /
-// Layer 3: include STT / Layer 4: release before 2240". Each row states
-// exactly one thing; the running count beside each row shows how many
-// pairings survive down to that layer, which is the whole reason the
-// layers are numbered rather than being one flat form of every filter.
 const _CRITERION_FIELDS = [
   {v: 'days',             label: 'Days',            kind: 'num',  range: [1, 10, 1]},
+  {v: 'fleet_division',   label: 'Division',        kind: 'stations', ph: 'D, I, or ALL'},
+  {v: 'division',         label: 'Legacy airline',  kind: 'stations', legacy: true},
+  {v: 'qualification_held', label: 'Qualifications held', kind: 'qualification'},
+  {v: 'qualification_tag', label: 'Pairing qualification tag', kind: 'qualification_tag'},
+  {v: 'qualification_path', label: 'Legacy exact qualification', kind: 'stations', legacy: true},
+  {v: 'qualification',   label: 'Legacy qualification', kind: 'stations', legacy: true},
   {v: 'block',            label: 'Block Hours',     kind: 'num',  range: [0, 60, 1]},
   {v: 'tafb',             label: 'TAFB Hours',      kind: 'num',  range: [0, 150, 5]},
   {v: 'tpay',             label: 'TPAY Hours',      kind: 'num',  range: [0, 60, 1]},
@@ -10281,7 +13687,7 @@ const _CRITERION_FIELDS = [
 ];
 const _CRITERION_OPS = {
   num:  [['min', 'at least'], ['max', 'at most'], ['exact', 'exactly']],
-  time: [['max', 'before'], ['min', 'after'], ['exact', 'exactly']],
+  time: [['max', 'by'], ['min', 'at or after'], ['exact', 'exactly']],
 };
 // One box for station, AC code, route (LAX-JFK), sequence number and flight
 // number, because someone hunting a pairing knows the string, not which
@@ -10331,6 +13737,10 @@ function _criterionLabel(c){
   if(f.kind === 'mode'){
     return f.label + ': ' + ({any: 'Any', exclude: 'Exclude', only: 'Only'}[(c || {}).value] || 'Any');
   }
+  if(f.kind === 'qualification' || f.kind === 'qualification_tag'){
+    const codes = Array.isArray(c.value) ? c.value.join(', ') : c.value;
+    return f.label + ' ' + (codes || '—');
+  }
   if(f.kind === 'stations'){
     return f.label + ' ' + (((c || {}).value || []).join('/') || '—');
   }
@@ -10373,10 +13783,13 @@ async function layerShowForm(existing){
     // Operator/Base/Fleet are always editable, even on a saved bid — a real
     // bid sometimes needs rescoping to a different fleet/base (or widening
     // to ALL) without recreating it and losing its layers.
-    '<label>Operator</label><select class="lf-opr"></select>' +
-    '<label>Base</label><select class="lf-base"></select>' +
-    '<label>Fleet</label><select class="lf-fleet"></select>' +
-    '<label style="margin-top:16px;">Layers (each one criterion, in priority order)</label>' +
+    '<div class="lf-scope">' +
+      '<div><label for="lf-opr">Airline</label><select id="lf-opr" class="lf-opr"></select></div>' +
+      '<div><label for="lf-base">Base</label><select id="lf-base" class="lf-base"></select></div>' +
+      '<div><label for="lf-fleet">EQP</label><select id="lf-fleet" class="lf-fleet"></select></div>' +
+      '<div><label for="lf-division">Division</label><select id="lf-division" class="lf-division"></select></div>' +
+    '</div>' +
+    '<label style="margin-top:16px;">Matching rules</label><p class="placeholder-note">AND combines rules. OR starts an alternative.</p>' +
     '<div class="lf-stack"></div>' +
     '<button type="button" class="lf-add" style="margin-top:8px;width:100%;background:transparent;color:var(--blue);border:1px dashed var(--border);">+ Add Layer</button>' +
     '<div class="lf-live-count" style="margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--bg);font-size:13px;font-weight:600;color:var(--label);"></div>' +
@@ -10394,14 +13807,33 @@ async function layerShowForm(existing){
   const oprSel = panel.querySelector('.lf-opr');
   const baseSel = panel.querySelector('.lf-base');
   const fleetSel = panel.querySelector('.lf-fleet');
+  const divisionSel = panel.querySelector('.lf-division');
+  const savedFleet = existing ? existing.fleet.split('/') : [];
+  const scopedFleet = () => {
+    if(divisionSel.value !== 'ALL') return fleetSel.value + '/' + divisionSel.value;
+    if(fleetSel.value === 'ALL') return 'ALL';
+    return fleetSel.value + '/ALL';
+  };
   const packsResp = await fetch('/pbs/packs');
   const packs = await packsResp.json();
+  if(existing){
+    const savedPack = packs.find(pack => pack.fleet === existing.fleet);
+    if(savedPack){
+      savedFleet[0] = savedPack.eqp;
+      savedFleet[1] = savedPack.division;
+    }
+    else if(savedFleet[1] === 'ALL'){
+      const variant = packs.find(pack => pack.fleet.split('/')[0] === savedFleet[0]);
+      if(variant) savedFleet[0] = variant.eqp;
+    }
+  }
   // (ALL) is always the first option at every level — picking it drops
   // that dimension from the scope entirely (server-side: ALL_SCOPE), so a
   // bid can span every base for one operator, or genuinely every pack
   // there is, instead of being pinned to one exact pack.
   const fillSelect = (sel, values, selectedVal) => {
-    sel.innerHTML = '<option value="ALL">(ALL)</option>' + values.map(v => '<option value="' + v + '">' + v + '</option>').join('');
+    sel.replaceChildren(new Option('All', 'ALL'));
+    for(const value of values) sel.add(new Option(sel === divisionSel ? '/' + value : value, value));
     if(selectedVal && [...sel.options].some(o => o.value === selectedVal)) sel.value = selectedVal;
   };
   const oprs = [...new Set(packs.map(pk => pk.opr))].sort();
@@ -10409,17 +13841,27 @@ async function layerShowForm(existing){
   const refreshBases = (preselect) => {
     const scoped = oprSel.value === 'ALL' ? packs : packs.filter(pk => pk.opr === oprSel.value);
     fillSelect(baseSel, [...new Set(scoped.map(pk => pk.base))].sort(), preselect);
-    refreshFleets(preselect ? (existing && existing.fleet) : null);
+    refreshFleets(preselect ? savedFleet[0] : null, preselect ? savedFleet[1] : null);
   };
-  const refreshFleets = (preselect) => {
+  const refreshFleets = (preselect, division) => {
     let scoped = oprSel.value === 'ALL' ? packs : packs.filter(pk => pk.opr === oprSel.value);
     scoped = baseSel.value === 'ALL' ? scoped : scoped.filter(pk => pk.base === baseSel.value);
-    fillSelect(fleetSel, [...new Set(scoped.map(pk => pk.fleet))].sort(), preselect);
+    fillSelect(fleetSel, [...new Set(scoped.map(pk => pk.eqp))].sort(), preselect);
+    refreshDivisions(division);
+  };
+  const refreshDivisions = (preselect) => {
+    const divisions = packs.filter(pk => (oprSel.value === 'ALL' || pk.opr === oprSel.value)
+      && (baseSel.value === 'ALL' || pk.base === baseSel.value)
+      && (fleetSel.value === 'ALL' || pk.eqp === fleetSel.value))
+      .map(pk => pk.division).filter(Boolean);
+    fillSelect(divisionSel, [...new Set(divisions)].sort(), preselect);
     queuePreview();
   };
   oprSel.onchange = () => refreshBases(null);
   baseSel.onchange = () => refreshFleets(null);
-  const getScope = () => ({opr: oprSel.value, base: baseSel.value, fleet: fleetSel.value});
+  fleetSel.onchange = () => refreshDivisions(divisionSel.value);
+  divisionSel.onchange = queuePreview;
+  const getScope = () => ({opr: oprSel.value, base: baseSel.value, fleet: scopedFleet()});
 
   const stackEl = panel.querySelector('.lf-stack');
   const countEl = panel.querySelector('.lf-live-count');
@@ -10445,24 +13887,28 @@ async function layerShowForm(existing){
       return b;
     };
     tools.appendChild(toolBtn(CHEVRON_UP_SVG, 'Move up', i === 0, () => {
+      [criteria[i - 1].join, criteria[i].join] = [criteria[i].join, criteria[i - 1].join];
       [criteria[i - 1], criteria[i]] = [criteria[i], criteria[i - 1]];
       renderStack(); queuePreview();
     }));
     tools.appendChild(toolBtn(CHEVRON_DOWN_SVG, 'Move down', i === criteria.length - 1, () => {
+      [criteria[i + 1].join, criteria[i].join] = [criteria[i].join, criteria[i + 1].join];
       [criteria[i + 1], criteria[i]] = [criteria[i], criteria[i + 1]];
       renderStack(); queuePreview();
     }));
     tools.appendChild(toolBtn(X_ICON_SVG, 'Remove layer', false, () => {
+      if(c.join === 'or' && i > 0 && criteria[i + 1]) criteria[i + 1].join = 'or';
       criteria.splice(i, 1);
       renderStack(); queuePreview();
     }));
-    hdr.appendChild(num); hdr.appendChild(cnt); hdr.appendChild(tools);
+    hdr.appendChild(num);
+    hdr.appendChild(cnt); hdr.appendChild(tools);
     row.appendChild(hdr);
 
     const controls = document.createElement('div');
     controls.className = 'lf-layer-controls';
     const fieldSel = document.createElement('select');
-    fieldSel.innerHTML = _CRITERION_FIELDS.map(f => '<option value="' + f.v + '">' + f.label + '</option>').join('');
+    fieldSel.innerHTML = _CRITERION_FIELDS.filter(f => !f.legacy || f.v === c.field).map(f => '<option value="' + f.v + '">' + f.label + '</option>').join('');
     fieldSel.value = c.field || 'days';
     fieldSel.onchange = () => {
       const f = _criterionField(fieldSel.value);
@@ -10471,7 +13917,8 @@ async function layerShowForm(existing){
       // never match anything and reads as a broken layer.
       criteria[i] = {
         field: f.v,
-        op: f.kind === 'time' ? 'max' : 'min',
+        join: c.join,
+        op: f.kind === 'time' ? 'max' : (f.v === 'days' ? 'exact' : 'min'),
         value: f.kind === 'stations' ? [] : (f.kind === 'mode' ? 'any' : ''),
       };
       renderStack(); queuePreview();
@@ -10485,12 +13932,46 @@ async function layerShowForm(existing){
       opSel.value = c.op || (f.kind === 'time' ? 'max' : 'min');
       opSel.onchange = () => { criteria[i].op = opSel.value; queuePreview(); };
       controls.appendChild(opSel);
-      const valSel = document.createElement('select');
-      valSel.innerHTML = f.kind === 'time'
-        ? _timeOptionsHtml(c.value)
-        : _rangeOptionsHtml(_rangeArray(f.range[0], f.range[1], f.range[2]), c.value);
-      valSel.onchange = () => { criteria[i].value = valSel.value; queuePreview(); };
+      const valSel = document.createElement(f.kind === 'time' ? 'input' : 'select');
+      valSel.setAttribute('aria-label', f.label);
+      if(f.kind === 'time'){
+        valSel.type = 'time';
+        valSel.value = c.value === '' || c.value == null ? '' : _hhmmLabel(c.value);
+      } else {
+        valSel.innerHTML = _rangeOptionsHtml(_rangeArray(f.range[0], f.range[1], f.range[2]), c.value);
+      }
+      valSel.onchange = () => { criteria[i].value = valSel.value.replace(':', ''); queuePreview(); };
       controls.appendChild(valSel);
+    } else if(f.kind === 'qualification'){
+      const choices = document.createElement('fieldset');
+      choices.className = 'lf-qualification-choices';
+      const legend = document.createElement('legend');
+      legend.textContent = 'Select all qualifications held';
+      choices.appendChild(legend);
+      const selected = new Set(Array.isArray(c.value) ? c.value : (c.value ? [c.value] : []));
+      for(const code of ['BIQ', 'EIQ', 'LIQ', 'LA', 'LT', 'AE', 'AP', 'HI']){
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = selected.has(code);
+        input.onchange = () => {
+          if(input.checked) selected.add(code);
+          else selected.delete(code);
+          c.value = [...selected];
+          queuePreview();
+        };
+        label.append(input, code);
+        choices.appendChild(label);
+      }
+      controls.appendChild(choices);
+    } else if(f.kind === 'qualification_tag'){
+      const choice = document.createElement('select');
+      choice.setAttribute('aria-label', 'Pairing qualification tag');
+      choice.add(new Option('Choose tag', ''));
+      for(const code of ['LA', 'LT', 'AE', 'AP', 'HI']) choice.add(new Option(code, code));
+      choice.value = c.value || '';
+      choice.onchange = () => { c.value = choice.value; queuePreview(); };
+      controls.appendChild(choice);
     } else if(f.kind === 'mode'){
       const modeSel = document.createElement('select');
       modeSel.innerHTML = '<option value="any">Any</option><option value="exclude">Exclude Red-Eyes</option><option value="only">Only Red-Eyes</option>';
@@ -10519,7 +14000,21 @@ async function layerShowForm(existing){
       stackEl.appendChild(empty);
       return;
     }
-    criteria.forEach((c, i) => stackEl.appendChild(criterionRow(c, i)));
+    criteria.forEach((c, i) => {
+      if(i > 0){
+        const connector = document.createElement('div');
+        connector.className = 'lf-connector';
+        const join = document.createElement('select');
+        join.setAttribute('aria-label', 'Join layer ' + i + ' to layer ' + (i + 1));
+        join.add(new Option('AND', 'and'));
+        join.add(new Option('OR', 'or'));
+        join.value = c.join || 'and';
+        join.onchange = () => { c.join = join.value; queuePreview(); };
+        connector.appendChild(join);
+        stackEl.appendChild(connector);
+      }
+      stackEl.appendChild(criterionRow(c, i));
+    });
     paintFunnel();
   }
   // Counts are painted onto the existing rows rather than re-rendering the
@@ -10537,8 +14032,8 @@ async function layerShowForm(existing){
   function queuePreview(){
     clearTimeout(previewTimer);
     countEl.textContent = 'Checking…';
+    const mySeq = ++previewSeq;
     previewTimer = setTimeout(async () => {
-      const mySeq = ++previewSeq;
       const scope = getScope();
       if(!scope.opr || !scope.base || !scope.fleet){ countEl.textContent = ''; return; }
       try {
@@ -10551,7 +14046,7 @@ async function layerShowForm(existing){
         if(!resp.ok){ countEl.textContent = data.error || 'Could not check'; return; }
         funnel = data.funnel || [];
         countEl.textContent = criteria.length
-          ? (data.count + ' of ' + data.total_in_scope + ' pairings match all ' + criteria.length + ' layer' + (criteria.length === 1 ? '' : 's'))
+          ? (data.count + ' of ' + data.total_in_scope + ' pairings match')
           : (data.total_in_scope + ' pairings in scope — add a layer to narrow it');
         paintFunnel();
       } catch(e) {
@@ -10568,19 +14063,16 @@ async function layerShowForm(existing){
   refreshBases(existing && existing.base);
 
   const msgEl = panel.querySelector('.lf-msg');
-  panel.querySelector('.lf-save').onclick = () => layerSaveForm(panel, existing, criteria, msgEl);
+  panel.querySelector('.lf-save').onclick = () => layerSaveForm(panel, existing, criteria, msgEl, getScope());
   if(existing){
     panel.querySelector('.lf-delete').onclick = () => layerDeleteLayer(existing.id);
   }
 }
 function _stationList(v){ return (v || '').split(',').map(s => s.trim().toUpperCase()).filter(Boolean); }
-async function layerSaveForm(panel, existing, criteria, msgEl){
+async function layerSaveForm(panel, existing, criteria, msgEl, {opr, base, fleet}){
   const name = panel.querySelector('.lf-name').value.trim();
   if(!name){ msgEl.textContent = 'Name is required.'; msgEl.style.color = 'var(--red)'; return; }
-  const opr = panel.querySelector('.lf-opr').value;
-  const base = panel.querySelector('.lf-base').value;
-  const fleet = panel.querySelector('.lf-fleet').value;
-  if(!opr || !base || !fleet){ msgEl.textContent = 'Pick an operator/base/fleet.'; msgEl.style.color = 'var(--red)'; return; }
+  if(!opr || !base || !fleet){ msgEl.textContent = 'Choose an airline, base and EQP.'; msgEl.style.color = 'var(--red)'; return; }
   try {
     let r;
     if(existing){
@@ -10621,24 +14113,116 @@ const _PAIRING_SORT_OPTIONS = [
   ['report', 'Report Time (earliest)'], ['-report', 'Report Time (latest)'],
   ['release', 'Release Time (earliest)'], ['-release', 'Release Time (latest)'],
   ['-dacv', 'DACV — Block/Day (high→low)'], ['dacv', 'DACV — Block/Day (low→high)'],
+  ['legs', 'Fewest legs'], ['-legs', 'Most legs'],
   ['seq', 'SEQ'],
 ];
 // Styled to match .panel select (server.py's global form-select rule)
 // rather than a bare unstyled <select>, which read as a stray native
 // control that didn't match the rest of the app's UI.
-function _pairingSortControl(sort, onChange){
+function _pairingSortControl(sort, onChange, days, onDaysChange){
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'padding:10px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;';
-  const label = document.createElement('span');
-  label.textContent = 'Sort';
-  label.style.cssText = 'font-size:12.5px;color:var(--label);font-weight:600;flex-shrink:0;';
-  const sel = document.createElement('select');
-  sel.style.cssText = 'flex:1;font-family:inherit;font-size:13.5px;padding:9px 10px;border:1px solid var(--border);border-radius:5px;box-sizing:border-box;background:var(--card);color:var(--value);';
-  sel.innerHTML = _PAIRING_SORT_OPTIONS.map(([v, lbl]) => '<option value="' + v + '"' + (v === (sort || '') ? ' selected' : '') + '>' + lbl + '</option>').join('');
-  sel.onchange = () => onChange(sel.value);
-  wrap.appendChild(label); wrap.appendChild(sel);
+  wrap.className = 'pairing-filters';
+  const control = (name, options, value, onSelect) => {
+    const label = document.createElement('label');
+    label.textContent = name;
+    const select = document.createElement('select');
+    options.forEach(([key, title]) => select.add(new Option(title, key)));
+    select.value = value || '';
+    select.onchange = () => onSelect(select.value);
+    label.appendChild(select);
+    wrap.appendChild(label);
+  };
+  if(onDaysChange){
+    const lengths = _rangeArray(1, 31, 1).map(n => [String(n), n + (n === 1 ? ' day' : ' days')]);
+    control('Trip length', [['', 'Any length'], ...lengths], days, onDaysChange);
+  }
+  control('Sort by', _PAIRING_SORT_OPTIONS, sort, onChange);
   return wrap;
 }
+// Imported pack patterns can lack operating dates. The pilot supplies the
+// start date for each simulated award. Store the draft for this tab session.
+function _bidDraft(layer){
+  return JSON.parse(sessionStorage.getItem('pbs-draft:' + layer.id) || '[]');
+}
+function _bidDraftEntry(match, date, draft){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(match.days) || match.days < 1) return null;
+  const start = Date.parse(date + 'T00:00:00Z');
+  if(!Number.isFinite(start) || new Date(start).toISOString().slice(0, 10) !== date) return null;
+  const end = new Date(start + (match.days - 1) * 86400000).toISOString().slice(0, 10);
+  if(draft.some(entry => date <= entry.end && end >= entry.start)) return null;
+  const {opr, base, fleet, seq} = match;
+  return {opr, base, fleet, seq, start: date, end};
+}
+function _bidDraftPanel(layer){
+  const panel = document.createElement('details');
+  panel.className = 'bid-draft';
+  const render = () => {
+    const draft = _bidDraft(layer);
+    const summary = document.createElement('summary');
+    summary.textContent = 'Draft schedule · ' + draft.length + (draft.length === 1 ? ' pairing' : ' pairings');
+    panel.replaceChildren(summary);
+    if(!draft.length){
+      const note = document.createElement('p');
+      note.textContent = 'Open a matching sequence to add it on a start date.';
+      panel.appendChild(note);
+    }
+    draft.forEach((entry, index) => {
+      const row = document.createElement('div');
+      row.className = 'doc-row';
+      const title = document.createElement('span');
+      title.textContent = entry.start + (entry.end === entry.start ? '' : ' – ' + entry.end)
+        + ' · SEQ ' + entry.seq + ' · ' + [entry.opr, entry.base, entry.fleet].join(' ');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'layer-move-btn';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove sequence ' + entry.seq + ' from draft');
+      remove.onclick = () => {
+        draft.splice(index, 1);
+        sessionStorage.setItem('pbs-draft:' + layer.id, JSON.stringify(draft));
+        render();
+      };
+      row.append(title, remove);
+      panel.appendChild(row);
+    });
+    if(draft.length){
+      const transfer = document.createElement('button');
+      transfer.type = 'button';
+      transfer.className = 'fly-btn';
+      transfer.style.cssText = 'display:block;width:calc(100% - 28px);margin:10px 14px 14px;';
+      transfer.textContent = 'Add Draft to My Trip';
+      const status = document.createElement('p');
+      status.setAttribute('role', 'status');
+      transfer.onclick = async () => {
+        transfer.disabled = true;
+        status.textContent = 'Adding pairings…';
+        try {
+          const response = await fetch('/pbs/layers/' + layer.id + '/schedule', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({entries:draft}),
+          });
+          const result = await response.json();
+          if(!response.ok) throw Error(result.error || 'Could not add draft');
+          sessionStorage.removeItem('pbs-draft:' + layer.id);
+          const tripsResponse = await fetch('/pbs/sequences');
+          const trips = await tripsResponse.json();
+          if(!tripsResponse.ok) throw Error('Draft added. Open My Trip to see your pairings.');
+          showScheduleTab('mytrip');
+          myTripShowList(trips, 'inactive');
+          showToast('Draft added to My Trip');
+        } catch(error){
+          status.textContent = error.message;
+        } finally {
+          transfer.disabled = false;
+        }
+      };
+      panel.append(transfer, status);
+    }
+  };
+  render();
+  return panel;
+}
+
 let _layerSearch = '';
 async function layerShowPairings(layer, sort, q){
   sort = sort || '';
@@ -10662,14 +14246,18 @@ async function layerShowPairings(layer, sort, q){
     editBtn.className = 'lib-bar-action';
     editBtn.textContent = 'Edit';
     editBtn.onclick = (e) => { e.stopPropagation(); layerShowForm(layer); };
+    body.appendChild(_bidDraftPanel(layer));
     const {pane, list} = libraryPane(layer.name + ' (' + data.pairings.length + ')', layerShowList, editBtn);
-    // The funnel is the payoff for numbering the layers — when a bid comes
-    // back empty (or thinner than expected), this says which layer did it
-    // rather than leaving the pilot to bisect their own stack by hand.
+    // Show how each rule changes the match count for the current prefix.
     const criteria = layer.criteria || [];
     if(criteria.length && (data.funnel || []).length === criteria.length){
+      const disclosure = document.createElement('details');
+      disclosure.className = 'bid-criteria';
+      const title = document.createElement('summary');
+      title.textContent = 'Criteria · ' + criteria.length + (criteria.length === 1 ? ' rule' : ' rules');
+      disclosure.appendChild(title);
       const funnelEl = document.createElement('div');
-      funnelEl.style.cssText = 'padding:10px 14px;border-bottom:1px solid var(--border);font-size:12px;color:var(--label);line-height:1.7;';
+      funnelEl.className = 'bid-criteria-counts';
       funnelEl.appendChild(Object.assign(document.createElement('div'), {
         textContent: data.total_in_scope + ' in scope',
         style: 'font-weight:600;',
@@ -10678,18 +14266,21 @@ async function layerShowPairings(layer, sort, q){
         const line = document.createElement('div');
         const n = data.funnel[i];
         const dropped = i === 0 ? (data.total_in_scope - n) : (data.funnel[i - 1] - n);
-        line.textContent = 'Layer ' + (i + 1) + ' · ' + _criterionLabel(c) + ' → ' + n
+        line.textContent = 'Layer ' + (i + 1) + ' · ' + (i ? (c.join === 'or' ? 'OR ' : 'AND ') : '') + _criterionLabel(c) + ' → ' + n
           + (dropped > 0 ? ('  (−' + dropped + ')') : '');
         if(n === 0) line.style.color = 'var(--red)';
         funnelEl.appendChild(line);
       });
-      list.parentNode.insertBefore(funnelEl, list);
+      disclosure.appendChild(funnelEl);
+      list.parentNode.insertBefore(disclosure, list);
     }
     // Both controls stay up even with no results — a search that matches
     // nothing must not remove the box you would clear it in.
-    list.parentNode.insertBefore(_pairingSortControl(sort, (v) => layerShowPairings(layer, v)), list);
-    list.parentNode.insertBefore(
-      _pairingSearchControl(_layerSearch, (v) => layerShowPairings(layer, sort, v)), list);
+    const filters = document.createElement('div');
+    filters.className = 'bid-result-filters';
+    filters.appendChild(_pairingSortControl(sort, (v) => layerShowPairings(layer, v)));
+    filters.appendChild(_pairingSearchControl(_layerSearch, (v) => layerShowPairings(layer, sort, v)));
+    list.parentNode.insertBefore(filters, list);
     if(!data.pairings.length){
       const none = document.createElement('p');
       none.className = 'placeholder-note';
@@ -10730,24 +14321,31 @@ async function layerShowSequenceDetail(layer, match){
 
     const totalEl = document.createElement('div');
     totalEl.className = 'lib-total';
-    totalEl.textContent = [opr, (seqData.positions || []).join('/')].filter(Boolean).join(' · ');
+    totalEl.textContent = [opr, (seqData.positions || []).join('/'), (seqData.qualifications || []).join(', ')].filter(Boolean).join(' · ');
     body.appendChild(totalEl);
 
-    const flyRow = document.createElement('div');
-    flyRow.className = 'fly-row';
-    const flyBtn = document.createElement('button');
-    flyBtn.className = 'fly-btn';
-    flyBtn.textContent = 'Fly This Pairing';
-    flyBtn.onclick = () => promoteAndFly(opr, base, fleet, seqNumber);
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'save-btn';
-    saveBtn.title = 'Save this pairing';
-    saveBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg>';
-    if(isPairingSaved(opr, base, fleet, seqNumber)) saveBtn.classList.add('saved');
-    saveBtn.onclick = () => toggleSavedPairing(opr, base, fleet, seqNumber, saveBtn);
-    flyRow.appendChild(flyBtn);
-    flyRow.appendChild(saveBtn);
-    body.appendChild(flyRow);
+    const draftForm = document.createElement('form');
+    draftForm.className = 'panel';
+    draftForm.innerHTML = '<label for="bid-draft-date">Pairing start date</label>'
+      + '<input id="bid-draft-date" type="date" required>'
+      + '<button type="submit">Add to Draft Schedule</button>'
+      + '<p class="placeholder-note" role="status">Use a date the sequence operates.</p>';
+    const dateInput = draftForm.querySelector('input');
+    dateInput.value = match.start_date || '';
+    draftForm.onsubmit = (event) => {
+      event.preventDefault();
+      const draft = _bidDraft(layer);
+      const entry = _bidDraftEntry(match, dateInput.value, draft);
+      if(!entry){
+        draftForm.querySelector('[role=status]').textContent = 'Choose dates that do not overlap another draft pairing.';
+        return;
+      }
+      draft.push(entry);
+      draft.sort((a, b) => a.start.localeCompare(b.start));
+      sessionStorage.setItem('pbs-draft:' + layer.id, JSON.stringify(draft));
+      layerShowPairings(layer);
+    };
+    body.appendChild(draftForm);
 
     const cardsWrap = document.createElement('div');
     cardsWrap.style.cssText = 'padding:0 14px 14px;';
@@ -10762,7 +14360,7 @@ async function generatePairingLeg(seq, dutyDay, legIndex, position, view){
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({duty_day: dutyDay, leg_index: legIndex, position: position}),
     });
-    const data = await r.json();
+    const data = await readJson(r);
     if(!r.ok){ showToast(data.error || 'Generate failed'); return; }
     window.location.href = data.fos_url + (view ? '?view=' + view : '');
   } catch(e) { showToast('Request failed: ' + e); }
@@ -10772,6 +14370,7 @@ async function cacheAllPairingLegs(seqData, position, msgEl){
   const fails = [];
   for(const day of (seqData.duty_days || [])){
     for(let i = 0; i < day.legs.length; i++){
+      if(day.legs[i].edit_locked) continue;
       total++;
       try {
         const r = await fetch('/pbs/sequences/' + encodeURIComponent(seqData.seq) + '/generate', {
@@ -10870,82 +14469,83 @@ async function reviewScheduleDelay(seqData, day, legIndex, form){
 // an illegal result routes through the same confirm/reject modal the
 // date-slip lockout uses, via showConfirmModal().
 let _legEditFormOpen = null;
-function toggleLegEditForm(row, seq, dutyDay, legIndex, leg){
-  if(_legEditFormOpen){ _legEditFormOpen.remove(); _legEditFormOpen = null; }
-  const form = document.createElement('div');
-  form.className = 'panel';
-  form.style.cssText = 'margin:0;border-radius:0;border-left:none;border-right:none;';
-  // This form lives inside a duty-day pane whose own onclick navigates away
-  // (tap-anywhere-to-generate) — without this, clicking Save/Cancel or even
-  // focusing an input bubbles up and fires that navigation at the same time.
-  form.onclick = (e) => e.stopPropagation();
-  form.innerHTML = `
-    <label>New Destination</label>
-    <input type="text" class="le-dest" placeholder="${leg.destination || ''}" value="${leg.destination || ''}">
-    <label>Flight Number (optional — leave blank to match by route)</label>
-    <input type="text" class="le-flt" placeholder="${leg.flight_number || ''}">
-    <div style="display:flex;gap:8px;margin-top:10px;">
-      <button type="button" class="le-cancel" style="margin:0;flex:1;background:var(--label);">Cancel</button>
-      <button type="button" class="le-save" style="margin:0;flex:1;">Save</button>
-    </div>
-    <div class="le-msg msg"></div>
-  `;
-  form.querySelector('.le-cancel').onclick = () => { form.remove(); _legEditFormOpen = null; };
-  form.querySelector('.le-save').onclick = () => {
-    const dest = form.querySelector('.le-dest').value.trim().toUpperCase();
-    const flt = form.querySelector('.le-flt').value.trim();
-    if(!dest){ form.querySelector('.le-msg').textContent = 'Destination is required.'; return; }
-    proposeLegEdit(seq, dutyDay, legIndex, dest, flt, form.querySelector('.le-msg'));
+function openLayoverEditor(seqData, day, nextDay, station){
+  if(!seqData.start_date||!nextDay.date){showToast('Set the trip start date first.');return;}
+  if(_legEditFormOpen)_legEditFormOpen.remove();
+  const shift=(value,days)=>{const date=new Date(value+'T12:00:00Z');date.setUTCDate(date.getUTCDate()+days);return date.toISOString().slice(0,10);};
+  const minimum=shift(nextDay.date,1), releaseDate=shift(seqData.start_date,Number(day.release_day||_dayCalendarNumber(day))-1);
+  const fullDay=shift(releaseDate,2)>minimum?shift(releaseDate,2):minimum;
+  const sheet=document.createElement('dialog');sheet.className='pairing-editor';_legEditFormOpen=sheet;
+  sheet.innerHTML='<header><div><h2>Edit layover</h2><p class="le-context"></p></div><button type="button" class="le-close">Close</button></header><form><label>Resume duty<input class="le-resume" type="date" required></label><div class="le-quick"><button type="button" class="le-add-day">Add a full day off</button><button type="button" class="le-add-extra">+1 more day</button></div><p class="le-date-note">Station-local date · remaining duty days move together.</p><div class="le-msg" role="status" aria-live="polite"></div><div class="le-preview"></div><footer><button type="submit" class="le-review">Review dates</button><button type="button" class="le-apply" disabled>Apply layover</button></footer></form>';
+  sheet.querySelector('.le-context').textContent=station+' · after duty day '+day.duty_day;
+  const input=sheet.querySelector('.le-resume'),review=sheet.querySelector('.le-review'),apply=sheet.querySelector('.le-apply'),preview=sheet.querySelector('.le-preview'),message=sheet.querySelector('.le-msg');
+  input.value=fullDay;input.min=minimum;input.max=shift(nextDay.date,14);let revision=0,busy=false,previewId=null;
+  const invalidate=()=>{revision++;apply.disabled=true;preview.replaceChildren();message.textContent='';};input.oninput=invalidate;input.onchange=invalidate;
+  sheet.querySelector('.le-add-day').onclick=()=>{input.value=fullDay;invalidate();};sheet.querySelector('.le-add-extra').onclick=()=>{input.value=shift(input.value||fullDay,1);invalidate();};
+  const close=()=>{revision++;sheet.close();sheet.remove();if(_legEditFormOpen===sheet)_legEditFormOpen=null;};sheet.querySelector('.le-close').onclick=close;sheet.addEventListener('cancel',event=>{event.preventDefault();close();});
+  sheet.querySelector('form').onsubmit=async event=>{event.preventDefault();if(busy)return;const token=++revision;busy=true;review.disabled=true;apply.disabled=true;message.textContent='Checking dates…';preview.replaceChildren();
+    try{const response=await fetch('/pbs/sequences/'+encodeURIComponent(seqData.seq)+'/layovers/'+day.duty_day+'/propose-edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({resume_date:input.value})});const data=await readJson(response);if(!response.ok)throw Error(data.error||'Could not update layover.');if(token!==revision)return;previewId=data.preview_id;
+      const heading=document.createElement('h3');heading.textContent=data.meta.extra_days+' extra day'+(data.meta.extra_days===1?'':'s')+' at '+station;preview.appendChild(heading);
+      for(const revised of data.preview.duty_days||[]){const original=(seqData.duty_days||[]).find(d=>d.duty_day===revised.duty_day);const line=document.createElement('div');line.className='le-flight';line.textContent='Duty '+revised.duty_day+' · '+(original?.date===revised.date?revised.date:original?.date+' → '+revised.date)+' · '+(revised.legs||[]).map(l=>l.origin+' → '+l.destination).join(' · ');preview.appendChild(line);}
+      message.textContent='Flight times stay the same. Recorded flying stays logged.';apply.disabled=false;
+    }catch(error){if(token===revision)message.textContent=error.message;}finally{busy=false;review.disabled=false;}
   };
-  if(row.tagName === 'TR'){
-    // row is a duty-day-card leg row (dutyDayCardHtml) — a bare <div>
-    // can't sit between <tr>s, so wrap the form in its own full-width row.
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = row.children.length;
-    td.style.padding = '0';
-    td.appendChild(form);
-    tr.appendChild(td);
-    row.insertAdjacentElement('afterend', tr);
-    _legEditFormOpen = tr;
-  } else {
-    row.insertAdjacentElement('afterend', form);
-    _legEditFormOpen = form;
+  apply.onclick=async()=>{if(busy||apply.disabled)return;busy=true;apply.disabled=true;review.disabled=true;message.textContent='Saving layover…';if(!await resolveLegEdit(seqData.seq,'confirm',previewId)){busy=false;review.disabled=false;}};
+  document.body.appendChild(sheet);sheet.showModal();input.focus();
+}
+
+function toggleLegEditForm(row, seq, dutyDay, legIndex, leg){
+  if(leg.edit_locked){showToast('Recorded legs are locked. Correct actual times in HI117.');return;}
+  if(_legEditFormOpen)_legEditFormOpen.remove();
+  const sheet=document.createElement('dialog');sheet.className='pairing-editor';_legEditFormOpen=sheet;
+  sheet.innerHTML='<header><div><h2>Edit pairing</h2><p class="le-context"></p></div><button type="button" class="le-close" aria-label="Close pairing editor">Close</button></header><form><div class="le-fields"><label>From<input class="le-origin" readonly></label><label>To<input class="le-dest" maxlength="4" required autocomplete="off"></label><label>Flight number<input class="le-flt" maxlength="16" autocomplete="off"></label><label>Times<select class="le-mode"><option value="network">Use timetable</option><option value="manual">Enter local times</option></select></label></div><div class="le-manual le-fields" hidden><label>Departure · station local<input class="le-dep" type="time"></label><label>Arrival · station local<input class="le-arr" type="time"></label><label>Block · hours:minutes<input class="le-block" placeholder="1:30" inputmode="numeric"></label></div><div class="le-msg" role="status" aria-live="polite"></div><div class="le-preview"></div><footer><button type="submit" class="le-review">Review changes</button><button type="button" class="le-apply" disabled>Apply edit</button></footer></form>';
+  sheet.querySelector('.le-context').textContent='SEQ '+seq+' · Day '+dutyDay+' · '+leg.flight_number+' '+leg.origin+' → '+leg.destination;
+  for(const [selector,value] of [['.le-origin',leg.origin],['.le-dest',leg.destination],['.le-flt',leg.flight_number],['.le-dep',(leg.dep_local||'').replace(/^(\d\d)(\d\d)$/,'$1:$2')],['.le-arr',(leg.arr_local||'').replace(/^(\d\d)(\d\d)$/,'$1:$2')]])sheet.querySelector(selector).value=value||'';
+  let revision=0,busy=false,previewId=null;
+  const form=sheet.querySelector('form'),message=sheet.querySelector('.le-msg'),preview=sheet.querySelector('.le-preview'),apply=sheet.querySelector('.le-apply'),review=sheet.querySelector('.le-review');
+  const invalidate=()=>{revision++;apply.disabled=true;preview.replaceChildren();message.textContent='';};
+  form.addEventListener('input',invalidate);form.addEventListener('change',()=>{invalidate();sheet.querySelector('.le-manual').hidden=sheet.querySelector('.le-mode').value!=='manual';});
+  const close=()=>{revision++;sheet.close();sheet.remove();if(_legEditFormOpen===sheet)_legEditFormOpen=null;};
+  sheet.querySelector('.le-close').onclick=close;sheet.addEventListener('cancel',event=>{event.preventDefault();close();});
+  form.onsubmit=async event=>{event.preventDefault();if(busy)return;const token=++revision;busy=true;review.disabled=true;apply.disabled=true;preview.replaceChildren();message.textContent='Checking the revised pairing…';
+    try{const payload={new_destination:sheet.querySelector('.le-dest').value.trim().toUpperCase(),flight_number:sheet.querySelector('.le-flt').value.trim()};
+      if(!/^[A-Z]{3,4}$/.test(payload.new_destination))throw Error('Enter a three- or four-letter airport.');
+      if(sheet.querySelector('.le-mode').value==='manual'){
+        const block=sheet.querySelector('.le-block').value.trim();let hours=null;
+        if(block){const match=block.match(/^(\d{1,2}):([0-5]\d)$/);if(!match)throw Error('Use hours:minutes for block time.');hours=Number(match[1])+Number(match[2])/60;}
+        payload.manual={dep_local:sheet.querySelector('.le-dep').value.replace(':',''),arr_local:sheet.querySelector('.le-arr').value.replace(':',''),block:hours};
+      }
+      const response=await fetch('/pbs/sequences/'+encodeURIComponent(seq)+'/legs/'+dutyDay+'/'+legIndex+'/propose-edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await readJson(response);if(!response.ok)throw Error(data.error||'Could not preview this edit.');if(token!==revision)return;previewId=data.preview_id;
+      const title=document.createElement('h3');title.textContent='Revised pairing';preview.appendChild(title);
+      for(const day of data.preview.duty_days||[]){const heading=document.createElement('h4');heading.textContent='Day '+day.duty_day;preview.appendChild(heading);for(const item of day.legs||[]){const line=document.createElement('div');line.className='le-flight';line.textContent=item.flight_number+' · '+item.origin+' → '+item.destination+' · '+item.dep_local+'–'+item.arr_local+' local';preview.appendChild(line);}}
+      const warning=document.createElement('p');warning.className='le-impact';warning.textContent='This replaces the selected leg and removes the remaining planned legs after it. Earlier recorded flying stays logged.';preview.appendChild(warning);
+      if(data.violations.length){const alerts=document.createElement('ul');alerts.className='le-warnings';for(const violation of data.violations){const li=document.createElement('li');li.textContent=violation;alerts.appendChild(li);}preview.appendChild(alerts);const label=document.createElement('label');label.className='le-ack';const check=document.createElement('input');check.type='checkbox';check.onchange=()=>{apply.disabled=!check.checked;};label.append(check,document.createTextNode('Apply despite these legality warnings'));preview.appendChild(label);}else apply.disabled=false;
+      message.textContent=data.legal?'Review the itinerary, then apply.':'Review the legality warnings.';
+    }catch(error){if(token===revision)message.textContent=error.message;}finally{busy=false;review.disabled=false;}
+  };
+  apply.onclick=async()=>{if(apply.disabled||busy)return;busy=true;apply.disabled=true;review.disabled=true;message.textContent='Saving pairing…';const ok=await resolveLegEdit(seq,'confirm',previewId);if(!ok){busy=false;review.disabled=false;message.textContent+=' Review again before applying.';}};
+  document.body.appendChild(sheet);sheet.showModal();sheet.querySelector('.le-dest').focus();
+}
+async function resolveLegEdit(seq, action, previewId){
+  try {
+    const response = await fetch('/pbs/sequences/' + encodeURIComponent(seq) + '/legs/resolve-edit', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action, preview_id:previewId}),
+    });
+    const data = await readJson(response);
+    if(!response.ok) throw new Error(data.error || 'Could not save this edit');
+  } catch(error) {
+    const message = _legEditFormOpen && _legEditFormOpen.querySelector('.le-msg');
+    if(message) message.textContent = error.message;
+    else showToast(error.message);
+    return false;
   }
-}
-async function proposeLegEdit(seq, dutyDay, legIndex, newDestination, flightNumber, msgEl){
-  msgEl.textContent = 'Checking…';
-  msgEl.style.color = '';
-  try {
-    const r = await fetch('/pbs/sequences/' + encodeURIComponent(seq) + '/legs/' + dutyDay + '/' + legIndex + '/propose-edit', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({new_destination: newDestination, flight_number: flightNumber || undefined}),
-    });
-    const data = await r.json();
-    if(!r.ok){ msgEl.textContent = data.error || 'Edit failed'; msgEl.style.color = 'var(--red)'; return; }
-    if(data.legal){
-      await resolveLegEdit(seq, 'confirm');
-    } else {
-      showConfirmModal(
-        'This edit breaks a legality rule',
-        data.violations.join('; ') + ' — apply the edit anyway, or reject it?',
-        () => resolveLegEdit(seq, 'confirm'),
-        () => resolveLegEdit(seq, 'reject'),
-      );
-    }
-  } catch(e) { msgEl.textContent = 'Request failed: ' + e; msgEl.style.color = 'var(--red)'; }
-}
-async function resolveLegEdit(seq, action){
-  try {
-    await fetch('/pbs/sequences/' + encodeURIComponent(seq) + '/legs/resolve-edit', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({action}),
-    });
-  } catch(e) { /* best-effort */ }
   if(_legEditFormOpen){ _legEditFormOpen.remove(); _legEditFormOpen = null; }
-  showToast(action === 'confirm' ? 'Leg updated' : 'Edit discarded');
-  initPairingView();
+  showToast(action === 'confirm' ? 'Pairing updated · recorded flights retained' : 'Edit discarded');
+  await myTripShowDetail(seq, true);
+  return true;
 }
+
 
 // ---------------------------------------------------------------------
 // Trip recovery. Reached by long-pressing the leg that went wrong in My
@@ -10957,13 +14557,14 @@ async function resolveLegEdit(seq, action){
 // because the pilot should not have to know that it changes the answer.
 // ---------------------------------------------------------------------
 let _recSeq = null, _recDay = null, _recLegIndex = null, _recKind = 'late_departure';
-let _recAt = '', _recStation = '';
+let _recAt = '', _recStation = '', _recInclude = [];
+let _recFlightSearch = '', _recFlightSort = 'departure', recoveryFlightRevision = 0, recoveryFlightTimer = null;
 const recoveryDrafts = new Map();
 let recoveryRevision = 0, recoveryAccepting = false;
 
 function recoveryDraft(){
   const key = [_recSeq.seq, _recDay, _recLegIndex].join(':');
-  if(!recoveryDrafts.has(key)) recoveryDrafts.set(key, {at:'', station:''});
+  if(!recoveryDrafts.has(key)) recoveryDrafts.set(key, {at:'', station:'', include:''});
   return recoveryDrafts.get(key);
 }
 function invalidateRecovery(){
@@ -10993,7 +14594,7 @@ function recoveryPayload(){
     showToast('Choose Late Arrival for the planned destination'); return null;
   }
   return {duty_day:_recDay, leg_index:_recLegIndex, kind:_recKind,
-          at:raw.replace(':',''), station};
+          at:raw.replace(':',''), station, include:(draft.include || '').trim()};
 }
 
 const _REC_KINDS = [
@@ -11001,6 +14602,7 @@ const _REC_KINDS = [
   ['late_arrival',   'Late Arrival',   'Landed where planned, but late'],
   ['diverted',       'Diverted',       'Landed somewhere else'],
   ['cancelled',      'Cancelled',      'This leg is not operating'],
+  ['reassigned',     'Reassignment',   'Replace upcoming flying from your current station'],
 ];
 
 function openRecovery(seqData, day, legIndex, leg, authorizedAt){
@@ -11009,6 +14611,7 @@ function openRecovery(seqData, day, legIndex, leg, authorizedAt){
   _recDay = day ? day.duty_day : null;
   _recLegIndex = (legIndex === null || legIndex === undefined) ? null : legIndex;
   _recKind = 'late_departure';
+  _recFlightSearch = ''; _recFlightSort = 'departure';
   if(authorizedAt && _recDay !== null && _recLegIndex !== null){
     recoveryDraft().at = authorizedAt;
   }
@@ -11042,11 +14645,15 @@ function renderRecovery(){
   body.appendChild(form);
 
   // Step 1 — which leg. Skipped when a long-press already said.
-  const legPanel = document.createElement('div');
-  legPanel.className = 'panel';
-  const legHdr = document.createElement('div');
+  const legPanel = document.createElement('details');
+  legPanel.className = 'panel recovery-flight-picker';
+  legPanel.open = !_recLeg();
+  const legHdr = document.createElement('summary');
   legHdr.className = 'panel-card-hdr';
-  legHdr.textContent = 'Disrupted Leg';
+  const selectedLeg = _recLeg();
+  legHdr.textContent = selectedLeg
+    ? 'Day ' + _recDay + ' · ' + selectedLeg.flight_number + ' · ' + selectedLeg.origin + '–' + selectedLeg.destination + ' · Change flight'
+    : '1. Choose the affected flight';
   legPanel.appendChild(legHdr);
   (_recSeq.duty_days || []).forEach(day => {
     (day.legs || []).forEach((leg, i) => {
@@ -11089,7 +14696,7 @@ function renderRecovery(){
   contextNote.className = 'recovery-context-note';
   contextNote.textContent = 'SEQ ' + _recSeq.seq + ' · Day ' + _recDay
     + (day.date ? ' · ' + day.date : ' · Published pairing day')
-    + '. Enter the clock time at the affected airport. Saved reports appear in Messages; your trip changes only when you accept a reassignment.';
+    + '. All times are local to the affected airport. Reports are saved in Messages.';
   context.appendChild(contextNote);
 
   // Step 2 — what happened, and when.
@@ -11097,8 +14704,11 @@ function renderRecovery(){
   what.className = 'panel';
   const whatHdr = document.createElement('div');
   whatHdr.className = 'panel-card-hdr';
-  whatHdr.textContent = 'What Happened';
+  whatHdr.textContent = 'What happened?';
   what.appendChild(whatHdr);
+  const events = document.createElement('div');
+  events.className = 'recovery-events';
+  what.appendChild(events);
   _REC_KINDS.forEach(([v, label, hint]) => {
     const row = document.createElement('button');
     row.type = 'button';
@@ -11112,7 +14722,7 @@ function renderRecovery(){
     left.appendChild(c); left.appendChild(d);
     row.appendChild(left);
     row.onclick = () => { _recKind = v; renderRecovery(); };
-    what.appendChild(row);
+    events.appendChild(row);
   });
 
   const timeWrap = document.createElement('div');
@@ -11124,7 +14734,8 @@ function renderRecovery(){
     late_departure: 'New departure time',
     late_arrival:   'Actual arrival time',
     diverted:       'Actual arrival time',
-    cancelled:      'Available from',
+    cancelled:      'Available from on the cancelled flight’s date',
+    reassigned:     'Available from on this flight’s date',
   }[_recKind] + ' · local at ' + (recoveryStation() || 'diversion airport');
   const input = document.createElement('input');
   input.type = 'text'; input.id = 'rec-at'; input.inputMode = 'numeric';
@@ -11153,11 +14764,26 @@ function renderRecovery(){
     timeWrap.appendChild(sl); timeWrap.appendChild(si);
   }
 
+  const includeLabel = document.createElement('label');
+  includeLabel.htmlFor = 'rec-include';
+  includeLabel.style.cssText = 'font-size:12.5px;color:var(--label);margin:12px 0 6px;';
+  includeLabel.textContent = 'Include airports · optional';
+  const includeInput = document.createElement('input');
+  includeInput.id = 'rec-include'; includeInput.type = 'text'; includeInput.maxLength = 80;
+  includeInput.placeholder = 'e.g. DFW, MIA'; includeInput.value = draft.include || '';
+  includeInput.autocapitalize = 'characters'; includeInput.spellcheck = false;
+  includeInput.style.cssText = input.style.cssText + 'text-transform:uppercase;';
+  includeInput.oninput = () => { draft.include = includeInput.value.toUpperCase(); invalidateRecovery(); };
+  timeWrap.appendChild(includeLabel); timeWrap.appendChild(includeInput);
+  const includeHint = document.createElement('p'); includeHint.className = 'recovery-preview-note';
+  includeHint.textContent = 'The rebuilt route must visit every airport listed. Separate codes with spaces or commas.';
+  timeWrap.appendChild(includeHint);
+
   const report = document.createElement('button');
-  report.type = 'button'; report.className = 'docs-btn';
-  report.textContent = 'Save Disruption Report';
+  report.type = 'button'; report.className = 'docs-btn recovery-secondary';
+  report.textContent = 'Save report only';
   report.onclick = () => saveDisruptionReport(report);
-  timeWrap.appendChild(report);
+  // The recovery preview is the primary action; reporting remains optional.
   const status = document.createElement('p');
   status.id = 'rec-report-status'; status.setAttribute('role','status');
   status.textContent = draft.reported ? 'A report for this flight is saved in Messages.' : '';
@@ -11166,9 +14792,14 @@ function renderRecovery(){
   go.type = 'button';
   go.className = 'docs-btn';
   go.style.cssText = 'margin-top:12px;border-radius:7px;';
-  go.textContent = 'Preview Recovery Options';
+  go.textContent = 'Find recovery options';
   go.onclick = submitRecovery;
   timeWrap.appendChild(go);
+  timeWrap.appendChild(report);
+  const previewNote = document.createElement('p');
+  previewNote.className = 'recovery-preview-note';
+  previewNote.textContent = 'Preview first. Your pairing changes only when you accept a reassignment.';
+  timeWrap.appendChild(previewNote);
   what.appendChild(timeWrap);
   form.appendChild(what);
 
@@ -11226,11 +14857,25 @@ async function readJson(r){
 let _recPicks = [];
 let _recStep = null;
 
+function reviewDisruption(){
+  const payload = recoveryPayload();
+  if(!payload) return;
+  invalidateRecovery();
+  const results = document.getElementById('rec-results');
+  const note = document.createElement('p');
+  const leg = _recLeg();
+  note.textContent = 'Review: ' + leg.flight_number + ' ' + leg.origin + ' → ' + leg.destination + ' · ' + _REC_KINDS.find(k => k[0] === payload.kind)[1] + ' · ' + payload.at + ' local at ' + payload.station + '. Your pairing stays as scheduled until you explicitly accept a reassignment.';
+  results.appendChild(note);
+  const preview = document.createElement('button'); preview.className = 'docs-btn';
+  preview.textContent = 'Preview Recovery Options'; preview.onclick = submitRecovery;
+  results.appendChild(preview);
+}
 async function submitRecovery(){
   const payload = recoveryPayload();
   if(!payload) return;
   _recAt = payload.at;
   _recStation = payload.station;
+  _recInclude = payload.include;
   _recPicks = [];
   await loadRecoveryStep();
 }
@@ -11245,7 +14890,8 @@ async function loadRecoveryStep(){
     const r = await fetch('/pbs/sequences/' + encodeURIComponent(_recSeq.seq) + '/recover-step', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({duty_day: _recDay, leg_index: _recLegIndex, kind: _recKind,
-                            at: _recAt, station: _recStation, picks: _recPicks}),
+                            at: _recAt, station: _recStation, picks: _recPicks, include:_recInclude,
+                            flight_search:_recFlightSearch, flight_sort:_recFlightSort}),
     });
     const data = await readJson(r);
     if(revision !== recoveryRevision) return;
@@ -11258,7 +14904,8 @@ async function loadRecoveryStep(){
 }
 
 function _recOptionRow(o, label, onPick){
-  const row = document.createElement('div');
+  const row = document.createElement('button');
+  row.type = 'button';
   row.className = 'doc-row';
   row.style.cursor = 'pointer';
   const left = document.createElement('div');
@@ -11268,8 +14915,10 @@ function _recOptionRow(o, label, onPick){
   const desc = document.createElement('div');
   desc.className = 'desc';
   const bits = [o.dep_local + ' - ' + o.arr_local];
-  if(o.cci_delay_minutes) bits.push('CCI +' + o.cci_delay_minutes + ' min');
-  if(o.after_rest) bits.push('next duty day');
+  if(o.cci_delay_minutes) bits.push('Connection hold +' + o.cci_delay_minutes + ' min');
+  if(o.turn_reduced) bits.push('Reduced turn: 30 min');
+  if((o.recovery_warnings || []).length) bits.push('Warning: ' + o.recovery_warnings.join('; '));
+  if(o.after_rest) bits.push('after layover · ' + Number(o.rest_hours || 0).toFixed(1) + 'h rest · next duty day');
   else bits.push('leg ' + o.legs_today + ' of the day');
   bits.push(o.fdp_used.toFixed(1) + 'h of ' + o.fdp_cap.toFixed(1) + 'h FDP');
   desc.textContent = bits.join('  \u00b7  ');
@@ -11321,7 +14970,10 @@ function recoveryReview(d){
       const line = document.createElement('p');
       line.textContent = 'Day ' + leg.day + ' · ' + (leg.flight_number || '—') + ' ' + leg.origin + '–' + leg.destination
         + ' · ' + (leg.dep_local || '—') + '–' + (leg.arr_local || '—')
-        + (leg.after_rest ? ' · After rest' : '');
+        + (leg.after_rest ? ' · After rest' : '')
+        + (leg.cci_delay_minutes ? ' · Connection hold +' + leg.cci_delay_minutes + ' min' : '')
+        + (leg.turn_reduced ? ' · Reduced turn: 30 min' : '')
+        + ((leg.recovery_warnings || []).length ? ' · Warning: ' + leg.recovery_warnings.join('; ') : '');
       column.appendChild(line);
     });
     comparison.appendChild(column);
@@ -11353,6 +15005,17 @@ function renderRecoveryStep(d){
     + (d.legs_today === 1 ? ' leg' : ' legs') + ' and ' + d.block_today.toFixed(1) + 'h block so far.'
     + (d.repair_window_end ? ' Remain contactable until ' + d.repair_window_end + '.' : '');
   results.appendChild(state);
+  if((d.include || []).length){
+    const note = document.createElement('p'); note.className = 'recovery-context-note';
+    note.textContent = 'Include: ' + d.include.join(', ')
+      + ((d.include_missing || []).length ? ' · Still needed: ' + d.include_missing.join(', ') : ' · All included');
+    results.appendChild(note);
+    if(!d.route_home && !d.at_home && (d.include_missing || []).length){
+      const empty = document.createElement('p'); empty.className = 'recovery-context-note';
+      empty.textContent = 'No matching fresh pairing found. Choose flights yourself or change Include airports.';
+      results.appendChild(empty);
+    }
+  }
 
   // What has been built so far, and a way back out of it.
   if(d.trail.length){
@@ -11368,7 +15031,9 @@ function renderRecoveryStep(d){
       const desc = document.createElement('div');
       desc.className = 'desc';
       desc.textContent = t.dep_local + ' - ' + t.arr_local + (t.after_rest ? '   after rest' : '');
-      if(t.cci_delay_minutes) desc.textContent += '   CCI +' + t.cci_delay_minutes + ' min';
+      if(t.cci_delay_minutes) desc.textContent += '   Connection hold +' + t.cci_delay_minutes + ' min';
+      if(t.turn_reduced) desc.textContent += '   Reduced turn: 30 min';
+      if((t.recovery_warnings || []).length) desc.textContent += '   Warning: ' + t.recovery_warnings.join('; ');
       left.appendChild(code); left.appendChild(desc);
       row.appendChild(left);
       built.appendChild(row);
@@ -11389,8 +15054,8 @@ function renderRecoveryStep(d){
   // Home. Offered the moment it is true, never forced.
   if(d.at_home){
     results.appendChild(recoveryReview(d));
-    const done = _recPanel('Back at ' + d.domicile,
-                           'Your repair ends here. Accept it, or keep going.');
+    const done = _recPanel('Ready to accept',
+                           'Confirm the itinerary above to update your pairing.');
     const wrap = document.createElement('div');
     wrap.style.cssText = 'padding:12px 14px;';
     const btn = document.createElement('button');
@@ -11409,20 +15074,40 @@ function renderRecoveryStep(d){
     results.appendChild(done);
   }
 
-  // Complete recoveries, with earlier returns and simpler connections first.
+  if(d.rejoin){
+    const panel = _recPanel('Rejoin remaining trip',
+      'Continue from ' + d.station + ' with ' + d.rejoin.kept + ' published legs from day ' + d.rejoin.from_day + '.');
+    const summary = document.createElement('div');
+    summary.className = 'recovery-context-note';
+    summary.textContent = d.rejoin.legs.map(leg => leg.flight_number + ' ' + leg.origin + '–' + leg.destination
+      + ' ' + leg.dep_local + '–' + leg.arr_local).join(' · ');
+    panel.appendChild(summary);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'docs-btn';
+    button.textContent = 'Preview rejoined trip';
+    button.onclick = () => { _recPicks = d.rejoin.picks.slice(); loadRecoveryStep(); };
+    panel.appendChild(button);
+    results.appendChild(panel);
+  }
+
+  // Fresh pairings fill the remaining duty days and maximize legal flying.
   if(d.route_home && d.route_home.length){
-    const onTime = d.route_home.filter(o => o.extra_days === 0).length;
-    const panel = _recPanel('Suggested Recoveries · ' + d.domicile,
-      onTime ? (onTime + (onTime === 1 ? ' way' : ' ways') + ' home by day '
-                + d.route_home[0].original_days + ', the trip\u2019s own last day')
-             : ('No route found home by day ' + d.route_home[0].original_days
-                + ' · Additional trip days shown below'));
+    const best = d.route_home[0];
+    const panel = _recPanel('Build a fresh pairing · ' + d.domicile,
+      best.ends_day === best.original_days
+        ? 'Fill the remaining days through day ' + best.original_days
+        : best.ends_day < best.original_days
+          ? 'No full-length pairing found in this search. Shorter legal builds are shown.'
+          : 'Return requires additional duty days, shown below.');
     const searchNote = document.createElement('p');
     searchNote.className = 'recovery-context-note';
-    searchNote.textContent = 'Earlier returns and fewer connections first. Suggestions are not exhaustive; you can also choose individual flights below.';
+    searchNote.textContent = 'Uses the remaining pairing days, then favors more flights and block time. Flying may come from other eligible pairings; completed flying stays in place.';
     panel.appendChild(searchNote);
-    d.route_home.forEach(opt => {
-      const row = document.createElement('div');
+    d.route_home.forEach((opt, routeIndex) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.setAttribute('aria-expanded', 'false');
       row.className = 'doc-row';
       row.style.cursor = 'pointer';
       const left = document.createElement('div');
@@ -11431,7 +15116,7 @@ function renderRecoveryStep(d){
       code.textContent = (opt.routing || []).join('-');
       const desc = document.createElement('div');
       desc.className = 'desc';
-      const bits = [opt.legs_count + (opt.legs_count === 1 ? ' leg' : ' legs'),
+      const bits = [(opt.ends_day - d.day_number + 1) + ' duty days', opt.legs_count + (opt.legs_count === 1 ? ' leg' : ' legs'),
                     opt.block.toFixed(1) + 'h block'];
       bits.push(opt.extra_days === 0
         ? ('home day ' + opt.ends_day)
@@ -11445,7 +15130,8 @@ function renderRecoveryStep(d){
       // The legs, folded away until this routing is the one being read.
       const detail = document.createElement('div');
       detail.className = 'rh-detail';
-      detail.hidden = true;
+      detail.hidden = routeIndex !== 0;
+      row.setAttribute('aria-expanded', String(routeIndex === 0));
       const wrap = document.createElement('div');
       wrap.style.cssText = 'padding:2px 14px 14px;';
       opt.legs.forEach(l => {
@@ -11463,7 +15149,10 @@ function renderRecoveryStep(d){
         pair.textContent = l.origin + '-' + l.destination;
         const tm = document.createElement('span');
         tm.style.color = 'var(--label)';
-        tm.textContent = l.dep_local + ' - ' + l.arr_local;
+        tm.textContent = l.dep_local + ' - ' + l.arr_local
+          + (l.cci_delay_minutes ? ' · Connection hold +' + l.cci_delay_minutes + ' min' : '')
+          + (l.turn_reduced ? ' · Reduced turn: 30 min' : '')
+          + ((l.source_pairings || []).length ? ' · From pairing ' + l.source_pairings.map(p => p.seq).join(', ') : '');
         line.appendChild(dy); line.appendChild(flt); line.appendChild(pair); line.appendChild(tm);
         wrap.appendChild(line);
       });
@@ -11471,7 +15160,7 @@ function renderRecoveryStep(d){
       btn.type = 'button';
       btn.className = 'docs-btn';
       btn.style.marginTop = '10px';
-      btn.textContent = 'Preview This Routing';
+      btn.textContent = 'Preview fresh pairing';
       btn.onclick = () => { _recPicks = opt.picks.slice(); loadRecoveryStep(); };
       wrap.appendChild(btn);
       detail.appendChild(wrap);
@@ -11480,20 +15169,17 @@ function renderRecoveryStep(d){
       row.onclick = () => {
         const open = !detail.hidden;
         panel.querySelectorAll('.rh-detail').forEach(x => { x.hidden = true; });
-        panel.querySelectorAll('.doc-row').forEach(x => { x.style.background = ''; });
-        if(!open){ detail.hidden = false; row.style.background = 'var(--bg)'; }
+        panel.querySelectorAll('button.doc-row').forEach(x => { x.style.background = ''; x.setAttribute('aria-expanded', 'false'); });
+        if(!open){ detail.hidden = false; row.style.background = 'var(--bg)'; row.setAttribute('aria-expanded', 'true'); }
       };
     });
     results.appendChild(panel);
   }
 
-  // Delaying the whole day at once. Sits above the per-leg cards because
-  // when it applies it is usually the answer — pushing one departure
-  // moves everything behind it, and tapping each one in turn to say "the
-  // same flight, later" is work the app can do.
+  // Preview all remaining published flying across duty days in one action.
   if(d.cascade){
     const c = d.cascade;
-    const panel = _recPanel('Continue Planned Flying',
+    const panel = _recPanel('Keep planned flights',
       'Every remaining leg at its next legal slot \u2014 same flights, later');
     c.legs.forEach(l => {
       const row = document.createElement('div');
@@ -11506,7 +15192,8 @@ function renderRecoveryStep(d){
       desc.className = 'desc';
       desc.textContent = l.dep_local + ' - ' + l.arr_local
         + (l.after_rest ? '   after rest' : '')
-        + (l.cci_delay_minutes ? ('   CCI +' + l.cci_delay_minutes + ' min') : '')
+        + (l.cci_delay_minutes ? ('   Connection hold +' + l.cci_delay_minutes + ' min') : '')
+        + (l.turn_reduced ? '   Reduced turn: 30 min' : '')
         + (l.instead_of ? ('   in place of ' + l.instead_of) : '');
       left.appendChild(code); left.appendChild(desc);
       row.appendChild(left);
@@ -11516,7 +15203,7 @@ function renderRecoveryStep(d){
       const stop = document.createElement('div');
       stop.style.cssText = 'padding:8px 14px 0;font-size:12px;color:var(--label);line-height:1.5;';
       stop.textContent = 'Covers ' + c.covers + ' of ' + c.of + ' remaining legs \u2014 '
-        + c.stopped_because + '. Pick the rest yourself below.';
+        + c.stopped_because + '. Preview these legs, then auto-build a route home or choose flights below.';
       panel.appendChild(stop);
     }
     const wrap = document.createElement('div');
@@ -11524,14 +15211,96 @@ function renderRecoveryStep(d){
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'docs-btn';
-    btn.textContent = 'Delay These ' + c.covers + ' Legs';
+    btn.textContent = c.covers === c.of ? 'Preview remaining pairing' : 'Preview ' + c.covers + ' Planned Legs';
     btn.onclick = () => { _recPicks = c.picks; loadRecoveryStep(); };
     wrap.appendChild(btn);
     panel.appendChild(wrap);
     results.appendChild(panel);
   }
 
-  // The leg the pairing gave you, answered first and on its own terms.
+  const manual = document.createElement('details');
+  manual.className = 'recovery-manual';
+  manual.open = !d.at_home && !(d.route_home && d.route_home.length) && !d.cascade;
+  const manualTitle = document.createElement('summary');
+  manualTitle.textContent = 'Choose flights yourself';
+  manual.appendChild(manualTitle);
+  results.appendChild(manual);
+  const controls = document.createElement('div');
+  controls.style.cssText = 'display:flex;gap:12px;flex-wrap:wrap;margin:0 2px 14px;';
+  const searchLabel = document.createElement('label'); searchLabel.htmlFor = 'rec-flight-search';
+  searchLabel.style.cssText = 'flex:1 1 180px;font-size:13px;color:var(--label);';
+  searchLabel.textContent = 'Search flights';
+  const search = document.createElement('input');
+  search.id = 'rec-flight-search'; search.type = 'search'; search.maxLength = 80;
+  search.placeholder = 'Flight, airport or city'; search.value = _recFlightSearch;
+  search.style.cssText = 'display:block;width:100%;box-sizing:border-box;min-height:44px;margin-top:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--value);font:inherit;';
+  search.oninput = () => {
+    _recFlightSearch = search.value; ++recoveryFlightRevision;
+    clearTimeout(recoveryFlightTimer); recoveryFlightTimer = setTimeout(loadRecoveryFlights, 350);
+  };
+  search.onkeydown = event => {
+    if(event.key === 'Enter'){ event.preventDefault(); clearTimeout(recoveryFlightTimer); loadRecoveryFlights(); }
+  };
+  searchLabel.appendChild(search); controls.appendChild(searchLabel);
+  const sortLabel = document.createElement('label'); sortLabel.htmlFor = 'rec-flight-sort';
+  sortLabel.textContent = 'Sort by'; sortLabel.style.cssText = 'flex:0 1 190px;font-size:13px;color:var(--label);';
+  const sort = document.createElement('select'); sort.id = 'rec-flight-sort';
+  sort.style.cssText = search.style.cssText;
+  for(const [value,text] of [['departure','Soonest departure'],['clock','Departure clock time'],['flight','Flight number'],['destination','Destination'],['block','Block time']]){
+    const option = document.createElement('option'); option.value = value; option.textContent = text; sort.appendChild(option);
+  }
+  sort.value = _recFlightSort;
+  sort.onchange = () => { _recFlightSort = sort.value; clearTimeout(recoveryFlightTimer); loadRecoveryFlights(); };
+  sortLabel.appendChild(sort); controls.appendChild(sortLabel); manual.appendChild(controls);
+  const flightStatus = document.createElement('p'); flightStatus.id = 'rec-flight-status';
+  flightStatus.className = 'recovery-context-note'; flightStatus.setAttribute('role','status'); manual.appendChild(flightStatus);
+  const choices = document.createElement('div'); choices.id = 'rec-flight-choices'; manual.appendChild(choices);
+  renderRecoveryFlightChoices(d, choices);
+}
+
+async function loadRecoveryFlights(){
+  if(!_recStep) return;
+  const revision = recoveryRevision, flightRevision = ++recoveryFlightRevision;
+  const status = document.getElementById('rec-flight-status');
+  if(!status) return;
+  status.textContent = 'Finding flights…';
+  try {
+    const response = await fetch('/pbs/sequences/' + encodeURIComponent(_recSeq.seq) + '/recover-step', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({duty_day:_recDay, leg_index:_recLegIndex, kind:_recKind,
+        at:_recAt, station:_recStation, picks:_recPicks, include:_recInclude,
+        flight_search:_recFlightSearch, flight_sort:_recFlightSort, options_only:true}),
+    });
+    const data = await readJson(response);
+    if(revision !== recoveryRevision || flightRevision !== recoveryFlightRevision) return;
+    if(!response.ok) throw new Error(data.error || 'Could not search flights');
+    _recStep.options = data.options;
+    renderRecoveryFlightChoices(_recStep, document.getElementById('rec-flight-choices'));
+    status.textContent = '';
+  } catch(error){
+    if(revision === recoveryRevision && flightRevision === recoveryFlightRevision) status.textContent = error.message;
+  }
+}
+
+function appendRecoveryFlightChoices(panel, options, afterRest){
+  const long = options.filter(option => (option.cci_delay_minutes || 0) > 180);
+  const normal = options.filter(option => (option.cci_delay_minutes || 0) <= 180);
+  const append = (target, option) => target.appendChild(_recOptionRow(option, '',
+    () => pickRecoveryStep(option.index, afterRest, option.cci_delay_minutes || 0)));
+  normal.forEach(option => append(panel, option));
+  if(long.length){
+    const disclosure = document.createElement('details');
+    disclosure.className = 'recovery-manual';
+    const title = document.createElement('summary');
+    title.textContent = 'Holds over 3 hours · ' + long.length + (long.length === 1 ? ' flight' : ' flights');
+    disclosure.appendChild(title);
+    long.forEach(option => append(disclosure, option));
+    panel.appendChild(disclosure);
+  }
+}
+
+function renderRecoveryFlightChoices(d, manual){
+  manual.innerHTML = '';
   const pl = d.options.planned;
   if(pl){
     const panel = _recPanel('Next Planned Flight', '');
@@ -11548,7 +15317,7 @@ function renderRecoveryStep(d){
       panel.appendChild(why);
       if(pl.delayed){
         panel.appendChild(_recOptionRow(pl.delayed, 'delay',
-          () => pickRecoveryStep(pl.index, pl.delayed.after_rest)));
+          () => pickRecoveryStep(pl.index, pl.delayed.after_rest, pl.delayed.cci_delay_minutes || 0)));
       } else {
         const none = document.createElement('div');
         none.style.cssText = 'padding:0 14px 12px;font-size:12.5px;color:var(--label);';
@@ -11556,39 +15325,43 @@ function renderRecoveryStep(d){
         panel.appendChild(none);
       }
     }
-    results.appendChild(panel);
+    manual.appendChild(panel);
   }
 
   const same = d.options.same_day || [];
+  if((d.options.same_day_total || 0) > same.length || (d.options.after_rest_total || 0) > (d.options.after_rest || []).length){
+    const limit = document.createElement('p'); limit.className = 'recovery-context-note';
+    limit.textContent = 'Showing up to 100 flights per duty choice. Search to narrow the full timetable.';
+    manual.appendChild(limit);
+  }
   if(same.length){
-    const panel = _recPanel('Reassign \u2014 Same Duty Day (' + same.length + ')',
-                            'Keeps today going, from ' + d.station);
-    same.forEach(o => panel.appendChild(_recOptionRow(o, '',
-      () => pickRecoveryStep(o.index, false))));
-    results.appendChild(panel);
+    const panel = _recPanel((d.legs_today ? 'Continue current duty day' : 'Start duty day') + ' · ' + same.length + ' flights',
+                            'Departing from ' + d.station + '. Options fit the current FDP limit.');
+    appendRecoveryFlightChoices(panel, same, false);
+    manual.appendChild(panel);
   }
 
   const rest = d.options.after_rest || [];
   if(rest.length){
-    const panel = _recPanel('Reassign \u2014 After Rest (' + rest.length + ')',
-                            'Ends the day here and reports fresh at ' + d.station);
-    rest.forEach(o => panel.appendChild(_recOptionRow(o, '',
-      () => pickRecoveryStep(o.index, true))));
-    results.appendChild(panel);
+    const panel = _recPanel('Start a new duty day · ' + rest.length + ' flights',
+                            'Minimum rest is protected. Flights can be held up to 180 minutes to complete rest before the next report.');
+    appendRecoveryFlightChoices(panel, rest, true);
+    manual.appendChild(panel);
   }
 
   if(!pl && !same.length && !rest.length){
     const none = document.createElement('p');
     none.className = 'placeholder-note';
     none.style.padding = '14px';
-    none.textContent = 'Nothing can legally be flown from ' + d.station + ' from ' + d.avail_local + '.';
-    results.appendChild(none);
+    none.textContent = _recFlightSearch ? 'No matching flights. Try another flight, airport or city.' : 'No flights are available from ' + d.station + ' from ' + d.avail_local + '.';
+    manual.appendChild(none);
   }
 }
 
 function pickRecoveryStep(index, afterRest, cciDelayMinutes=0){
   _recPicks.push({index: index, after_rest: !!afterRest,
                   cci_delay_minutes: cciDelayMinutes || 0});
+  _recFlightSearch = '';
   loadRecoveryStep();
 }
 
@@ -11608,7 +15381,7 @@ async function acceptRecoverySteps(){
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         duty_day: _recDay, leg_index: _recLegIndex, kind: _recKind,
-        at: _recAt, station: _recStation, tier: 'manual', picks: _recPicks,
+        at: _recAt, station: _recStation, tier: 'manual', picks: _recPicks, include:_recInclude,
       }),
     });
     const d = await readJson(r);
@@ -11621,7 +15394,9 @@ async function acceptRecoverySteps(){
     recoveryAccepting = false;
     form.inert = false;
     const acceptedRevision = recoveryRevision;
-    setTimeout(() => { if(recoveryRevision === acceptedRevision) closeRecovery(); }, 1400);
+    setTimeout(() => {
+      if(recoveryRevision === acceptedRevision) window.location.href = '/schedule';
+    }, 1400);
   } catch(e){
     btn.disabled = false;
     btn.textContent = 'Accept Reassignment';
@@ -11752,6 +15527,8 @@ const DOC_CODE_TO_KIND = {
   'FIL': ['fil', 'Flight Details – Local'], 'WBD': ['wb', 'Weight & Balance Data'],
   'AL*': ['notams', 'NOTAMs'], 'FR': ['field_report', 'Field Reports'],
   'WX*': ['weather', 'Winds & Weather'],
+  'LOADPLAN': ['loadplan', 'Loadsheet & Loadplan'],
+  'CZR': ['cabin_zone', 'Cabin Zone Report'],
 };
 // Admin stats — crew roster, activity, and per-document acknowledgement
 // compliance. Admin-only; the entry point in Settings stays hidden for
@@ -12036,7 +15813,6 @@ async function viewCompanyDoc(docId){
   document.getElementById('pdf-ffd-banner').style.display = 'none';
   // Read-in-app only: no Download, Print or Share, and deliberately no blob
   // URL minted either, since that would leave a downloadable handle to it.
-  if(_pdfObjectUrl){ URL.revokeObjectURL(_pdfObjectUrl); _pdfObjectUrl = null; }
   _setPdfActions(false);
   paintCompanyDocAckBar();
   try {
@@ -12405,7 +16181,8 @@ function renderWeather(stations){
   // was never added to the old list — so tapping Messages on Home silently
   // landed on Overview instead, which read as the release messages not
   // working at all.
-  if(view && view !== 'overview' && document.getElementById(view + '-view')) showView(view);
+  if(view === 'motlog') showMotLog();
+  else if(view && view !== 'overview' && document.getElementById(view + '-view')) showView(view);
   else initOverviewPills();
   paintReleaseState();
   // Reopen whatever documents were open last time, or seed from Saved Docs.
@@ -12424,6 +16201,12 @@ function renderWeather(stations){
 </script>
 </body>
 </html>"""
+
+
+# HI117 flight log uses existing ownership, CSRF and OOOI correction workflows.
+from flight_log import register as register_flight_log
+register_flight_log(app, db, Leg, _history_oooi,
+    lambda station: (_AIRPORT_TZ.get(_airport_icao(station)) or {}).get("tz"))
 
 
 if __name__ == "__main__":

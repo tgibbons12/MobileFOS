@@ -43,6 +43,12 @@ def init_security(app):
 
     @app.before_request
     def protect_mutations():
+        # Bearer-only, flight-scoped API performs its own authentication. Cookie
+        # sessions cannot authorize it; all other mutations retain CSRF checks.
+        if request.endpoint in ('aircraft_exchange.exchange','aircraft_exchange.device') and request.headers.get('Authorization','').startswith('Bearer '):
+            return None
+        if request.endpoint == 'aircraft_exchange.login_token' and request.is_json:
+            return None # Single-use code + PKCE are validated in the route.
         if request.method in {"GET", "HEAD", "OPTIONS"}:
             return None
         expected = session.get("csrf_token", "")
@@ -50,6 +56,25 @@ def init_security(app):
         if not expected or not supplied or not hmac.compare_digest(expected.encode(), supplied.encode()):
             return jsonify(error="Your session changed or expired. Reload the page and try again."), 403
         return None
+
+    @app.get("/csrf-token")
+    def csrf_token():
+        """The current session's token, so an open page can refresh its own.
+
+        A page captures its token once at load. Sessions are re-created
+        underneath it — most often when the session cookie lapses and the
+        remember-me cookie re-authenticates, which mints a NEW token — and
+        every mutation from that page then failed with "Your session changed
+        or expired" until the pilot reloaded by hand. Letting the page fetch
+        the live token turns that into a retry nobody sees.
+
+        Readable same-origin only: no CORS headers are set anywhere in this
+        app, so other origins can issue the request but cannot read the reply.
+        """
+        token = session.setdefault("csrf_token", secrets.token_hex(32))
+        response = jsonify(token=token)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.after_request
     def add_page_token(response):

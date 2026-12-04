@@ -269,3 +269,9 @@ class DocumentAck(db.Model):
     __table_args__ = (
         db.UniqueConstraint("document_id", "user_id", name="uq_ack_doc_user"),
     )
+
+
+class ScheduleWorkbook(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    digest = db.Column(db.String(64), nullable=False)
+    contents = db.Column(db.LargeBinary, nullable=False)

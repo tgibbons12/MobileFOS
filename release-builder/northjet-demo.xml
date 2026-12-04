@@ -1,0 +1,20 @@
+<OFP>
+  <params><units>lbs</units><request_id>LOCAL-DEMO-001</request_id><time_generated>1793440800</time_generated></params>
+  <general><flight_number>NJT101-1</flight_number><route>DCT BNA DCT MEI DCT AEX DCT</route><initial_altitude>43000</initial_altitude><route_distance>650</route_distance></general>
+  <times><sched_out>1793448000</sched_out><est_time_enroute>6600</est_time_enroute></times>
+  <aircraft><reg>N100NJ</reg><icaocode>C25C</icaocode></aircraft>
+  <origin><icao_code>KBNA</icao_code></origin><destination><icao_code>KCXO</icao_code></destination><alternate><icao_code>KDAL</icao_code></alternate>
+  <crew><cpt>Sample Captain</cpt><fo>Sample First Officer</fo><dx>LOCAL DEMO</dx></crew>
+  <weights><pax_count>4</pax_count><oew>10500</oew><payload>900</payload><est_zfw>11400</est_zfw><est_ramp>16400</est_ramp><est_tow>16200</est_tow><est_ldw>13600</est_ldw></weights>
+  <fuel><plan_ramp>5000</plan_ramp><taxi>200</taxi><enroute_burn>2600</enroute_burn><alternate_burn>700</alternate_burn><reserve>900</reserve><contingency>0</contingency><extra>600</extra><min_takeoff>4200</min_takeoff></fuel>
+  <northjet><regulation>Part 91</regulation><operation>IFR</operation><flight_type>Private</flight_type><operational_control>North Jet - sample only</operational_control><departure_fbo>Sample FBO</departure_fbo><destination_fbo>Sample FBO</destination_fbo><adults>4</adults><children>0</children><infants>0</infants><remarks>SYNTHETIC LAYOUT DATA. Not aircraft planning data. Limits, CG, station arms and moments intentionally omitted.</remarks><loading>
+    <item><station>Seat 1 - sample</station><weight>190</weight></item><item><station>Seat 2 - sample</station><weight>190</weight></item><item><station>Seat 3 - sample</station><weight>190</weight></item><item><station>Seat 4 - sample</station><weight>190</weight></item><item><station>Baggage - sample</station><weight>140</weight></item>
+  </loading></northjet>
+  <navlog>
+    <fix><ident>KBNA</ident><altitude_feet>599</altitude_feet><distance>0</distance><time_total>0</time_total><fuel_plan_onboard>4800</fuel_plan_onboard></fix>
+    <fix><ident>BNA</ident><altitude_feet>12000</altitude_feet><distance>25</distance><track_true>220</track_true><wind_dir>270</wind_dir><wind_spd>20</wind_spd><time_total>480</time_total><fuel_plan_onboard>4400</fuel_plan_onboard></fix>
+    <fix><ident>MEI</ident><altitude_feet>43000</altitude_feet><distance>265</distance><track_true>225</track_true><wind_dir>270</wind_dir><wind_spd>35</wind_spd><time_total>3000</time_total><fuel_plan_onboard>3500</fuel_plan_onboard></fix>
+    <fix><ident>AEX</ident><altitude_feet>43000</altitude_feet><distance>200</distance><track_true>245</track_true><wind_dir>260</wind_dir><wind_spd>30</wind_spd><time_total>5100</time_total><fuel_plan_onboard>2700</fuel_plan_onboard></fix>
+    <fix><ident>KCXO</ident><altitude_feet>245</altitude_feet><distance>160</distance><track_true>240</track_true><wind_dir>250</wind_dir><wind_spd>15</wind_spd><time_total>6600</time_total><fuel_plan_onboard>2200</fuel_plan_onboard></fix>
+  </navlog>
+</OFP>

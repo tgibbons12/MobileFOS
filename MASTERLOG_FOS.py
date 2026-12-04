@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from pdf_text_layout import prepare_pdf_lines, minimum_block_lines
 import io
 from PIL import Image
 from reportlab.lib.utils import ImageReader
@@ -86,7 +87,7 @@ LOG = logging.getLogger(__name__)
 
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter, A4
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFont, TTFError
 from reportlab.pdfbase import pdfmetrics
 import subprocess
 from SPEEDOTHER import get_speed_other
@@ -200,6 +201,15 @@ CONFIG_FILE = "config.json"
 global_acdata = {}
 
 _cached_font_choice = None
+_BUNDLED_COURIER_NEW = os.path.join(
+    os.path.dirname(__file__), "assets", "fonts", "CourierNew-Regular.ttf"
+)
+_RAILPACK_COURIER_NEW = os.path.join(os.path.dirname(_BUNDLED_COURIER_NEW), "cour.ttf")
+_FLIGHT_PLAN_ERROR = "Error generating flight plan:"
+
+
+class FlightPlanError(RuntimeError):
+    """The source flight plan could not be rendered."""
 
 # ── Default font candidates (name → list of search paths) ─────────────────────
 _DEFAULT_FONT_CANDIDATES = {
@@ -207,6 +217,7 @@ _DEFAULT_FONT_CANDIDATES = {
         "/System/Library/Fonts/Supplemental/Courier New.ttf",
         "/Library/Fonts/Courier New.ttf",
         "C:/Windows/Fonts/cour.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/cour.ttf",
         "/usr/share/fonts/truetype/msttcorefonts/Courier_New.ttf",
     ],
     "Menlo": [
@@ -272,16 +283,41 @@ def _discover_fonts():
 def ask_font_selection():
     """
     Font selection, taken from the config rather than prompted for:
-    1=Courier Normal, 2=Menlo, 3=Courier New, 4=Rainbow Comic Sans.
+    1=Courier New Regular, 2=Menlo, 3=custom Courier New, 4=Rainbow Comic Sans.
 
     The picker dialog was removed — set "font" in the config file to change it.
-    Defaults to "1" (Courier Normal). Cached for the session.
+    Defaults to "1" (Courier New Regular). Cached for the session.
     """
     global _cached_font_choice
     if _cached_font_choice is not None:
         return _cached_font_choice
     _cached_font_choice = str(_load_config().get("font", "1")).strip() or "1"
     return _cached_font_choice
+
+
+def _fos_default_font():
+    """Prefer the 600-unit Courier New face used in the training guide."""
+    candidates = [
+        os.environ.get("FOS_COURIER_NEW_PATH"),
+        _RAILPACK_COURIER_NEW,
+        *_DEFAULT_FONT_CANDIDATES["Courier New"],
+        _BUNDLED_COURIER_NEW,
+    ]
+    for path in candidates:
+        if not path or not os.path.isfile(path):
+            continue
+        bundled = path == _BUNDLED_COURIER_NEW
+        name = "FOSBundledCourierNew" if bundled else "FOSCourierNew"
+        try:
+            font = TTFont(name, path)
+        except (OSError, ValueError, TTFError):
+            continue
+        reference_font = font.face.name == b"CourierNewPSMT"
+        if not bundled and not reference_font:
+            continue
+        pdfmetrics.registerFont(font)
+        return font.fontName, reference_font
+    return "Courier", False
 
 import os
 import io
@@ -938,6 +974,8 @@ def save_as_pdf(filename, content):
     else:
         lines = str(content).split('\n')
     
+    lines = prepare_pdf_lines(lines)
+
     if not lines:
         print("WARNING: No lines to write after processing")
         return
@@ -961,16 +999,19 @@ def save_as_pdf(filename, content):
         _RAINBOW_MODE = (user_choice == "4")
         _SEMI_BOLD_MODE_FONT = False  # kept for draw logic compatibility
 
+        font_name = None
         if user_choice == "2":
             user_font_path = "/System/Library/Fonts/Menlo.ttc"
         elif user_choice == "3":
             user_font_path = "/Users/tobygibbons/Library/Fonts/couriernew.ttf"
         elif user_choice == "4":
             user_font_path = "/System/Library/Fonts/Supplemental/Comic Sans MS.ttf"
-        else:  # "1" Courier Normal
-            user_font_path = "/Users/tobygibbons/Library/Fonts/CourierPrime-Regular.ttf"
+        else:
+            font_name, reference_font = _fos_default_font()
+            if reference_font:
+                font_size = 10
+            user_font_path = None
 
-        font_name = None
         if user_font_path and os.path.exists(user_font_path):
             try:
                 pdfmetrics.registerFont(TTFont("CustomFont", user_font_path))
@@ -980,9 +1021,10 @@ def save_as_pdf(filename, content):
 
         if not font_name:
             fallback_paths = [
-                "/Library/Fonts/Courier Prime.ttf",
+                os.path.join(os.path.dirname(__file__), "assets", "fonts", "CourierNew-Regular.ttf"),
                 "/System/Library/Fonts/Supplemental/Courier New.ttf",
                 "/Library/Fonts/Courier New.ttf",
+                "/Library/Fonts/Courier Prime.ttf",
                 "/System/Library/Fonts/Courier.dfont",
                 "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"
             ]
@@ -1001,7 +1043,7 @@ def save_as_pdf(filename, content):
         # Register Courier Prime for NOTAM/weather sections if non-courier font selected
         _COURIER_PRIME_PATH = "/Users/tobygibbons/Library/Fonts/CourierPrime-Regular.ttf"
         _notam_font = font_name  # default: same as body
-        _courier_fonts = {"Courier", "Courier-Bold", "FallbackFont"}
+        _courier_fonts = {"Courier", "Courier-Bold", "FOSCourierNew", "FOSBundledCourierNew", "FallbackFont"}
         if font_name not in _courier_fonts and os.path.exists(_COURIER_PRIME_PATH):
             try:
                 pdfmetrics.registerFont(TTFont("CourierPrimeNotam", _COURIER_PRIME_PATH))
@@ -1017,6 +1059,7 @@ def save_as_pdf(filename, content):
         lines_written = 0
         i = 0
         current_orientation = "portrait"
+        in_text_notams = False
 
         def is_section_header(line):
             """Check if line is a section header (contains ***)."""
@@ -1051,28 +1094,23 @@ def save_as_pdf(filename, content):
 
         while i < len(lines):
             line = lines[i]
-
-            # ── NOTAM section: landscape two-column coloured layout ────────────
-            if "[NOTAM_START]" in str(line):
-                notam_lines = []
+            # Empty spacing at a page edge is not a new page of content.
+            if not str(line).strip() and (y >= height - page_margin or y - line_height < page_margin):
                 i += 1
-                while i < len(lines) and "[NOTAM_END]" not in str(lines[i]):
-                    notam_lines.append(lines[i])
-                    i += 1
-                i += 1  # skip [NOTAM_END]
-                notam_text = "\n".join(notam_lines)
-                # Only close portrait page if content was drawn on it
-                if y < height - page_margin:
-                    c.showPage()
-                _draw_notam_section(c, notam_text, _notam_font, font_size=8)
-                # _draw_notam_section ends with its own showPage()
-                width, height = letter
-                current_orientation = "portrait"
-                c.setPageSize(letter)
-                c.setFont(font_name, font_size)
-                y = height - page_margin
-                page_count += 1
                 continue
+
+            # FOS predates the FlightKeys landscape NOTAM cards. Keep its
+            # weather/NOTAM blocks in the original continuous portrait text.
+            if "[NOTAM_START]" in str(line):
+                in_text_notams = True
+                i += 1
+                continue
+            if "[NOTAM_END]" in str(line):
+                in_text_notams = False
+                i += 1
+                continue
+            if in_text_notams:
+                line = str(line).replace("═", "=")
 
             # ── Pre-rendered PDF blob (e.g. ETOPS / Oceanic pages) ────────────
             if str(line).startswith("[PDF_BLOB:"):
@@ -1236,6 +1274,8 @@ def save_as_pdf(filename, content):
                 if block_size < 3:  # Small block, try to keep together
                     lines_needed = max(lines_needed, block_size)
             
+            # Keep column headings with their first data row.
+            lines_needed = max(lines_needed, minimum_block_lines(line))
             # Calculate space needed
             space_needed = lines_needed * line_height
             
@@ -1641,6 +1681,11 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
         sched_enroute_time_sec = int(get_text("times/sched_time_enroute", "0")) % 86400
 
         # Time formatting - ADD ERROR HANDLING
+        from release_schedule import published_timing
+        _published = published_timing(root)
+        sched_out_sec, sched_in_sec = _published['out'], _published['into']
+        sched_block_sec, sched_enroute_time_sec = _published['block'], _published['air']
+
         def safe_format_time_elapsed(seconds):
             """Safely format time elapsed, handling None/invalid values."""
             try:
@@ -1789,8 +1834,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
                 print(f"INFO: {key} is an integer: {value}")
         
         # Additional OFP data from SimBrief (using dictionary structure)
-        aircraft_reg = get_text("aircraft/reg", "N/A")
-        fin = get_text("aircraft/fin", "N/A")
+        aircraft_reg = (root.findtext("aircraft/reg") or "").strip() or "N/A"
+        fin = (root.findtext("aircraft/fin") or "").strip() or "N/A"
         aircraft_type = get_text("aircraft/name", "N/A")
         cost_index = get_text("general/costindex", "N/A")
         passengers = get_text("general/passengers", "N/A")
@@ -1958,7 +2003,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
         except Exception:
             _dep_day_f = ""
         _flt_f = f"{icao_airline}{flight_number}" + (f"/{_dep_day_f}" if _dep_day_f else "")
-        howgozit += ("- IFR " + f"{_flt_f:<10}" + f"{fin + '/' + aircraft_reg:<11}"
+        aircraft_id = f"{fin}/{aircraft_reg}"
+        howgozit += ("- IFR " + f"{_flt_f:<10}" + f"{aircraft_id:<11}"
                      + f"{origin_iata:<4}" + f"{destination_iata:<4}"
                      + f"ALTN {altn_iata}\n")
         howgozit += (f"  MIN T/O FUEL {int(float(min_takeoff or 0)):<6}"
@@ -2351,34 +2397,17 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             actual_off_fmt = est_off_fmt.replace(":", "").replace("Z", "")
 
         # Function to convert UTC time to local time
-        def convert_to_local_time(utc_time_str, timezone_offset):
-            """
-            Convert UTC time (HHMMZ format) to local time with timezone offset
-            timezone_offset: hours difference from UTC (e.g., -4, -5)
-            """
-            # Extract hours and minutes from HHMMZ format
-            if utc_time_str.endswith('Z'):
-                utc_time_str = utc_time_str[:-1]  # Remove Z
-            
-            hours = int(utc_time_str[:2])
-            minutes = int(utc_time_str[2:])
-            
-            # Add timezone offset
-            local_hours = (hours + timezone_offset) % 24
-            if local_hours < 0:
-                local_hours += 24
-            
-            return f"{local_hours:02d}{minutes:02d}"
+        from release_schedule import local_clock as convert_to_local_time
 
         # Get timezone offsets (these would come from your flight data)
         orig_timezone = get_text('times/orig_timezone')  # e.g., -4
         dest_timezone = get_text('times/dest_timezone')  # e.g., -5
 
         # Convert times to local
-        sched_out_local = convert_to_local_time(sched_out_fmt, int(orig_timezone))
-        sched_in_local = convert_to_local_time(sched_in_fmt, int(dest_timezone))
-        est_out_local = convert_to_local_time(est_out_hhmm, int(orig_timezone))
-        est_in_local = convert_to_local_time(est_in_fmt, int(dest_timezone))
+        sched_out_local = convert_to_local_time(sched_out_fmt, orig_timezone)
+        sched_in_local = convert_to_local_time(sched_in_fmt, dest_timezone)
+        est_out_local = convert_to_local_time(est_out_hhmm, orig_timezone)
+        est_in_local = convert_to_local_time(est_in_fmt, dest_timezone)
 
         # BUILD THE ON TIME ANALYSIS SECTION ONLY ONCE - PUT THIS AT THE END
         # Make sure this is the ONLY place where you build this section
@@ -2967,7 +2996,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             print("DEBUG: Could not access basic flight info variables")
         
         # Return a safe tuple with error message
-        error_message = f"Error generating flight plan: {e}"
+        error_message = f"{_FLIGHT_PLAN_ERROR} {e}"
         return error_message, {}, [], False, []
 
 
@@ -3790,28 +3819,13 @@ def _build_etops_oceanic_pdf(root):
     from reportlab.lib.pagesizes import letter
     from reportlab.lib import colors
     from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
 
     PW, PH = letter          # 612 x 792 pts
     LM = 50; RM = 50; TM = 55; BM = 45
     CW = PW - LM - RM        # 512 pts content width
 
     # ── Font ─────────────────────────────────────────────────────────────────
-    _MONO_PATHS = [
-        "/Users/tobygibbons/Library/Fonts/CourierPrime-Regular.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New.ttf",
-        "/Library/Fonts/Courier New.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-    ]
-    _mono = "Courier"
-    for _p in _MONO_PATHS:
-        if os.path.exists(_p):
-            try:
-                pdfmetrics.registerFont(TTFont("_EtopsMono", _p))
-                _mono = "_EtopsMono"
-            except Exception:
-                pass
-            break
+    _mono, _ = _fos_default_font()
     _bold = "Courier-Bold"   # always available
 
     buf = io.BytesIO()
@@ -5996,6 +6010,9 @@ def generate_enhanced_howgozit(user_id, output_path=None):
             print(f"ERROR: Failed to unpack result: {e}")
             return None
 
+        if isinstance(raw_howgozit, str) and raw_howgozit.startswith(_FLIGHT_PLAN_ERROR):
+            raise FlightPlanError(raw_howgozit)
+
         # --- Normalize HOWGOZIT string ---
         if isinstance(raw_howgozit, list):
             howgozit_text = "\n".join(str(line) for line in raw_howgozit)
@@ -6087,6 +6104,8 @@ def generate_enhanced_howgozit(user_id, output_path=None):
         # --- Return full parsed content ---
         return howgozit_text, flight_info, valid_runways, anti_ice_on, runway_lines
 
+    except FlightPlanError:
+        raise
     except Exception as e:
         print(f"Error in generate_enhanced_howgozit: {e}")
         traceback.print_exc()

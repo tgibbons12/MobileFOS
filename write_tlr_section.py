@@ -293,6 +293,11 @@ def write_takeoff_performance_string(flight_info, valid_runways, anti_ice_on,
     
     Weights/fuel are divided by 1000 with 1 decimal, flex temp gets C, ALT gets ft.
     """
+    if str(icao_code).upper() in ('B738', 'B38M'):
+        from write_tps_section import write_takeoff_performance_string as shared_tps
+        return shared_tps(flight_info, valid_runways, anti_ice_on, runway_lines,
+                          airport_altitudes=airport_altitudes, max_elevation=max_elevation,
+                          icao_code=icao_code, xml_root=xml_root)
     try:
         # Aircraft UI name mapping - add registrations here
         AIRCRAFT_UI_NAMES = {
@@ -807,7 +812,7 @@ def write_takeoff_performance_string(flight_info, valid_runways, anti_ice_on,
                 else:
                     if at_numeric is not None and effective_thrust is not None:
                         reduced_n1_data = get_reduced_thrust_n1(
-                            icaocode, effective_thrust, int(at_numeric), alt_val
+                            icaocode, effective_thrust, int(at_numeric), alt_val, oat=temp
                         )
                         if reduced_n1_data and 'n1' in reduced_n1_data:
                             thr_display = str(reduced_n1_data['n1'])

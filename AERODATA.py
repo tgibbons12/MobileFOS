@@ -2174,7 +2174,7 @@ class AppWindow:
                 reduced_n1 = n1_pack_on; reduced_n1_valid = False
                 if not sfp_bump and flex_raw and str(flex_raw).strip() not in ['', 'XX', 'XXX']:
                     try:
-                        rnd = get_reduced_thrust_n1(icaocode, effective_thrust, int(flex_raw), alt_val)
+                        rnd = get_reduced_thrust_n1(icaocode, effective_thrust, int(flex_raw), alt_val, oat=temp)
                         if rnd and 'n1' in rnd: reduced_n1 = rnd['n1']; reduced_n1_valid = True
                     except: pass
                 n1_display = str(reduced_n1) if reduced_n1_valid else str(n1_pack_on)
@@ -2322,7 +2322,7 @@ class AppWindow:
                 if not sfp_bump and flex_raw and str(flex_raw).strip() not in ['', 'XX', 'XXX']:
                     try:
                         ft_int = int(flex_raw)
-                        rnd = get_reduced_thrust_n1(icaocode, effective_thrust, ft_int, alt_val)
+                        rnd = get_reduced_thrust_n1(icaocode, effective_thrust, ft_int, alt_val, oat=temp)
                         if rnd and 'n1' in rnd: reduced_n1 = rnd['n1']; reduced_n1_valid = True
                     except: pass
                 n1_display = str(reduced_n1) if reduced_n1_valid else str(n1_pack_on)

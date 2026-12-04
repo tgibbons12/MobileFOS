@@ -8,8 +8,7 @@ Ported near-verbatim: Rules, US_DOM/PRECLEAR, Airports, table_a/table_b,
 mct_after_arrival/max_sit_at, COL, _hhmm, expand_fleets, Search, walk, verify,
 legs_per_day, shape_ok. The CLI (argparse/main/render/fmt/CSV output) is
 dropped — this module is imported, never run directly. load_legs is adapted
-to read the checked-in CSV export of the route network (data/route_network.csv)
-via stdlib csv instead of openpyxl reading a live workbook, and raises
+to read saved values from NAC SMART ROUTES.xlsx directly, and raises
 ValueError instead of calling sys.exit() (that's a CLI-only pattern, not
 valid inside a request handler).
 
@@ -20,7 +19,6 @@ departure silently breaks connections across timezones.
 """
 from __future__ import annotations
 
-import csv
 import json
 import logging
 import os
@@ -28,11 +26,12 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+from schedule_source import MASTER_SCHEDULE_PATH, schedule_rows, schedule_version
 
 LOG = logging.getLogger(__name__)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROUTE_CSV_PATH = os.path.join(HERE, "data", "route_network.csv")
+ROUTE_CSV_PATH = os.path.join(HERE, "data", "route_network.csv")  # explicit legacy imports only
 AIRPORTS_JSON_PATH = os.path.join(HERE, "data", "airports.json")
 DEFAULT_FLEET = "320"
 DEFAULT_OPR = "NAC"
@@ -140,8 +139,18 @@ def max_sit_at(ap, stn):
 # ── timetable ───────────────────────────────────────────────────────────────
 COL = dict(
     REGION=0, FLEET=1, AC=2, FLT_OB=3, FLT_IB=4, ORIG=5, DEST=6,
+    DEST_RET=7, ORIG_RET=8,
     DEP_OB=9, ARR_OB=10, BLK_OB=11, DEP_IB=12, ARR_IB=13, BLK_IB=14, OPR=15,
 )
+
+
+def timetable_endpoints(row):
+    """Use explicit second-leg endpoints, with a reverse-leg fallback for blanks."""
+    origin = row[COL["ORIG"]].strip().upper()
+    destination = row[COL["DEST"]].strip().upper()
+    next_origin = row[COL["DEST_RET"]].strip().upper() or destination
+    next_destination = row[COL["ORIG_RET"]].strip().upper() or origin
+    return (origin, destination), (next_origin, next_destination)
 
 
 def _hhmm(x):
@@ -169,61 +178,78 @@ def expand_fleets(spec, legs_fleets):
     return out
 
 
-def load_legs_csv(csv_path, ap, fleets, opr=None, region=None):
-    """Same shape as the original load_legs (openpyxl -> Smart Routes sheet),
-    reading data/route_network.csv (a pre-exported, column-compatible copy)
-    via stdlib csv instead. Each row is one round-trip route; fans out into
-    two directional legs (outbound + inbound)."""
+def published_arrival_utc(dep_utc, arrival_local, destination_offset):
+    """Keep the master arrival clock, anchoring it after departure in UTC."""
+    arrival = arrival_local - destination_offset
+    while arrival <= dep_utc:
+        arrival += 24
+    return arrival
+
+
+def arrival_at_departure(leg, departure):
+    """Move an existing timetable occurrence by whole days; never rebuild it
+    from block. Block remains the published flight-time/credit quantity."""
+    return leg['arr'] + (departure - leg['dep'])
+
+
+def load_legs(schedule_path, ap, fleets, opr=None, region=None):
+    """Read published local clocks and block credit without rebuilding arrivals."""
     legs, skipped = [], defaultdict(int)
     want_r = region.strip().upper() if region else None
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if header is None:
-            raise ValueError(f"empty route network file: {csv_path}")
-        for r in reader:
-            if not r or len(r) <= COL["OPR"]:
+    for r in schedule_rows(schedule_path):
+        if not r or len(r) <= COL["OPR"]:
+            continue
+        fl = (r[COL["FLEET"]] or "").strip().upper()
+        op = (r[COL["OPR"]] or "").strip().upper()
+        reg = (r[COL["REGION"]] or "").strip()
+        ac = (r[COL["AC"]] or "").strip().upper()
+        (o, d), (next_origin, next_destination) = timetable_endpoints(r)
+        if not o or not d:
+            continue
+        if fl not in fleets:
+            continue
+        if opr and op != opr.upper():
+            continue
+        if want_r and reg.upper() != want_r:
+            continue
+        for fn, dep, arr, blk, a, b in (
+            (r[COL["FLT_OB"]], r[COL["DEP_OB"]], r[COL["ARR_OB"]], r[COL["BLK_OB"]], o, d),
+            (r[COL["FLT_IB"]], r[COL["DEP_IB"]], r[COL["ARR_IB"]], r[COL["BLK_IB"]], next_origin, next_destination),
+        ):
+            # Workbook planning rows may have flight numbers before any schedule.
+            # They are not operating choices; do not let one block the whole fleet.
+            if not any(str(value or "").strip() for value in (dep, arr, blk)):
+                LOG.warning("Skipping unscheduled flight %s %s-%s", fn, a, b)
                 continue
-            fl = (r[COL["FLEET"]] or "").strip().upper()
-            op = (r[COL["OPR"]] or "").strip().upper()
-            reg = (r[COL["REGION"]] or "").strip()
-            ac = (r[COL["AC"]] or "").strip().upper()
-            o = (r[COL["ORIG"]] or "").strip().upper()
-            d = (r[COL["DEST"]] or "").strip().upper()
-            if not o or not d:
+            bk, dp, ar = _hhmm(blk), _hhmm(dep), _hhmm(arr)
+            if not str(fn or "").strip():
                 continue
-            if fl not in fleets:
+            if bk is None or bk <= 0 or dp is None:
+                raise ValueError(f"Missing/invalid saved schedule values for flight {fn}; recalculate and save the master workbook")
+            if ar is None or not (0 <= dp < 24 and 0 <= ar < 24):
+                raise ValueError(f'Invalid published departure/arrival for flight {fn}: {dep}/{arr}')
+            if not ap.known(a) or not ap.known(b):
+                skipped[a if not ap.known(a) else b] += 1
                 continue
-            if opr and op != opr.upper():
-                continue
-            if want_r and reg.upper() != want_r:
-                continue
-            for fn, dep, arr, blk, a, b in (
-                (r[COL["FLT_OB"]], r[COL["DEP_OB"]], r[COL["ARR_OB"]], r[COL["BLK_OB"]], o, d),
-                (r[COL["FLT_IB"]], r[COL["DEP_IB"]], r[COL["ARR_IB"]], r[COL["BLK_IB"]], d, o),
-            ):
-                bk, dp = _hhmm(blk), _hhmm(dep)
-                if not bk or bk <= 0 or dp is None:
-                    continue
-                if not ap.known(a) or not ap.known(b):
-                    skipped[a if not ap.known(a) else b] += 1
-                    continue
-                legs.append(dict(
-                    f=str(fn or "").strip().replace(".0", ""), o=a, d=b,
-                    # `fleet` is the bid-pack grouping ("320/D"); `ac` is the
-                    # sub-fleet code a PBS line actually prints in its EQ
-                    # column ("321R"), which is what decodes to a real type.
-                    blk=bk, reg=reg, opr=op, fleet=fl, ac=ac,
-                    dep=dp - ap.off(a),
-                ))
-    for l in legs:
-        l["arr"] = l["dep"] + l["blk"]
+            legs.append(dict(
+                f=str(fn or "").strip().replace(".0", ""), o=a, d=b,
+                # `fleet` is the bid-pack grouping ("320/D"); `ac` is the
+                # sub-fleet code a PBS line actually prints in its EQ
+                # column ("321R"), which is what decodes to a real type.
+                blk=bk, reg=reg, opr=op, fleet=fl, ac=ac,
+                dep=dp - ap.off(a),
+                arr=published_arrival_utc(dp - ap.off(a), ar, ap.off(b)),
+            ))
     if skipped:
         LOG.warning(
             f"{sum(skipped.values())} legs dropped, airport not in airports.json: "
             f"{', '.join(sorted(skipped)[:12])}"
         )
     return legs
+
+
+# Compatibility for callers explicitly importing a legacy CSV.
+load_legs_csv = load_legs
 
 
 # ── search ──────────────────────────────────────────────────────────────────
@@ -329,7 +355,7 @@ class Search:
                         continue
                     nrep = dep - R.BRIEF
                     if g["blk"] <= min(R.MAX_DUTY_BLOCK, table_a(nrep + hbt)):
-                        arr = dep + g["blk"]
+                        arr = arrival_at_departure(g, dep)
                         if (arr + R.DEBRIEF) - nrep <= table_b(nrep + hbt, 1):
                             dfs(g["d"], arr, used | {i}, day, 1, g["blk"], nrep,
                                 chain + [i], hit or g["d"] in need)
@@ -343,7 +369,7 @@ class Search:
                     if dep - t <= max_sit_at(ap, stn):
                         nb = dblk + g["blk"]
                         if nb <= min(R.MAX_DUTY_BLOCK, table_a(rep + hbt)):
-                            arr = dep + g["blk"]
+                            arr = arrival_at_departure(g, dep)
                             if (arr + R.DEBRIEF) - rep <= table_b(rep + hbt, dlegs + 1):
                                 dfs(g["d"], arr, used | {i}, day, dlegs + 1, nb, rep,
                                     chain + [i], hit or g["d"] in need)
@@ -355,7 +381,7 @@ class Search:
                     if (dep - R.BRIEF) - (t + R.DEBRIEF) <= R.MAX_REST:
                         nrep = dep - R.BRIEF
                         if g["blk"] <= min(R.MAX_DUTY_BLOCK, table_a(nrep + hbt)):
-                            arr = dep + g["blk"]
+                            arr = arrival_at_departure(g, dep)
                             if (arr + R.DEBRIEF) - nrep <= table_b(nrep + hbt, 1):
                                 dfs(g["d"], arr, used | {i}, day + 1, 1, g["blk"], nrep,
                                     chain + [i], hit or g["d"] in need)
@@ -385,7 +411,7 @@ def walk(legs, ap, chain):
                     dep += 24
                 rests.append((dep - Rules.BRIEF) - (t + Rules.DEBRIEF))
                 day += 1
-        arr = dep + g["blk"]
+        arr = arrival_at_departure(g, dep)
         steps.append(dict(day=day, leg=g, dep=dep, arr=arr))
         t, prev = arr, i
     return steps, rests
@@ -448,7 +474,7 @@ def walk_from(legs, ap, chain, station, earliest_utc, day_number, dlegs_today,
             rests.append((dep - Rules.BRIEF) - (t + Rules.DEBRIEF))
             day += 1
             dlegs, dblk, rep = 0, 0.0, dep - Rules.BRIEF
-        arr = dep + g["blk"]
+        arr = arrival_at_departure(g, dep)
         dlegs += 1
         dblk += g["blk"]
         steps.append(dict(day=day, leg=g, dep=dep, arr=arr))
@@ -521,22 +547,15 @@ _ROUTE_CACHE = {}  # (year, month, fleet, operator) -> (legs, ap)
 
 
 def get_route_data(dt=None, fleet=DEFAULT_FLEET, opr=DEFAULT_OPR):
-    """Loads + caches the checked-in route network + airport table, keyed by
-    (year, month, fleet, operator); airport offsets are month-dependent. Never
-    re-parses the CSV per request — Search/load_legs_csv are only invoked
-    here, once per process per calendar month."""
+    """Cache routes by month, qualification and saved master-workbook version."""
     dt = dt or datetime.now(timezone.utc)
-    key = (dt.year, dt.month, fleet, opr)
+    key = (dt.year, dt.month, fleet, opr, schedule_version(MASTER_SCHEDULE_PATH))
     if key not in _ROUTE_CACHE:
         ap = Airports(AIRPORTS_JSON_PATH, datetime(dt.year, dt.month, 15, 12))
-        with open(ROUTE_CSV_PATH, newline="", encoding="utf-8") as f:
-            reader = csv.reader(f)
-            next(reader, None)
-            all_fleets = {
-                row[COL["FLEET"]].strip().upper()
-                for row in reader if len(row) > COL["FLEET"] and row[COL["FLEET"]]
-            }
+        rows = schedule_rows(MASTER_SCHEDULE_PATH)
+        all_fleets = {row[COL["FLEET"]].upper() for row in rows if row[COL["FLEET"]]}
         fleets = expand_fleets(fleet, all_fleets)
-        legs = load_legs_csv(ROUTE_CSV_PATH, ap, fleets, opr=opr)
+        legs = load_legs(MASTER_SCHEDULE_PATH, ap, fleets, opr=opr)
+        _ROUTE_CACHE.clear()
         _ROUTE_CACHE[key] = (legs, ap)
     return _ROUTE_CACHE[key]

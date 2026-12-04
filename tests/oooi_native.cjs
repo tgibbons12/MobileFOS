@@ -1,0 +1,12 @@
+const fs = require('fs');
+const assert = require('assert');
+const source = fs.readFileSync('server.py','utf8');
+const editor = source.slice(source.indexOf('async function showMotLog('),source.indexOf('async function showMotLog(')+14000);
+assert(editor.includes('type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="HHMM"'));
+assert(editor.includes('type="date"'));
+assert(editor.includes('UTC (Zulu), not device local time'));
+assert(editor.includes("addEventListener('change', preview)"));
+assert(!editor.includes('arrivalDateEdited'));
+assert(!editor.includes('setUTCDate'));
+assert(editor.includes("form.elements[key + '_date'].value + 'T' + time + ':00Z'"));
+console.log('PASS: four-digit OOOI input, explicit UTC dates and preserved manual day corrections');

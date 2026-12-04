@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.railpack.com",
+  "buildAptPackages": ["...", "libarchive-tools"],
+  "steps": {
+    "build": {
+      "commands": ["...", "python scripts/install_fos_courier.py"]
+    }
+  }
+}

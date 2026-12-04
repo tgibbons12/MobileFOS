@@ -32,7 +32,7 @@ def fetch_ofp_generated_at(simbrief_user, timeout=15):
     is a best-effort freshness check, not a required step.
     """
     try:
-        resp = requests.get(OFP_URL, params={"username": simbrief_user}, timeout=timeout)
+        resp = requests.get(OFP_URL, params={"userid" if str(simbrief_user).strip().isdigit() else "username": str(simbrief_user).strip()}, timeout=timeout)
         resp.raise_for_status()
         root = ET.fromstring(resp.text)
         el = root.find("params/time_generated")
@@ -50,7 +50,7 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
     on fetch/parse failure — callers should treat that as "enrichment
     unavailable," not a hard failure of leg generation.
     """
-    resp = requests.get(OFP_URL, params={"username": simbrief_user}, timeout=timeout)
+    resp = requests.get(OFP_URL, params={"userid" if str(simbrief_user).strip().isdigit() else "username": str(simbrief_user).strip()}, timeout=timeout)
     resp.raise_for_status()
     root = ET.fromstring(resp.text)
 
@@ -99,20 +99,16 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         local_h = (int(h) + offset) % 24
         return f"{local_h:02d}:{m}"
 
-    # SimBrief's <crew> block: cpt/fo are the pilots, pu is the purser (lead
-    # flight attendant — aboard the aircraft, unlike dx the dispatcher who
-    # stays on the ground and is excluded here), and fa repeats once per
-    # additional flight attendant. Real names for all of these come from
-    # SimBrief — confirmed against a real OFP XML sample (2026-08-20) that
-    # does carry a full <fa> roster, correcting an earlier assumption that
-    # SimBrief had no cabin crew data at all. Only DOM/EMP# (synthesized in
-    # fos_pages.synthesize_crew) aren't real.
+    # SimBrief's <crew> block supplies pilots and individual flight
+    # attendants. Purser is deliberately excluded from every app roster and
+    # crew-count surface, so do not preserve it here for later views to
+    # rediscover. Only DOM/EMP# (synthesized in fos_pages.synthesize_crew)
+    # are not real data.
     crew = [
         f"{role} {name}"
         for role, name in (
             ("CA", text("crew/cpt")),
             ("FO", text("crew/fo")),
-            ("PU", text("crew/pu")),
         )
         if name
     ] + [
@@ -142,6 +138,74 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         except ValueError:
             return ""
 
+    def planned_weight_lbs(path):
+        try:
+            factor = 2.20462262 if text("params/units").lower() in {"kg", "kgs"} else 1
+            return f"{round(float(text(path)) * factor):,}"
+        except (ValueError, OverflowError):
+            return ""
+
+    def foreflight_route():
+        """Translate SimBrief step climbs onto matching ForeFlight fixes."""
+        route = text("general/route")
+        raw_steps = text("general/stepclimb_string")
+        if not route or not raw_steps:
+            return route
+        pieces = [piece.strip().upper() for piece in raw_steps.split("/")]
+        climbs = {}
+        for index in range(0, len(pieces) - 1, 2):
+            fix, altitude = pieces[index], pieces[index + 1]
+            if not fix or not altitude.isdigit():
+                continue
+            level = int(altitude)
+            if level > 999 and level % 100 == 0:
+                level //= 100
+            if 1 <= level <= 999:
+                climbs[fix] = f"F{level:03d}"
+        tokens = route.split()
+        annotated = set()
+        for index, token in enumerate(tokens):
+            fix = token.upper()
+            if fix in climbs and "/" not in token:
+                tokens[index] = f"{token}/{climbs[fix]}"
+                annotated.add(fix)
+
+        # Compact routes omit fixes inside an airway. Use the navlog to put
+        # those step fixes back into the correct airway segment, repeating
+        # the airway after the constraint so the remaining segment stays on
+        # that airway (e.g. SAAME J6 MRB/F340 J6 HVQ).
+        navlog = [
+            ((fix.findtext("ident") or "").strip().upper(),
+             (fix.findtext("via_airway") or "").strip().upper())
+            for fix in root.findall("navlog/fix")
+        ]
+        route_fixes = {token.split("/", 1)[0].upper() for token in tokens}
+        for fix, airway in reversed(navlog):
+            if fix not in climbs or fix in annotated or not airway:
+                continue
+            nav_index = next((i for i, item in enumerate(navlog)
+                              if item[0] == fix), None)
+            if nav_index is None:
+                continue
+            previous = next((navlog[i][0] for i in range(nav_index - 1, -1, -1)
+                             if navlog[i][0] in route_fixes), "")
+            following = next((navlog[i][0] for i in range(nav_index + 1, len(navlog))
+                              if navlog[i][0] in route_fixes), "")
+            bases = [token.split("/", 1)[0].upper() for token in tokens]
+            try:
+                start = bases.index(previous) if previous else -1
+                end = bases.index(following, start + 1) if following else len(tokens)
+            except ValueError:
+                continue
+            airway_positions = [i for i in range(start + 1, end)
+                                 if bases[i] == airway]
+            if not airway_positions:
+                continue
+            insert_at = airway_positions[0] + 1
+            tokens[insert_at:insert_at] = [f"{fix}/{climbs[fix]}", airway]
+            annotated.add(fix)
+        return " ".join(tokens)
+
     # general/icao_airline and general/iata_airline are the same two real
     # fields fos_pages.build_context() already reads for the printed
     # release's routing line, confirmed against the real OFP XML sample —
@@ -164,6 +228,17 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         # MASTERLOG.py already reads successfully for the printed release's
         # route line, not guessed. Used for the ForeFlight export URL.
         "route": text("general/route"),
+        "foreflight_route": foreflight_route(),
+        # ForeFlight's documented Maps URL accepts speed, fuel flow,
+        # altitude, aircraft profile/tail and Zulu ETD after the route.
+        # Keep the raw numeric values here and add units only when building
+        # that link; the same values remain useful to other views later.
+        "cruise_tas": text("general/cruise_tas"),
+        "avg_fuel_flow": text("fuel/avg_fuel_flow"),
+        "fuel_flow_units": "kgph" if text("params/units").lower().startswith("kg") else "pph",
+        "cruise_altitude": text("general/initial_altitude"),
+        "etd_zulu": (epoch_to("%Y%m%dT%H:%M:%SZ", "times/est_out")
+                     or epoch_to("%Y%m%dT%H:%M:%SZ", "times/sched_out")),
         "tz_diff": tz_diff(),
         "dep_date": epoch_to("%m/%d/%y", "times/sched_out"),
         "arr_date": epoch_to("%m/%d/%y", "times/sched_in"),
@@ -171,6 +246,8 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         "sched_in": epoch_to_local_hhmm("times/sched_in", "times/dest_timezone"),
         "est_out": epoch_to_local_hhmm("times/est_out", "times/orig_timezone"),
         "est_in": epoch_to_local_hhmm("times/est_in", "times/dest_timezone"),
+        "ofp_est_out_utc": epoch_to("%Y-%m-%dT%H:%M:%SZ", "times/est_out"),
+        "ofp_est_in_utc": epoch_to("%Y-%m-%dT%H:%M:%SZ", "times/est_in"),
         "tail_number": text("aircraft/reg"),
         "fleet_type": text("aircraft/icaocode"),
         # Aircraft detail popup fields — same paths fos_pages.py/MASTERLOG.py
@@ -192,6 +269,9 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         "max_zfw": fuel_lbs("weights/max_zfw"),
         "max_tow_struct": fuel_lbs("weights/max_tow_struct"),
         "max_ldw": fuel_lbs("weights/max_ldw"),
+        "planned_zfw_lbs": planned_weight_lbs("weights/est_zfw"),
+        "planned_tow_lbs": planned_weight_lbs("weights/est_tow"),
+        "planned_ldw_lbs": planned_weight_lbs("weights/est_ldw"),
         "customer_load": text("general/passengers"),
         "flight_time": seconds_to_hhmm("times/sched_block"),
         "crew": crew,
@@ -223,7 +303,7 @@ def fetch_prefile_links(simbrief_user, timeout=15):
     (e.g. no OFP generated yet) rather than raising, so callers can grey out
     that specific external-app row instead of failing the whole popup.
     """
-    resp = requests.get(OFP_URL, params={"username": simbrief_user}, timeout=timeout)
+    resp = requests.get(OFP_URL, params={"userid" if str(simbrief_user).strip().isdigit() else "username": str(simbrief_user).strip()}, timeout=timeout)
     resp.raise_for_status()
     root = ET.fromstring(resp.text)
 
@@ -263,7 +343,7 @@ def fetch_weather_briefing(simbrief_user, timeout=15):
     sidesteps whatever network restriction blocked that route before).
     Returns a list of {icao, role, metar, taf} dicts, empty ones omitted.
     """
-    resp = requests.get(OFP_URL, params={"username": simbrief_user}, timeout=timeout)
+    resp = requests.get(OFP_URL, params={"userid" if str(simbrief_user).strip().isdigit() else "username": str(simbrief_user).strip()}, timeout=timeout)
     resp.raise_for_status()
     root = ET.fromstring(resp.text)
 

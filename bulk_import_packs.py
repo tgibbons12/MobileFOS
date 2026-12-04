@@ -1,23 +1,8 @@
-"""
-Pushes every bid-pack .txt file in data/PBS/ into a running MobileCCI
-server's Pairing Library (POST /pbs/packs/import), one call per file —
-no redeploy needed, since the packs live in the database, not in the
-deployed code.
-
-Filenames encode opr/base/fleet themselves — e.g.
-"NACLGAB756AUG-26-PBS.txt" -> opr=NAC, base=LGA, fleet=B756 — validated
-against every file currently in data/PBS/ with zero exceptions before
-this script was written; see FILENAME_RE below.
-
-Usage:
-    .venv/bin/python3 bulk_import_packs.py --url https://mobilefos-production.up.railway.app --username pairingtest
-    .venv/bin/python3 bulk_import_packs.py --url http://localhost:5050 --username pairingtest --dir data/PBS
-
-Prompts for the password interactively (getpass — never pass it on the
-command line or in an env var, both leak into shell history/process
-listings).
-"""
+"""Replace the latest pairing packs and sync the current CCI timetable."""
 import argparse
+import base64
+import hashlib
+from datetime import datetime
 import getpass
 import re
 import sys
@@ -42,7 +27,13 @@ def main():
     ap.add_argument("--url", required=True, help="Base URL of the running server, e.g. https://mobilefos-production.up.railway.app")
     ap.add_argument("--username", required=True)
     ap.add_argument("--dir", default="data/PBS", help="Directory of *-PBS.txt files (default: data/PBS)")
+    ap.add_argument("--workbook", type=Path,
+                    default=Path(__file__).resolve().with_name("NAC SMART ROUTES.xlsx"))
     args = ap.parse_args()
+    try:
+        workbook = args.workbook.read_bytes()
+    except OSError as error:
+        sys.exit(f"Cannot read timetable workbook: {error}")
 
     base_url = args.url.rstrip("/")
     pbs_dir = Path(args.dir)
@@ -51,10 +42,22 @@ def main():
         print(f"No *-PBS.txt files found in {pbs_dir}", file=sys.stderr)
         sys.exit(1)
 
-    skipped = [f for f in files if not parse_filename(f.name)]
-    files = [f for f in files if parse_filename(f.name)]
-    for f in skipped:
-        print(f"SKIP  {f.name} — doesn't match the expected OPRBASEFLEETMON-YY-PBS.txt pattern")
+    latest = {}
+    candidates = []
+    for path in files:
+        match = FILENAME_RE.fullmatch(path.name)
+        if not match:
+            continue
+        opr, base, fleet, month, year = match.groups()
+        period = datetime.strptime(month + year, "%b%y")
+        latest[opr] = max(period, latest.get(opr, period))
+        candidates.append((opr, base, fleet, period, path))
+    packs = [
+        dict(opr=opr, base=base, fleet=fleet, text=path.read_text())
+        for opr, base, fleet, period, path in candidates if period == latest[opr]
+    ]
+    if not packs:
+        sys.exit("No recognized bid packs to upload")
 
     password = getpass.getpass(f"Password for {args.username} on {base_url}: ")
 
@@ -70,24 +73,15 @@ def main():
         sys.exit(1)
     print(f"Logged in as {args.username}.\n")
 
-    ok, failed = 0, 0
-    for f in files:
-        opr, base, fleet = parse_filename(f.name)
-        text = f.read_text()
-        r = session.post(
-            f"{base_url}/pbs/packs/import",
-            json={"opr": opr, "base": base, "fleet": fleet, "text": text},
-        )
-        if r.ok:
-            data = r.json()
-            print(f"OK    {f.name:40s} {opr}/{base}/{fleet:6s} — {data['sequences_parsed']:4d} sequences, {data['legs_parsed']:5d} legs")
-            ok += 1
-        else:
-            print(f"FAIL  {f.name:40s} {opr}/{base}/{fleet:6s} — {r.status_code} {r.text[:200]}")
-            failed += 1
-
-    print(f"\n{ok} pack(s) imported, {failed} failed, {len(skipped)} skipped.")
-    sys.exit(1 if failed else 0)
+    response = session.post(f"{base_url}/pbs/packs/replace-with-workbook", json={"packs": packs, "workbook": base64.b64encode(workbook).decode("ascii")})
+    if not response.ok:
+        sys.exit(f"Upload failed ({response.status_code}): {response.text[:200]}")
+    result = response.json()
+    if result.get("workbook_sha256") != hashlib.sha256(workbook).hexdigest():
+        sys.exit("CCI did not confirm timetable sync. Check the server version before retrying.")
+    print("Timetable workbook synced.")
+    print(f"{result['packs_imported']} packs imported, "
+          f"{result['packs_removed']} obsolete packs removed.")
 
 
 if __name__ == "__main__":

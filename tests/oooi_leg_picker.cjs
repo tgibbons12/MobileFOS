@@ -1,0 +1,11 @@
+const assert=require('assert');const fs=require('fs');
+const s=fs.readFileSync('server.py','utf8');
+const f=s.slice(s.indexOf('async function showMotLog('),s.indexOf('// Fit for Duty and the eFlight Plan share'));
+assert(f.includes("fetch('/flight-time/legs'"));
+assert(f.includes("select.onchange = () => showMotLog('', Number(select.value))"));
+assert(!f.includes("'/fos/' + LEG_ID + '/completion'"));
+assert(f.includes("'/fos/' + selectedLegId + '/completion'"));
+assert(f.includes('showMotLog(noticeText, selectedLegId)'));
+assert(f.includes('Number(selectedLegId) === Number(LEG_ID) &&'));
+assert(f.includes('leg.date')&&f.includes('leg.destination')&&f.includes('leg.duty_day'));
+console.log('PASS: exact-leg OOOI selection, selected save/clear URL and Overview isolation');

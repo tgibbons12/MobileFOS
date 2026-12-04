@@ -30,6 +30,7 @@ bracketed at +4000 lands at 0.50 while a plan bracketed at +2000 lands at
 """
 
 from __future__ import annotations
+import math
 
 import logging
 import re
@@ -43,15 +44,17 @@ _HDR_RE = re.compile(
 # RWY  MTOW  MT  CONFIG (may contain spaces)  FLP  V1  VR  V2  LIMIT
 _ROW_RE = re.compile(
     r'^\s*([0-9]{1,2}[LCRWXYZ]?)\s+(\d{3,5})\s+(\d{1,3})\s+(.+?)\s+'
-    r'(\d{1,2})\s+(\d{2,3})\s+(\d{2,3})\s+(\d{2,3})\s+([A-Z]{3})\s*$')
+    r'(\d{1,2})\s+(\d{2,3})\s+(\d{2,3})\s+(\d{2,3})\s+(AFM|STRUCT|TIRE|BRAKE|CLIMB|OBS|ENRTE|LDW|FLD|[A-Z]{1,3})\s*$')
 
 # ATOW sits this far above PTOW, by aircraft size
 _SMALL_MAX_LB     = 100_000
 _WIDEBODY_MIN_LB  = 300_000
 
 
-def atow_delta_lbs(struct_mtow_lbs):
-    """+1000 small, +2000 narrowbody, +3000 widebody."""
+def atow_delta_lbs(struct_mtow_lbs, aircraft=''):
+    """E170/175 use requested weight; other families retain their allowance."""
+    if str(aircraft).upper() in {'E170','E175','E70L','E70S','E70W','E75L','E75S','E75W','E17X'}:
+        return 0.0
     try:
         mtow = float(struct_mtow_lbs or 0)
     except (TypeError, ValueError):
@@ -87,6 +90,9 @@ def parse_calm_wind_tables(tlr_text):
             else:
                 slot = 'base'
             continue
+        # Another TLR section can contain rows with the same columns.
+        if line.lstrip().startswith('---') and re.search(r'[A-Z]', line, re.IGNORECASE):
+            surface, slot = None, None
         if surface is None or slot is None:
             continue
         m = _ROW_RE.match(line)
@@ -105,12 +111,13 @@ def parse_calm_wind_tables(tlr_text):
     return tables
 
 
-def interpolate_to_atow(tables, surface, atow_delta_lb):
+def interpolate_to_atow(tables, surface, atow_delta_lb, conservative=False, *, match_configuration=False):
     """
     Calm-wind data at ATOW for every runway in the table.
 
     Numeric fields interpolate; CONFIG, FLP and LIMIT take the upper row,
-    which is the heavier and therefore more conservative of the two.
+    which is the heavier of the two. With match_configuration enabled,
+    omit mixed brackets so the caller can use the structured runway row.
     """
     if not tables:
         return {}, 0.0
@@ -129,8 +136,15 @@ def interpolate_to_atow(tables, surface, atow_delta_lb):
         if not hi:
             out[rwy] = dict(lo)
             continue
+        if match_configuration and (
+            int(lo['flp']) != int(hi['flp']) or lo['config'] != hi['config']
+        ):
+            continue
         def _ip(key):
-            return int(round(lo[key] + frac * (hi[key] - lo[key])))
+            value = lo[key] + frac * (hi[key] - lo[key])
+            if conservative:
+                return math.ceil(value) if key in ('vr', 'v2') else math.floor(value)
+            return int(round(value))
         out[rwy] = {
             'mtow_lb': _ip('mtow_lb'),
             'mt':      _ip('mt'),

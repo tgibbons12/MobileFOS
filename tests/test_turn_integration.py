@@ -48,6 +48,22 @@ class TurnIntegration(unittest.TestCase):
                 row.data = {**row.data, 'sched_out':'12:00', 'sched_in':'14:00'}
             server.db.session.commit()
 
+    def test_issued_packet_survives_actual_times_and_completion(self):
+        with server.app.test_request_context('/'):
+            server.login_user(server.db.session.get(server.User, self.user))
+            row = server.db.session.get(server.Leg, self.ids[1,0])
+            cache = server.ReleaseCache(leg_id=row.id, filename='issued.pdf', payload={'takeoff_performance':{'runways':[{'identifier':'01'}]}})
+            server.db.session.add(cache)
+            row.data = {**row.data, 'actual_times':{'out':'2026-01-01T15:00:00Z'}}
+            server.db.session.commit()
+            server._refresh_turn_estimates('MOT1')
+            server.db.session.commit()
+            self.assertIsNotNone(server.ReleaseCache.query.filter_by(leg_id=row.id).first())
+            row.data = {**row.data, 'completed_flight':{'out':'2026-01-01T15:00:00Z','in':'2026-01-01T17:00:00Z'}, 'actual_times':{'out':'2026-01-01T15:00:00Z','in':'2026-01-01T17:00:00Z'}}
+            server._refresh_turn_estimates('MOT1')
+            server.db.session.commit()
+            self.assertEqual(server.ReleaseCache.query.filter_by(leg_id=row.id).one().payload, cache.payload)
+
     def test_operational_update_refresh_and_restore(self):
         with server.app.test_request_context('/'):
             server.login_user(server.db.session.get(server.User, self.user))
@@ -103,11 +119,30 @@ class TurnIntegration(unittest.TestCase):
 
     def test_out_only_not_counted_and_bad_in_rejected(self):
         url = '/fos/%s/completion' % self.ids[1,0]
-        response = self.client.post(url, json={'out':'2026-01-01T12:00:00Z', 'in':''})
+        response = self.client.post(url, json={'out':'2026-01-01T18:00:00Z', 'in':''})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json['scorecard']['completed_legs'], 0)
-        self.assertEqual(self.client.get(url).json['completion']['out'], '2026-01-01T12:00:00+00:00')
+        self.assertEqual(response.json['out_delay_minutes'], 60)
+        self.assertIn('10:00 AM', response.json['departure_time_html'])
+        self.assertNotIn('Actual OUT', response.json['departure_time_html'])
+        self.assertIn('12:00 PM', response.json['arrival_time_html'])
+        self.assertEqual(self.client.get(url).json['completion']['out'], '2026-01-01T18:00:00+00:00')
+        sequence = self.client.get('/pbs/sequences/MOT1').json
+        current = sequence['duty_days'][0]['legs'][0]
+        self.assertTrue(current['actual_out_recorded'])
+        self.assertEqual(current['departure_delay_minutes'], 60)
+        self.assertEqual(current['est_out'], '10:00')
+        self.assertEqual(current['est_in'], '12:00')
+        with server.app.app_context():
+            saved = server.db.session.get(server.Leg, self.ids[1,0]).data
+            self.assertEqual(saved['actual_out_local'], '10:00')
+            self.assertEqual(saved['actual_arrival_projection_local'], '12:00')
         self.assertEqual(self.client.post(url, json={'out':'2026-01-01T12:00:00Z','in':'bad'}).status_code, 400)
+        cleared = self.client.delete(url)
+        self.assertEqual(cleared.status_code, 200)
+        self.assertNotIn('Actual OUT', cleared.json['departure_time_html'])
+        self.assertIn('9:00 AM', cleared.json['departure_time_html'])
+        self.assertIn('11:00 AM', cleared.json['arrival_time_html'])
 
 
 if __name__ == '__main__':

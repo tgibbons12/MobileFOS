@@ -1,107 +1,132 @@
 #!/usr/bin/env python3
-"""The Airbus runway table is a fixed-column teletype block. This asserts
-the columns actually line up, by re-evaluating the same format strings the
-generator uses -- read out of write_tps_section.py rather than copied, so
-this fails when someone edits the widths there and not here.
+"""Verify the A32F runway table against the legacy teletype grid."""
 
-What it guards, all of which shipped broken at least once:
-  * THR too narrow for "100.0", shoving every later column right by one on
-    exactly the rows that reach three digits.
-  * AT too narrow for MAX-TEMP/MAX-SPCL, printing "MAX-TEMP205.0S".
-  * Non-standard-message rows using the non-Airbus layout, putting MTOW in
-    a third column on the same table.
-"""
-import re, sys, pathlib
+import re
+import pathlib
+import sys
+import xml.etree.ElementTree as ET
 
-SRC = pathlib.Path(__file__).resolve().parent.parent / "write_tps_section.py"
-SEP_WIDTH = 58
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-def _fmt(pattern, **kw):
-    return eval("f" + repr(pattern).replace("\\n", ""), {}, kw)
+from write_tps_section import (format_airbus_max_thrust_block,
+                               format_airbus_tps_header,
+                               format_airbus_tps_message,
+                               format_airbus_tps_row,
+                               format_airbus_weight_block,
+                               format_flight_number_date)
 
-def formats():
-    """Pull the three Airbus row formats straight out of the generator."""
-    src = SRC.read_text(encoding="utf-8")
-    hdr = re.search(r'output \+= \(f"(\{\'RWY\'.*?)"\s*\n\s*f"(.*?)\\n"\)', src, re.S)
-    row = re.search(r'output \+= \(f"(\{rwy:<6\}\{flap_fmt.*?)"\s*\n\s*f"(.*?)\\n"\) if is_airbus', src, re.S)
-    msg = re.search(r'output \+= f"(\{rwy:<6\}\{flap_fmt:<6\}\{apu_status:<5\}\{rwy_message.*?)\\n"', src)
-    assert hdr and row and msg, "could not find the Airbus formats in write_tps_section.py"
-    return hdr.group(1) + hdr.group(2), row.group(1) + row.group(2), msg.group(1)
 
-HDR, ROW, MSG = formats()
+SEP_WIDTH = 56
 
-def header(thr="N1"):
-    return _fmt(HDR, flap_label="CONF", ac_label="APU", thr_column_label=thr)
 
-def data(rwy, flap, apu, thr, v1, vr, v2, at, mtow):
-    return _fmt(ROW, rwy=rwy, flap_fmt=flap, apu_status=apu, thr_display=thr,
-                v1=v1, vr=vr, v2=v2, at_display=at, mtow=mtow)
+def header(thrust="N1"):
+    return format_airbus_tps_header(thrust)
 
-def message(rwy, flap, apu, m, mtow):
-    return _fmt(MSG, rwy=rwy, flap_fmt=flap, apu_status=apu, rwy_message=m, mtow=mtow)
+
+def data(rwy, flap, apu, thrust, v1, vr, v2, at, mtow):
+    return format_airbus_tps_row(
+        rwy, flap, apu, thrust, v1, vr, v2, at, mtow)
+
+
+def message(rwy, flap, apu, text, mtow):
+    return format_airbus_tps_message(rwy, flap, apu, text, mtow)
+
 
 ROWS = [
-    ("header N1",  header("N1")),
-    ("header EPR", header("EPR")),
-    ("N1 100.0",   data("23R","02","OFF","100.0","144","152","153","44C","205.0S")),
-    ("N1 96.3",    data("01","03","ON","96.3","119","121","125","MAX-IMP","152.3X")),
-    ("N1 103.0",   data("05L","02","ON","103.0","144","152","152","MAX-SPCL","200.4T")),
-    ("EPR 1.50",   data("10LY","02","OFF","1.50","141","151","151","44C","184.6L")),
-    ("MAX-TEMP",   data("23R","02*","OFF","100.0","144","152","153","MAX-TEMP","205.0S")),
-    ("MAX-WT",     data("19","03","OFF","95.7","125","130","136","MAX-WT","142.6T")),
-    ("PTOW",       message("05R","03","ON","PTOW EXCEEDS MTOW-RQST NEW TPS","179.8T")),
-    ("ALL FLAPS",  message("23L","03","ON","PTOW EXCEEDS MTOW ALL FLAPS","184.7T")),
-    ("FLAP N/A",   message("14","02","OFF","FLAP N/A THIS RWY-RQST NEW TPS","171.2L")),
+    ("N1 100.0", data("23R", "02", "OFF", "100.0", "144", "152", "153", "44C", "205.0S")),
+    ("N1 96.3", data("01", "03", "ON", "96.3", "119", "121", "125", "MAX-IMP", "152.3X")),
+    ("N1 103.0", data("05L", "02", "ON", "103.0", "144", "152", "152", "MAX-SPCL", "200.4T")),
+    ("EPR 1.50", data("10LY", "02", "OFF", "1.50", "141", "151", "151", "44C", "184.6L")),
+    ("MAX-TEMP", data("23R", "02*", "OFF", "100.0", "144", "152", "153", "MAX-TEMP", "205.0S")),
+    ("MAX-WT", data("19", "03", "OFF", "95.7", "125", "130", "136", "MAX-WT", "142.6T")),
+    ("PTOW", message("05R", "03", "ON", "PTOW EXCEEDS MTOW-RQST NEW TPS", "179.8T")),
+    ("ALL FLAPS", message("23L", "03", "ON", "PTOW EXCEEDS MTOW ALL FLAPS", "184.7T")),
+    ("FLAP N/A", message("14", "02", "OFF", "FLAP N/A THIS RWY-RQST NEW TPS", "171.2L")),
 ]
 
+
 def main():
-    fails = []
+    failures = []
+    headers = [("header N1", header("N1")), ("header EPR", header("EPR"))]
+
     print("".join(str(i // 10 % 10) for i in range(60)))
     print("".join(str(i % 10) for i in range(60)))
-    for _, line in ROWS:
+    for _, line in headers + ROWS:
         print(line)
     print()
 
-    widths = {len(l) for _, l in ROWS}
-    if len(widths) != 1:
-        fails.append(f"rows are not all the same width: {sorted(widths)}")
-    if max(widths) > SEP_WIDTH:
-        fails.append(f"a row is wider than the {SEP_WIDTH}-char separator: {max(widths)}")
+    row_widths = {len(line) for _, line in ROWS}
+    if row_widths != {SEP_WIDTH}:
+        failures.append(f"data/message rows are not {SEP_WIDTH} chars: {sorted(row_widths)}")
 
-    # MTOW is the last field on every row and is right-aligned, so its end
-    # column is simply the line length -- one number for the whole table.
-    ends = {len(l) for _, l in ROWS}
-    print(f"every row width          : {sorted(widths)}  (separator is {SEP_WIDTH})")
-    print(f"MTOW right edge          : {sorted(ends)}")
+    expected_header_starts = {
+        "RWY": 0, "CONF": 7, "APU": 13, "EPR": 21,
+        "V1": 26, "VR": 30, "V2": 34, "AT": 42, "MTOW": 52,
+    }
+    epr_header = header("EPR")
+    for token, expected in expected_header_starts.items():
+        actual = epr_header.find(token)
+        if actual != expected:
+            failures.append(f"header {token} starts at {actual}, expected {expected}")
 
-    # No two adjacent fields may touch: the MAX-TEMP205.0S failure.
     for name, line in ROWS:
-        if name.startswith("header"):
-            continue
-        body = line.rstrip()
-        if re.search(r"[A-Z]\d+\.\d", body):
-            fails.append(f"{name}: AT runs into MTOW -> {body[35:]!r}")
+        if not re.fullmatch(r"\d{3}\.\d[A-Z]", line[-6:]):
+            failures.append(f"{name}: MTOW not right-aligned at column 50")
+        if re.search(r"[A-Z]\d+\.\d", line):
+            failures.append(f"{name}: AT runs into MTOW -> {line[38:]!r}")
 
-    # AT column must start in the same place on every non-message data row.
-    at_cols = set()
-    for name, line in ROWS:
-        for tok in ("44C", "MAX-IMP", "MAX-SPCL", "MAX-TEMP", "MAX-WT"):
-            i = line.find(tok)
-            if i >= 0:
-                at_cols.add(i)
-                break
-    print(f"AT column start          : {sorted(at_cols)}")
-    if len(at_cols) != 1:
-        fails.append(f"AT starts in more than one column: {sorted(at_cols)}")
+    short_at = data("23R", "02", "OFF", "100.0", "144", "152", "153", "44C", "205.0S")
+    long_at = data("23R", "02", "OFF", "100.0", "144", "152", "153", "MAX-TEMP", "205.0S")
+    if short_at[37:49].strip() != '44C' or long_at[37:49].strip() != 'MAX-TEMP':
+        failures.append('AT not contained in its fixed field')
+    for label, value, end in [('V1','144',28), ('VR','152',32), ('V2','153',36)]:
+        if epr_header.find(label) + len(label) != end or short_at.find(value) + len(value) != end:
+            failures.append(f'{label} heading and value do not share a right edge')
 
+    root = ET.fromstring(
+        '<OFP><times><sched_out>1791842700</sched_out></times></OFP>')
+    if format_flight_number_date('1', root) != '1/12':
+        failures.append("FLT/DTE does not include the scheduled UTC day")
+
+    weight_block = format_airbus_weight_block(
+        '19C', '177.7', '179.7', '132.6', '45.9P', '0.9')
+    headings, values = weight_block.splitlines()
+    for label, value in [('PTOW','177.7'), ('ATOW','179.7'), ('ZFW','132.6'),
+                         ('ZFW CG','XX.X'), ('FUEL','45.9P'), ('TXI FUEL','0.9')]:
+        header_center = headings.index(label) + len(label) / 2
+        value_center = values.index(value) + len(value) / 2
+        if abs(header_center - value_center) > 0.5:
+            failures.append(f'{label} heading/value centers differ')
+    if len(headings) != len(values):
+        failures.append('weight header and value row have different widths')
+
+    thrust_block = format_airbus_max_thrust_block(
+        'EPR', 'XX.X', 'X.X', '1.60', '1.61', '162', '209', '231')
+    expected_thrust = (
+        '                    TOW CG         STAB\n'
+        '*MAX*      EPR      XX.X           X.X\n'
+        'APU OFF   1.60\n'
+        'APU ON    1.61        F     S  GRN DOT\n'
+        '                    162   209      231')
+    if thrust_block != expected_thrust:
+        failures.append(f"thrust block does not match historical grid: {thrust_block!r}")
+    if short_at.index('100.0') != 19:
+        failures.append('runway thrust is not aligned with the N1/EPR heading')
+    for line in thrust_block.splitlines()[2:4]:
+        if line.index('1.6') + 4 != 14:
+            failures.append('APU thrust is not aligned with the N1/EPR heading')
+
+    print(f"header width             : {len(epr_header)}")
+    print(f"data/message row width   : {sorted(row_widths)}")
+    print(f"short / long AT starts   : {short_at.find('44C')} / {long_at.find('MAX-TEMP')}")
     print()
-    if fails:
-        for f in fails:
-            print("FAIL " + f)
+    if failures:
+        for failure in failures:
+            print("FAIL " + failure)
         return 1
-    print("PASS  every row type is the same width, inside the separator, "
-          "with AT and MTOW each in one column.")
+    print("PASS  A32F headings and values share fixed cells; long AT labels stay separated.")
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

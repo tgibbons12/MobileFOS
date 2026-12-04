@@ -15,3 +15,7 @@
 - Update setup and workflow documentation when behavior or operating procedures change.
 - Distinguish inspected code, verified behavior, and proposed work. Do not describe an untested change as verified.
 - Keep documentation factual and concise; do not record secrets or private account data.
+
+## Deployment
+
+- Deploy completed runtime changes to the linked Railway production service as part of each change. Verify the deployment and public health before reporting success. Record the exact blocker and staged bundle when deployment cannot complete.

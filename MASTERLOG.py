@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from pdf_text_layout import prepare_pdf_lines, minimum_block_lines
 """
 MASTERLOG — SimBrief OFP PDF Generator
 =======================================
@@ -93,6 +94,45 @@ from masterlog_core import (  # noqa: F401  (re-exported for this module's own u
     safe_float,
     seconds_to_hhmm,
 )
+
+# Keep the MD-80 W&B renderer self-contained for mixed-version deployments.
+# Railway can briefly start a new MASTERLOG.py beside an older shared core;
+# release generation must not fail merely because these two additions are not
+# exported there yet.
+MD80_CARGO_ZONE_LIMITS_LB = {
+    "F1": 5837,
+    "F2": 3139,
+    "A1": 6383,
+    "A2": 3434,
+}
+
+
+def distribute_md80_cargo(total_cargo):
+    """Allocate cargo proportionally across the four displayed MD-80 zones."""
+    try:
+        requested = max(0, int(round(float(total_cargo))))
+    except (TypeError, ValueError):
+        requested = 0
+    capacity = sum(MD80_CARGO_ZONE_LIMITS_LB.values())
+    accepted = min(requested, capacity)
+    raw = {
+        label: accepted * limit / capacity
+        for label, limit in MD80_CARGO_ZONE_LIMITS_LB.items()
+    }
+    zones = {label: int(value) for label, value in raw.items()}
+    remaining = accepted - sum(zones.values())
+    order = sorted(
+        zones,
+        key=lambda label: (raw[label] - zones[label], label.startswith("A"), label),
+        reverse=True,
+    )
+    for label in order:
+        if remaining <= 0:
+            break
+        if zones[label] < MD80_CARGO_ZONE_LIMITS_LB[label]:
+            zones[label] += 1
+            remaining -= 1
+    return zones, requested - accepted
 
 
 # Optional dependency: pypdf is used for PDF page merging (ETOPS blobs).
@@ -359,10 +399,10 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
     """
     from reportlab.lib import colors
     PW, PH   = A4                   # 595 × 842 pts842 pts
-    L_MARGIN = 55                   # left margin — shifted left ~24pts
-    R_MARGIN = 103                  # right margin — compensates to keep table width
-    TOP_Y    = PH - 46
-    BOT_Y    = 100
+    L_MARGIN = 80
+    R_MARGIN = 106
+    TOP_Y    = PH - 63
+    BOT_Y    = 50
     TW       = PW - L_MARGIN - R_MARGIN   # 437 pts
 
     FS      = font_size
@@ -372,7 +412,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
     MONO    = font_name
     BOLD    = font_name
 
-    PAD     = 4                     # increased cell padding for edge breathing room
+    PAD     = 2
 
     # Column spec: fractions tightened so text fills columns with minimal dead space
     COLS = [
@@ -389,6 +429,8 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         ("SB",   "TTLB",  0.080, "R"),   # segment fuel
         ("",     "TH",    0.055, "R"),   # tropopause
     ]
+    reference_widths = [76, 25.5, 45, 51.5, 25.5, 25.5, 25.5, 25.5, 25.5, 32.2, 32.2, 18.8]
+    COLS = [(a, b, width, align) for (a, b, _, align), width in zip(COLS, reference_widths)]
     _frac_sum = sum(f for _, _, f, _ in COLS)
     COLS = [(la, lb, f / _frac_sum, al) for la, lb, f, al in COLS]
     col_w   = [TW * f for _, _, f, _ in COLS]
@@ -412,25 +454,54 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
             for label, ly in ((la, top_y), (lb, bot_y)):
                 if not label:
                     continue
-                canvas.drawString(cx + PAD, ly, _safe_latin1(label))
+                if al == 'R':
+                    canvas.drawRightString(cx + col_w[ci] - PAD, ly, _safe_latin1(label))
+                else:
+                    canvas.drawString(cx + PAD, ly, _safe_latin1(label))
         canvas.setStrokeColor(colors.black)
         canvas.setLineWidth(1.0)
         canvas.line(L_MARGIN + 0.5, y - HDR_H, L_MARGIN + TW - 0.5, y - HDR_H)
         return y - HDR_H
 
+    def _name_lines(vals_a, vals_b):
+        name = str(vals_a[0]).strip()
+        ident = str(vals_b[0]).strip()
+        step = re.fullmatch(r'(TOP|BOTTOM) OF STEP (CLIMB|DESCENT)', name.upper())
+        if step:
+            return [step[1] + ' OF', 'STEP ' + step[2]]
+        if ident and ident.upper() != name.upper():
+            # Navaid/airport name above its identifier; never append a third row.
+            return [name, ident]
+        return [name]
+
+    def _pair_height(vals_a, vals_b):
+        return ROW_H * 2
+
     def _draw_pair(canvas, y, vals_a, vals_b, shade):
         """Draw two-row fix entry. Returns new y."""
-        pair_h = ROW_H * 2
+        pair_h = _pair_height(vals_a, vals_b)
         canvas.setFont(MONO, FS)
         for ri, vals in enumerate((vals_a, vals_b)):
             row_y = y - ROW_H * ri - ROW_H + ROW_H * 0.25
             for ci, val in enumerate(vals):
-                if not val:
+                if ci == 0 or not val:
                     continue
                 vs = _safe_latin1(str(val)); cx = _cx(ci); cw = col_w[ci]
                 sw = canvas.stringWidth(vs, MONO, FS)
                 tx = (cx + cw - PAD - sw) if col_al[ci] == "R" else (cx + PAD)
+                if sw > cw - PAD * 2:
+                    fitted = FS * (cw - PAD * 2) / sw
+                    canvas.setFont(MONO, fitted)
+                    tx = cx + PAD if col_al[ci] != 'R' else cx + cw - PAD - canvas.stringWidth(vs, MONO, fitted)
                 canvas.drawString(tx, row_y, vs)
+                canvas.setFont(MONO, FS)
+        for row, name in enumerate(_name_lines(vals_a, vals_b)):
+            printed = _safe_latin1(name)
+            measured = canvas.stringWidth(printed, MONO, FS)
+            canvas.setFont(MONO, min(FS, FS * (col_w[0] - PAD * 2) / max(1, measured)))
+            canvas.drawString(L_MARGIN + PAD, y - ROW_H * row - ROW_H * .75,
+                              printed)
+        canvas.setFont(MONO, FS)
         canvas.setStrokeColor(colors.black)
         canvas.setLineWidth(1.0)
         canvas.line(L_MARGIN + 0.5, y - pair_h, L_MARGIN + TW - 0.5, y - pair_h)
@@ -487,6 +558,8 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
           - Pure digits len==4            -> SD, ST, SB (accumulated left-to-right)
         This handles any combination of blank MC/MK/GS/TD without relying on token count.
         """
+        if raw.startswith('[NAV_A:'):
+            return json.loads(raw[len('[NAV_A:'):-1])
         parts = raw.split()
         if not parts:
             return [""] * NC
@@ -533,6 +606,8 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
             WITH wind:    " DDDSSS "  WCP3 "     " MH3 " " TRR3 " " tail
             WITHOUT wind: "     "     WCP3 "     " MH3 " " TRR3 " " tail
         """
+        if raw.startswith('[NAV_B:'):
+            return json.loads(raw[len('[NAV_B:'):-1])
         if not raw or not raw.strip():
             return [""] * NC
 
@@ -618,6 +693,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         header_fn(c, PW, PH)
     y      = _draw_header(c, TOP_Y)
     pg_top = TOP_Y
+    nav_pages = 1
 
     for ra, rb in pairs:
         # ── Alternate section banner ──────────────────────────────────────────
@@ -629,6 +705,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
                 if footer_fn:
                     footer_fn(c, PW, PH)
                 c.showPage()
+                nav_pages += 1
                 c.setPageSize(A4)
                 c.setFont(MONO, FS)
                 if header_fn:
@@ -652,11 +729,14 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
             # Redraw column header for alternate section, still inside same table
             y = _draw_header(c, y)
             continue
-        if y - ROW_H * 2 < BOT_Y + 4:
+        va = _split_a(ra)
+        vb = _split_b(rb)
+        if y - _pair_height(va, vb) < BOT_Y + 4:
             _border(c, pg_top, y)
             if footer_fn:
                 footer_fn(c, PW, PH)
             c.showPage()
+            nav_pages += 1
             c.setPageSize(A4)
             c.setFont(MONO, FS)
             if header_fn:
@@ -679,6 +759,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
     if y < TOP_Y:
         _border(c, pg_top, y)
     c.showPage()
+    return nav_pages
 
 
 
@@ -723,7 +804,8 @@ def _safe_latin1(text):
     return text.encode('latin-1', errors='ignore').decode('latin-1')
 
 
-def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
+def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None,
+                        page_ident='', page_stamp=''):
     """
     Render NOTAM section in landscape two-column layout, closely matching real OFP style:
       - Compact 7pt monospaced text, zero inter-entry gap
@@ -783,8 +865,8 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
         HDR_FONT_BOLD = "Helvetica-Bold"
 
     # ── Page geometry ─────────────────────────────────────────────────────────
-    LW, LH  = landscape(letter)          # 792 × 612 pts
-    MARGIN  = 24
+    LW, LH  = landscape(A4)
+    MARGIN  = 28
     COL_GAP = 10
     COL_W   = (LW - 2 * MARGIN - COL_GAP) / 2
     TOP_Y   = LH - MARGIN - 12      # leaves room for the running page header
@@ -819,19 +901,19 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
     # ── Running page header ───────────────────────────────────────────────────
     # Flight ident left, generation timestamp right, on every NOTAM page:
     #   ENY3936 / KORF - KORD / 2024-09-25 / N772MR        2024-Sep-25 20:56
-    _page_ident = ""
+    _page_ident = page_ident
     for _l in notam_text.splitlines():
         _ls = _l.strip()
         if _ls.startswith("ID:"):
             _page_ident = _ls[3:].strip()
             break
-    _page_stamp = datetime.now(timezone.utc).strftime("%Y-%b-%d %H:%M")
+    _page_stamp = page_stamp or datetime.now(timezone.utc).strftime("%Y-%b-%d %H:%M")
     HDR_H = 14                      # vertical space reserved for the header
 
     def draw_page_header():
         if not _page_ident:
             return
-        c.setFont(HDR_FONT_BOLD, 7.5)
+        c.setFont('Helvetica', 7.5)
         c.setFillColor(colors.HexColor("#444444"))
         c.drawString(MARGIN, LH - MARGIN + 3, _safe_latin1(_page_ident))
         c.drawRightString(LW - MARGIN, LH - MARGIN + 3, _safe_latin1(_page_stamp))
@@ -853,6 +935,18 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
         c.setLineWidth(0.4)
         c.line(rx, BOT_Y, rx, TOP_Y)
 
+    total_form = 'notam_total_' + str(len(c._doc.idToObject))
+
+    def draw_page_number():
+        c.saveState()
+        c.setFont('Helvetica', 7.5)
+        c.setFillColor(colors.black)
+        prefix = f'Page {pages_drawn[0]} of '
+        c.drawString(MARGIN, 12, prefix)
+        c.translate(MARGIN + c.stringWidth(prefix, 'Helvetica', 7.5), 12)
+        c.doForm(total_form)
+        c.restoreState()
+
     def advance_column():
         nonlocal col_idx, y
         if col_idx == 0:
@@ -863,9 +957,10 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
             draw_col_rule()
             if footer_fn:
                 footer_fn(c, LW, LH)
+            draw_page_number()
             c.showPage()
             pages_drawn[0] += 1
-            c.setPageSize(landscape(letter))
+            c.setPageSize(landscape(A4))
             c.setFont(MONO, FS)
             draw_page_header()
             y = TOP_Y
@@ -938,44 +1033,20 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
             role_label = role_parts[0].strip()
             role_time  = role_parts[1].strip() if len(role_parts) > 1 else ""
 
-            c.setFont(HDR_FONT_BOLD, 7.5)
+            # Reference: role beside ICAO, airport name on the right.
             right_x = cx() + COL_W - PAD_X
-
-            if role_time:
-                # Draw time right-aligned: date digits muted, HH:MM white
-                time_tokens = re.split(r'(\d{2}:\d{2})', role_time)
-                full_w = c.stringWidth(_safe_latin1(role_time), HDR_FONT_BOLD, 7.5)
-                tx = right_x - full_w
-                for tp in time_tokens:
-                    if re.match(r'^\d{2}:\d{2}$', tp):
-                        c.setFillColor(C_WHITE)
-                    else:
-                        c.setFillColor(C_MUTED)
-                    c.drawString(tx, line_y, _safe_latin1(tp))
-                    tx += c.stringWidth(_safe_latin1(tp), HDR_FONT_BOLD, 7.5)
-                right_x = right_x - full_w - 6
-
-            role_w = c.stringWidth(_safe_latin1(role_label), HDR_FONT_BOLD, 7.5)
             c.setFillColor(C_WHITE)
-            c.drawString(right_x - role_w, line_y, _safe_latin1(role_label))
-
-            # Name line: "IATA - " white + city name muted
-            if iata_name:
-                safe_iata_name = _safe_latin1(iata_name)
-                dash_idx = safe_iata_name.find(" - ")
-                if dash_idx >= 0:
-                    prefix = safe_iata_name[:dash_idx + 3]
-                    suffix = safe_iata_name[dash_idx + 3:]
-                else:
-                    prefix = safe_iata_name
-                    suffix = ""
-                c.setFont(HDR_FONT_BOLD, 7.5)
-                c.setFillColor(C_WHITE)
-                c.drawString(after_icao, line_y, prefix)
-                px = after_icao + c.stringWidth(prefix, HDR_FONT_BOLD, 7.5)
-                if suffix:
-                    c.setFillColor(C_MUTED)
-                    c.drawString(px, line_y, suffix)
+            c.setFont(HDR_FONT_BOLD, 7.5)
+            c.drawString(after_icao, line_y, _safe_latin1(role_label))
+            name = _safe_latin1(iata_name)
+            room = max(30, right_x - after_icao - c.stringWidth(role_label, HDR_FONT_BOLD, 7.5) - 12)
+            size = min(7.5, room / max(1, c.stringWidth(name, HDR_FONT, 1)))
+            c.setFont(HDR_FONT, size)
+            c.drawRightString(right_x, line_y, name)
+            if role_time:
+                # Keep applicability times available without colliding with labels.
+                c.setFont(HDR_FONT, 6.5)
+                c.drawRightString(right_x, y - total_h + 3, _safe_latin1(role_time))
 
         line_y -= LINE_GAP
 
@@ -1019,7 +1090,7 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
         for li, ln in enumerate(lines):
             if li <= 1:
                 # Header and CREATED lines — keep as-is (truncate if needed)
-                wrapped.append(ln[:max_chars + 10])
+                wrapped.append(ln)
             else:
                 # Body — word-wrap
                 if len(ln) <= max_chars:
@@ -1031,10 +1102,12 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
 
         entry_h = len(wrapped) * LH_TEXT + PAD_V
 
-        # Truncate if taller than full column
+        # Long notices continue with their identity; never discard their tail.
+        remainder = []
         if entry_h > col_height:
             max_lines = int((col_height - PAD_V) / LH_TEXT) - 1
-            wrapped   = wrapped[:max_lines] + ["[...]"]
+            remainder = wrapped[max_lines:]
+            wrapped   = wrapped[:max_lines]
             entry_h   = len(wrapped) * LH_TEXT + PAD_V
 
         # Move whole box to next column if it won't fit
@@ -1069,11 +1142,20 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
             else:
                 c.setFont(MONO, FS)
                 c.setFillColor(C_TEXT_EXP if is_expired else C_TEXT)
-            c.drawString(cx() + PAD_X, text_y, _safe_latin1(ln[:max_chars + 10]))
+            printed = _safe_latin1(ln)
+            available = COL_W - 2 * PAD_X
+            measured = c.stringWidth(printed, c._fontname, c._fontsize)
+            if measured > available:
+                c.setFont(c._fontname, c._fontsize * available / measured)
+            c.drawString(cx() + PAD_X, text_y, printed)
             text_y -= LH_TEXT
 
         y -= entry_h
         c.setFillColor(C_TEXT)
+        if remainder:
+            advance_column()
+            repeated = lines[:2] if len(lines) > 1 and lines[1].startswith('CREATED') else lines[:1]
+            draw_notam_entry(repeated + ['CONTINUED'] + remainder, row_index, is_expired)
 
     def draw_text_lines(text_lines):
         """Render plain text lines (weather/SIGMET body content)."""
@@ -1318,7 +1400,7 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
         i += 1
 
     # ── Render ────────────────────────────────────────────────────────────────
-    c.setPageSize(landscape(letter))
+    c.setPageSize(landscape(A4))
     c.setFont(MONO, FS)
     y = TOP_Y
 
@@ -1373,6 +1455,12 @@ def _draw_notam_section(c, notam_text, font_name, font_size=7, footer_fn=None):
     draw_col_rule()
     if footer_fn:
         footer_fn(c, LW, LH)
+    draw_page_number()
+    c.beginForm(total_form)
+    c.setFont('Helvetica', 7.5)
+    c.setFillColor(colors.black)
+    c.drawString(0, 0, str(pages_drawn[0]))
+    c.endForm()
     c.showPage()
     return pages_drawn[0]
 
@@ -1489,6 +1577,11 @@ def save_as_pdf(filename, content):
     else:
         lines = str(content).split('\n')
 
+    document_ident = next((ln[len('[DOCUMENT_ID:'):-1] for ln in lines if ln.startswith('[DOCUMENT_ID:')), '')
+    document_stamp = next((ln[len('[DOCUMENT_STAMP:'):-1] for ln in lines if ln.startswith('[DOCUMENT_STAMP:')), '')
+    lines = [ln for ln in lines if not ln.startswith(('[DOCUMENT_ID:', '[DOCUMENT_STAMP:'))]
+    lines = prepare_pdf_lines(lines)
+
     if not lines:
         LOG.warning("No lines to write after processing")
         return
@@ -1506,7 +1599,7 @@ def save_as_pdf(filename, content):
         line_height = font_size + 2   # 11pts — original spacing
         page_margin = 50
         # Image layout (separate from text margins)
-        IMAGE_MARGIN = 24      # points (~0.33 inch)
+        IMAGE_MARGIN = 16      # A4 chart frame with a compact identity masthead
 
 
         # Font selection
@@ -1656,6 +1749,10 @@ def save_as_pdf(filename, content):
 
         while i < len(lines):
             line = lines[i]
+            # Empty spacing at a page edge is not a new page of content.
+            if not str(line).strip() and (y >= height - page_margin or y - line_height < page_margin):
+                i += 1
+                continue
             line_str_raw = str(line)
 
             # Skip any PAGE_HEADER or placeholder marker lines
@@ -1739,7 +1836,8 @@ def save_as_pdf(filename, content):
                     c.showPage()
                 _notam_pages = _draw_notam_section(
                     c, notam_text, _notam_font, font_size=8,
-                    footer_fn=_draw_release_footer) or 1
+                    footer_fn=_draw_release_footer, page_ident=document_ident,
+                    page_stamp=document_stamp) or 1
                 # _draw_notam_section ends with its own showPage()
                 width, height = A4
                 current_orientation = "portrait"
@@ -1760,11 +1858,12 @@ def save_as_pdf(filename, content):
                     navlog_lines.append(lines[i])
                     i += 1
                 i += 1  # skip [NAVLOG_END]
-                if y < height - page_margin:
+                _nav_closed = y < height - page_margin
+                if _nav_closed:
                     _draw_release_footer(c, width, height)
                     c.showPage()
                 # Build correct page header: replace "PAGE 1" with actual navlog page number
-                _navlog_page_num = max(1, page_count + 1 - _ph_offset)
+                _navlog_page_num = max(1, page_count + int(_nav_closed) - _ph_offset)
                 _navlog_page_offset = [0]  # mutable so inner fn can increment it
 
                 def _draw_navlog_page_header(cv, pg_w, pg_h, _fn=font_name,
@@ -1778,7 +1877,7 @@ def save_as_pdf(filename, content):
                     cv.drawString(79, pg_h - 36, _txt)
                     cv.restoreState()
 
-                _draw_navlog_table(c, navlog_lines, font_name, font_size=font_size,
+                _nav_pages = _draw_navlog_table(c, navlog_lines, font_name, font_size=font_size,
                                    footer_fn=_draw_release_footer,
                                    header_fn=_draw_navlog_page_header)
                 # _draw_navlog_table ends with its own showPage()
@@ -1786,7 +1885,7 @@ def save_as_pdf(filename, content):
                 current_orientation = "portrait"
                 c.setPageSize(A4)
                 c.setFont(font_name, font_size)
-                page_count += 1
+                page_count += (_nav_pages or 1) + int(_nav_closed)
                 # Pages after navlog (signature, winds) still need the OFP header
                 _draw_page_header(c, width, height, page_count)
                 y = height - page_margin
@@ -1850,7 +1949,8 @@ def save_as_pdf(filename, content):
                 continue
 
             if "[PAGEBREAK]" in str(line):
-                if y < height - page_margin:  # only turn page if content was drawn
+                _page_was_closed = current_orientation == "landscape" or y < height - page_margin
+                if _page_was_closed:
                     _draw_release_footer(c, width, height)
                     c.showPage()
                 if current_orientation == "landscape":
@@ -1858,7 +1958,7 @@ def save_as_pdf(filename, content):
                     current_orientation = "portrait"
                     c.setPageSize(A4)
                 c.setFont(font_name, font_size)
-                page_count += 1
+                page_count += int(_page_was_closed)
                 y = height - page_margin
                 # Inject page header as body text at top of new page
                 if _ph_active and _ph_l1_template and i > _ph_line_index:
@@ -1885,21 +1985,28 @@ def save_as_pdf(filename, content):
                 try:
                     url = line.strip()[7:-1]
 
-                    # Start image page
-                    _draw_release_footer(c, width, height)
-                    c.showPage()
-                    width, height = landscape(letter)
-                    c.setPageSize(landscape(letter))
+                    # Reuse a fresh page after an explicit break; an existing
+                    # landscape image always finishes before the next image.
+                    _image_closed = current_orientation == "landscape" or y < height - page_margin
+                    if _image_closed:
+                        _draw_release_footer(c, width, height)
+                        c.showPage()
+                    width, height = landscape(A4)
+                    c.setPageSize(landscape(A4))
                     current_orientation = "landscape"
                     c.setFont(font_name, font_size)
-                    page_count += 1
+                    page_count += int(_image_closed)
 
                     y = height - IMAGE_MARGIN
 
                     # Draw title
                     title = lines[i - 1].strip() if i > 0 else ""
                     if title:
-                        c.drawString(IMAGE_MARGIN, y, _safe_latin1(title))
+                        label = _safe_latin1(title)
+                        label_size = min(12, (width - IMAGE_MARGIN * 2) / max(1, c.stringWidth(label, 'Helvetica-Bold', 1)))
+                        c.setFont('Helvetica-Bold', label_size)
+                        c.drawString(IMAGE_MARGIN, y, label)
+                        c.setFont(font_name, font_size)
                         y -= line_height * 2
 
                     response = requests.get(url, timeout=10)
@@ -1959,6 +2066,8 @@ def save_as_pdf(filename, content):
                 if block_size < 3:  # Small block, try to keep together
                     lines_needed = max(lines_needed, block_size)
 
+            # Keep column headings with their first data row.
+            lines_needed = max(lines_needed, minimum_block_lines(line))
             # Calculate space needed
             space_needed = lines_needed * line_height
 
@@ -2294,7 +2403,8 @@ def format_alt_time(seconds):
 
 # --- XML Text Extraction Helper ---
 
-def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", arr_gate="", generation=0):
+def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", arr_gate="", generation=0,
+                                             pairing_seq="", mot=""):
     """
     Parse a SimBrief XML string and build the full OFP text blob.
 
@@ -2434,6 +2544,11 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         sched_enroute_time_sec = int(get_text("times/sched_time_enroute", "0")) % 86400
 
         # Time formatting - ADD ERROR HANDLING
+        from release_schedule import published_timing
+        _published = published_timing(root)
+        sched_out_sec, sched_in_sec = _published['out'], _published['into']
+        sched_block_sec, sched_enroute_time_sec = _published['block'], _published['air']
+
         def safe_format_time_elapsed(seconds):
             """Safely format time elapsed, handling None/invalid values."""
             try:
@@ -2812,7 +2927,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
             _oei_limiting_fix = ""
 
         # Build enhanced HOWGOZIT with OFP header - INITIALIZE AS EMPTY STRING
-        howgozit = ""
+        howgozit = f"[DOCUMENT_ID:{_notam_flight_ident(root)}]\n"
+        howgozit += f"[DOCUMENT_STAMP:{datetime.now(timezone.utc).strftime('%Y-%b-%d %H:%M')}]\n"
 
         # ── Build header lines (repeated on every page until weather) ─────────
         try:
@@ -3074,9 +3190,9 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         _rdist = int(float(get_text('general/route_distance') or 0))
         # ── Row formatter: label(19) fuel(6) time(4) [dist(4)] [BUFR(5)] ───────
         def _row(label, fuel, time_="", dist=None, bufr=None):
-            f = f"{int(float(fuel or 0)):05d}"   # 5 digits — aligns with ENRT BRN and MIN T/O
-            t = f"  {time_:>4}" if time_ else ""  # 2 spaces before time → time at col 27
-            d = f"  {int(dist):04d}" if dist is not None else ""
+            f = f"{int(float(fuel or 0)):05d}".rjust(6)  # Same six-column slot as summary fuel.
+            t = f"  {time_:>4}" if time_ else ""  # TIME starts at column 28 for every row
+            d = (f"  {int(dist):04d}" if time_ else f"        {int(dist):04d}") if dist is not None else ""
             b = f"       BUFR {fz5(bufr)}" if bufr else ""
             return f"{label:<19}{f}{t}{d}{b}\n"
 
@@ -3260,27 +3376,14 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         else:
             actual_off_fmt = est_off_fmt.replace(":", "").replace("Z", "")
 
-        def convert_to_local_time(utc_time_str, timezone_offset):
-            if not utc_time_str or len(utc_time_str.rstrip('Z')) < 4:
-                return "0000"
-            if utc_time_str.endswith('Z'):
-                utc_time_str = utc_time_str[:-1]
-            try:
-                hours   = int(utc_time_str[:2])
-                minutes = int(utc_time_str[2:])
-            except ValueError:
-                return "0000"
-            local_hours = (hours + timezone_offset) % 24
-            if local_hours < 0:
-                local_hours += 24
-            return f"{local_hours:02d}{minutes:02d}"
+        from release_schedule import local_clock as convert_to_local_time
 
         orig_timezone = get_text('times/orig_timezone')
         dest_timezone = get_text('times/dest_timezone')
-        sched_out_local = convert_to_local_time(sched_out_fmt, int(float(orig_timezone or '0')))
-        sched_in_local  = convert_to_local_time(sched_in_fmt,  int(float(dest_timezone or '0')))
-        est_out_local   = convert_to_local_time(est_out_hhmm,  int(float(orig_timezone or '0')))
-        est_in_local    = convert_to_local_time(est_in_fmt,    int(float(dest_timezone or '0')))
+        sched_out_local = convert_to_local_time(sched_out_fmt, orig_timezone)
+        sched_in_local  = convert_to_local_time(sched_in_fmt,  dest_timezone)
+        est_out_local   = convert_to_local_time(est_out_hhmm,  orig_timezone)
+        est_in_local    = convert_to_local_time(est_in_fmt,    dest_timezone)
 
         # ── RAMP WT ±1000 — computed here, written after PAYLOAD ─────────────
         try:
@@ -3908,7 +4011,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
 
         try:
             _fos_ctx = _fos_context(root)
-            howgozit += build_nsc_page(root, _fos_ctx, cpt=cptn, fo=fo, gate=gate, arr_gate=arr_gate)
+            howgozit += build_nsc_page(root, _fos_ctx, cpt=cptn, fo=fo, gate=gate, arr_gate=arr_gate,
+                                        seq=pairing_seq, mot=mot)
             howgozit += build_fi_page(root, _fos_ctx, cpt=cptn, gate=gate, arr_gate=arr_gate)
             howgozit += build_fil_page(root, _fos_ctx)
         except Exception as _fos_e:
@@ -4204,7 +4308,12 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
 
         # acdata already parsed above — used here for max cargo
         def calculate_cargo_distribution(total_cargo):
-            """Split cargo into forward and aft compartments, both rounded to nearest 100 (up from 30)."""
+            """A32F preserves exact cargo mass; legacy fleets retain display rounding."""
+
+            if icao_code_for_speeds in {'A319','A320','A20N','A321','A21N'}:
+                from loadplan_payload import cargo_split, identity_from_ofp
+                planned_bins = cargo_split(total_cargo, identity_from_ofp(root))
+                return planned_bins['forward_lbs'], planned_bins['aft_lbs']
 
             # Round to nearest 100, rounding up from 30
             def round_to_100(val):
@@ -4250,6 +4359,22 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         fwd_actual, aft_actual = calculate_cargo_distribution(actual_cargo)
         cargo_rounded          = fwd_actual + aft_actual
 
+        _wb_icao = (get_text("aircraft/icaocode", "") or "").upper().replace("-", "")
+        _is_md80_wb = _wb_icao.startswith("MD8") or _wb_icao == "S80"
+        md80_zones, md80_overflow = distribute_md80_cargo(actual_cargo)
+        md80_master=None
+        if _is_md80_wb:
+            from md80_master import from_ofp
+            md80_master=from_ofp(root)
+            _zones=md80_master['wbd_load']['planned']['zones_lbs']
+            md80_zones={k:int(v) for k,v in _zones.items()}
+            _remaining=int(round(actual_cargo))-sum(md80_zones.values())
+            for k in sorted(_zones,key=lambda k:_zones[k]-md80_zones[k],reverse=True)[:_remaining]:
+                md80_zones[k]+=1
+            md80_overflow=0
+        if _is_md80_wb:
+            cargo_rounded = actual_cargo
+
         oew_s            = _wb_int(oew)
         est_zfw_s        = _wb_int(est_zfw)
         max_zfw_s        = _wb_int(max_zfw)
@@ -4272,6 +4397,33 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         except (ValueError, TypeError):
             total_pax_wt_s = "0"
 
+        if _is_md80_wb:
+            _wb_rows = (
+                f"{f'EOW     {str(oew_s):>6}  ZFW  {str(est_zfw_s):>6}  MZFW {str(max_zfw_s):>6}':<44}"
+                f"F1 {MD80_CARGO_ZONE_LIMITS_LB['F1']:>5} {md80_zones['F1']:>7}\n"
+                f"{f'PSGR WT {str(total_pax_wt_s):>6}  FUEL {str(plan_ramp_s):>6}P *** STD ***':<44}"
+                f"F2 {MD80_CARGO_ZONE_LIMITS_LB['F2']:>5} {md80_zones['F2']:>7}\n"
+                f"{f'CGO WT  {str(cargo_rounded):>6}  RMP  {str(ramp_weight_formatted_s):>6}  MRMP {str(max_tow_struct_s):>6}':<44}"
+                f"A1 {MD80_CARGO_ZONE_LIMITS_LB['A1']:>5} {md80_zones['A1']:>7}\n"
+                f"{('BALLAST      0  TXI  ' + str(taxi_fuel_s).rjust(6)):<44}"
+                f"A2 {MD80_CARGO_ZONE_LIMITS_LB['A2']:>5} {md80_zones['A2']:>7}\n"
+            )
+            _instructions=md80_master['wbd_load']['instructions']
+            _wb_rows += (f" MD80 LOAD PAX FWD {_instructions['pax_fwd']} / AFT {_instructions['pax_aft']}\n"
+                         f" TOW AIM CG {md80_master['aim_cg']['value']:.1f} PCT MAC\n")
+            if md80_overflow:
+                _wb_rows += f" CARGO UNALLOCATED - EXCEEDS FOUR-ZONE LIMIT {md80_overflow} LB\n"
+        else:
+            _wb_rows = (
+                f"{f'EOW     {str(oew_s):>6}  ZFW  {str(est_zfw_s):>6}  MZFW {str(max_zfw_s):>6}':<44}"
+                f"F1 {str(fwd_max):>5} {str(fwd_actual):>7}\n"
+                f"{f'PSGR WT {str(total_pax_wt_s):>6}  FUEL {str(plan_ramp_s):>6}P *** STD ***':<44}"
+                f"A1 {str(aft_max):>5} {str(aft_actual):>7}\n"
+                f"CGO WT  {str(cargo_rounded):>6}  RMP  {str(ramp_weight_formatted_s):>6}"
+                f"  MRMP {str(max_tow_struct_s):>6}\n"
+                f"BALLAST {'0':>6}  TXI  {str(taxi_fuel_s):>6}\n"
+            )
+
         howgozit += (
             "\n"
             + "\n" * 4
@@ -4281,17 +4433,11 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
             # TOTALS and LIMITS columns left.
             # LOAD/TOTALS occupy a fixed 44 columns so the CMPT block that
             # follows starts in the same place on both rows.
-            f"{f'EOW     {str(oew_s):>6}  ZFW  {str(est_zfw_s):>6}  MZFW {str(max_zfw_s):>6}':<44}"
-            f"F1 {str(fwd_max):>5} {str(fwd_actual):>7}\n"
-            f"{f'PSGR WT {str(total_pax_wt_s):>6}  FUEL {str(plan_ramp_s):>6}P *** STD ***':<44}"
-            f"A1 {str(aft_max):>5} {str(aft_actual):>7}\n"
-            f"CGO WT  {str(cargo_rounded):>6}  RMP  {str(ramp_weight_formatted_s):>6}"
-            f"  MRMP {str(max_tow_struct_s):>6}\n"
-            f"BALLAST {'0':>6}  TXI  {str(taxi_fuel_s):>6}\n"
-            f"{'':8}{'':6}  TOW  {str(est_tow_s):>6}  MTOW {str(max_tow_struct_s):>6}\n"
-            f"                        {'CNFIG':<8}F {config.get('F',0):<3} C {config.get('C',0):<3} W {config.get('W',0):<3} Y {config.get('Y',0):<3} CAP {max_seats:<3}\n"
-            f"                        {'PSGRS':<8}F {distributed_pax.get('F',0):<3} C {distributed_pax.get('C',0):<3} W {distributed_pax.get('W',0):<3} Y {distributed_pax.get('Y',0):<3} TOT {total_assigned:<3}\n"
-            f"CRT ADDRESS L036   AGENT {random_name():<20}PHONE 614-454-5685\n"
+            + _wb_rows
+            + f"{'':8}{'':6}  TOW  {str(est_tow_s):>6}  MTOW {str(max_tow_struct_s):>6}\n"
+            + f"                        {'CNFIG':<8}F {config.get('F',0):<3} C {config.get('C',0):<3} W {config.get('W',0):<3} Y {config.get('Y',0):<3} CAP {max_seats:<3}\n"
+            + f"                        {'PSGRS':<8}F {distributed_pax.get('F',0):<3} C {distributed_pax.get('C',0):<3} W {distributed_pax.get('W',0):<3} Y {distributed_pax.get('Y',0):<3} TOT {total_assigned:<3}\n"
+            + f"CRT ADDRESS L036   AGENT {random_name():<20}PHONE 614-454-5685\n"
             + "*" * 63 + "\n\n"
         )
 
@@ -5329,7 +5475,7 @@ def _build_etops_oceanic_pdf(root):
     """
     ETOPS Critical Fuel Scenario + Oceanic Route Verification pages.
     Uses navlog-table drawing primitives:
-      - A4, LM=55, RM=103, same font/FS/ROW_H/HDR_H as _draw_navlog_table
+      - A4, with ETOPS page geometry measured from the SimBrief OFP
       - canvas.line() horizontal rules after every row
       - _border2() outer rect drawn once at end
       - stringWidth() for right-aligned numeric fields
@@ -5342,8 +5488,10 @@ def _build_etops_oceanic_pdf(root):
     from reportlab.lib import colors
 
     PW, PH = A4
-    LM = 46; RM = 46; TM = 46; BM = 45
-    CW = PW - LM - RM          # 437 pts — same as navlog TW
+    # SimBrief's ETOPS table is deliberately narrower than its navlog.  Keep
+    # these page-specific measurements independent from the ORV/navlog grids.
+    LM = 63.5; RM = 71.5; TM = 58.5; BM = 45
+    CW = PW - LM - RM
 
     # ── Font ─────────────────────────────────────────────────────────────────
     if _cached_font_choice == "2":
@@ -5371,31 +5519,35 @@ def _build_etops_oceanic_pdf(root):
     BLACK  = colors.black
 
     FS    = 9.0
-    ROW_H = FS * 1.8          # tighter rows to reduce table height
-    HDR_H = ROW_H * 1.05     # compact — just over one row height per header line
+    ROW_H = 13.75
+    HDR_H = 16.75
+    TITLE_H = 47.5
     PAD   = 3
 
-    # ── Column positions — left-edge, full-width spread (CW≈523pt, 20pt gaps) ──
-    # All columns left-anchored from x + PAD; right edge = left + chars*CH
+    # ── Column positions ─────────────────────────────────────────────────────
+    # Absolute offsets measured from the SimBrief reference.  A proportional
+    # grid made the narrow SEQ/TYPE pair collide and shifted every diversion
+    # value progressively farther from its header.
     # Main-point row
-    X_SEQ      = LM + 0.000 * CW
-    X_TYPE     = LM + 0.030 * CW
-    X_LATLONG  = LM + 0.160 * CW
-    X_REMF     = LM + 0.440 * CW
-    X_MINREQ   = LM + 0.565 * CW
-    X_EET      = LM + 0.680 * CW
-    X_SCENARIO = LM + 0.790 * CW
+    X_SEQ      = LM
+    X_TYPE     = LM + 24.0
+    X_LATLONG  = LM + 114.0
+    X_REMF     = LM + 223.0
+    X_MINREQ   = LM + 264.5
+    X_EET      = LM + 319.0
+    X_SCENARIO = LM + 360.5
 
     # Diversion sub-columns — all left-anchored
-    X_E        = LM + 0.000 * CW   # "E"
-    X_ALTN     = LM + 0.018 * CW
-    X_GCD      = LM + 0.082 * CW
-    X_FL       = LM + 0.148 * CW
-    X_COMP     = LM + 0.205 * CW
-    X_TMP      = LM + 0.272 * CW
-    X_TD       = LM + 0.328 * CW
-    X_AI       = LM + 0.382 * CW
+    X_E        = LM
+    X_ALTN     = LM + 24.5
+    X_GCD      = LM + 54.5
+    X_FL       = LM + 84.0
+    X_COMP     = LM + 114.0
+    X_TMP      = LM + 145.0
+    X_TD       = LM + 168.5
+    X_AI       = LM + 193.0
     X_TRIPF    = X_REMF             # same column as REMF
+    X_MINREQ   = LM + 265.5
     X_TIME     = X_EET              # same column as EET
     X_WINDOW   = X_SCENARIO         # same column as SCENARIO
 
@@ -5469,14 +5621,15 @@ def _build_etops_oceanic_pdf(root):
         c.setStrokeColor(BLACK); c.setLineWidth(1.0)
         c.rect(LM, bot_y, CW, top_y - bot_y, fill=0, stroke=1)
 
-    def _title_band(text, grey=False):
+    def _title_band(text, grey=False, height=None):
+        band_h = HDR_H if height is None else height
         c.setFillColor(NAV_BG if grey else colors.white)
-        c.rect(LM, _s.y - HDR_H, CW, HDR_H, fill=1, stroke=0)
+        c.rect(LM, _s.y - band_h, CW, band_h, fill=1, stroke=0)
         c.setFont(_mono, FS); c.setFillColor(BLACK)
-        c.drawCentredString(PW / 2, _s.y - HDR_H + (HDR_H - FS) / 2 + 1, _safe_latin1(text))
+        c.drawCentredString(PW / 2, _s.y - band_h + (band_h - FS) / 2 + 1, _safe_latin1(text))
         c.setStrokeColor(BLACK); c.setLineWidth(1.0)
-        c.line(LM + 0.5, _s.y - HDR_H, LM + CW - 0.5, _s.y - HDR_H)
-        _s.y -= HDR_H
+        c.line(LM + 0.5, _s.y - band_h, LM + CW - 0.5, _s.y - band_h)
+        _s.y -= band_h
 
     def _col_header_etops():
         """Two-row column header matching SimBrief ETOPS table."""
@@ -5531,10 +5684,11 @@ def _build_etops_oceanic_pdf(root):
                (root.findtext("general/flight_number") or "")).strip()
                if ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789- /")
         try:
-            ts = int(root.findtext("times/sched_out") or "0")
+            ts = int(root.findtext("params/time_generated")
+                     or root.findtext("times/sched_out") or "0")
             dt = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%b-%d %H:%M:%SZ").upper()
         except: dt = ""
-        _rel_ver = rel or __version__
+        _rel_ver = f"{rel}.0" if rel.isdigit() else (rel or __version__)
         c.setFont(_mono, FS); c.setFillColor(BLACK)
         c.drawString(LM, PH - 36,
                      _safe_latin1(f"PAGE {page_num}  RELEASE {_rel_ver}  {dt}  {orig}-{dest}  {flt}"))
@@ -5582,7 +5736,16 @@ def _build_etops_oceanic_pdf(root):
                         }.get(cc, f"1EO AUTO {cc}" if cc else "1EO AUTO DCP+")
 
     header_nm = ""
-    if etp_point is not None:
+    # SimBrief supplies the authorized ETOPS-rule distance separately from
+    # the individual ETP-to-alternate GCDs.  Preserve its precision when it
+    # is present; only fall back to the longest diversion leg for older XML.
+    for _distance_tag in ("rule_distance", "max_distance", "maximum_distance",
+                          "etops_distance", "threshold_distance"):
+        _distance_value = (etops_section.findtext(_distance_tag) or "").strip()
+        if _distance_value:
+            header_nm = f"{_distance_value}NM"
+            break
+    if not header_nm and etp_point is not None:
         try:
             dists = [float(d.findtext("distance","0"))
                      for d in etp_point.findall("div_airport")]
@@ -5597,7 +5760,7 @@ def _build_etops_oceanic_pdf(root):
 
     title_txt = (f"CRITICAL FUEL SCENARIO BASED ON {etops_rule}MIN / {header_nm}"
                  if header_nm else f"CRITICAL FUEL SCENARIO  ETOPS-{etops_rule}")
-    _title_band(title_txt)
+    _title_band(title_txt, height=TITLE_H)
     _col_header_etops()
 
     seq = [1]
@@ -5633,6 +5796,9 @@ def _build_etops_oceanic_pdf(root):
             _scen_vs = _scen_vs[:-1]
         _str_at(X_SCENARIO, _scen_vs)
         _advance(rule=False)
+        # SimBrief leaves one blank row between a point and its diversion
+        # airport detail; keeping it also makes the point groups scan cleanly.
+        _advance(rule=False)
         seq[0] += 1
 
         # diversion rows
@@ -5658,9 +5824,13 @@ def _build_etops_oceanic_pdf(root):
             # TD
             td_s   = fmt_signed(_gf(div,"avg_temp_dev") or _gf(div,"oat_isa_dev"))
             # TRIPF
-            burn_s = fmt_fuel(_gf(div,"fuel_trip") or _gf(div,"div_burn") or pt_div_burn)
+            burn_s = fmt_fuel(_gf(div,"fuel_trip") or _gf(div,"trip_fuel")
+                              or _gf(div,"fuel_burn") or _gf(div,"burn")
+                              or _gf(div,"div_burn") or pt_div_burn)
             # MINREQ
-            minfob_s = fmt_fuel(_gf(div,"fuel_min_reqd") or _gf(div,"min_fob")
+            minfob_s = fmt_fuel(_gf(div,"fuel_min_reqd") or _gf(div,"fuel_reqd")
+                                 or _gf(div,"required_fuel") or _gf(div,"min_req")
+                                 or _gf(div,"min_fob")
                                  or _gf(div,"critical_fuel") or pt_crit_fuel)
             # TIME
             eet_d  = fmt_eet(_gf(div,"eet") or _gf(div,"div_time") or pt_div_time)
@@ -5691,7 +5861,6 @@ def _build_etops_oceanic_pdf(root):
         c.setStrokeColor(BLACK); c.setLineWidth(0.75)
         c.line(LM + 0.5, _s.y, LM + CW - 0.5, _s.y)
 
-    _section_rule()
     emit_point(entry_point, "ETOPS_ENTRY")
     _section_rule()
     emit_point(etp_point,   "ETOPS_ETP")
@@ -6334,11 +6503,7 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
             return "    "
 
     def _line1(name, lat, lon, mc, mk, gs, td, sd, st, sb):
-        """Build line 1: name(≥10 left-padded, no truncation) SP lat(6) SP lon(7) SP mc(3) SP mk(3) SP gs(3) SP td(3) SP sd(4) SP st(4) SP sb(4).
-
-        Long names like "TOP OF CLIMB" (12 chars) overflow naturally — consistent with the PDF.
-        """
-        n_s   = f"{name[:14]:<14}"   # hard clip at 14 chars (e.g. CHICAGO O'HARE)
+        """Encode named columns without truncating fix names or shifting blank cells."""
         lat_s = _fmt_lat(lat)   # 6 chars
         lon_s = _fmt_lon(lon)   # 7 chars
         mc_s  = f"{int(float(mc)):>3}"  if mc  else "   "
@@ -6348,17 +6513,10 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
         sd_s  = f"{int(float(sd)):04d}" if sd  else "    "
         st_s  = _fmt_hhmm(st)
         sb_s  = _fmt_fuel(sb)
-        return f"{n_s} {lat_s} {lon_s} {mc_s} {mk_s} {gs_s} {td_s} {sd_s} {st_s} {sb_s}"
+        return '[NAV_A:' + json.dumps([name, '', lat_s, lon_s, mc_s.strip(), mk_s.strip(), gs_s.strip(), td_s.strip(), sd_s.strip(), st_s.strip(), sb_s.strip(), '']) + ']'
 
     def _line2(ident, fl, wind_dir, wind_spd, wcp, mh, trr, tas, i_col, ttlt, ttlb, tldr, th):
-        """Build line 2: ident(14) fl(3) SP wind(6) SP wcp(3) SP*5 mh(3) SP trr(3) SP tail...
-
-        Tail section is variable-width (I and TLDR only appear when present):
-          - No I, no TLDR : TAS SP TTLT SP TTLB SP TH
-          - TLDR only      : TAS SP*4 TLDR(3) SP TTLT SP TTLB SP TH
-          - I + TLDR       : TAS SP*3 I(1) SP*2 TLDR(3) SP TTLT SP TTLB SP TH
-        """
-        id_s   = f"{(ident or ''):<14}"[:14]
+        """Encode lower-row columns explicitly, including long elapsed times."""
         fl_s   = f"{int(float(fl)):>3}"  if fl  else "   "
         if wind_dir and wind_spd:
             w_s    = f"{int(float(wind_dir)):03d}{int(float(wind_spd)):03d}"
@@ -6375,23 +6533,10 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
         ttlb_s = _fmt_fuel(ttlb)
         th_s   = f"{int(float(th)):>2}"  if th   else "  "
 
-        has_tldr = bool(tldr and _sf(tldr) > 0)
-        has_i    = bool(i_col and str(i_col).strip() not in ("", "0", "---"))
-
-        if has_i and has_tldr:
-            i_s    = str(i_col).strip()[:1]
-            tldr_s = f"{int(float(tldr)):3d}"
-            tail   = f"{tas_s}   {i_s} {tldr_s} {ttlt_s} {ttlb_s} {th_s}"
-        elif has_tldr:
-            tldr_s = f"{int(float(tldr)):3d}"
-            tail   = f"{tas_s}     {tldr_s} {ttlt_s} {ttlb_s} {th_s}"
-        elif has_i:
-            i_s    = str(i_col).strip()[:1]
-            tail   = f"{tas_s}   {i_s}   {ttlt_s} {ttlb_s} {th_s}"
-        else:
-            tail   = f"{tas_s} {ttlt_s} {ttlb_s} {th_s}"
-
-        return f"{id_s}{fl_s}{w_gap}{wcp_s}     {mh_s} {trr_s} {tail}"
+        return '[NAV_B:' + json.dumps([ident or '', fl_s.strip(), w_s,
+            wcp_s.strip(), mh_s.strip(), trr_s.strip(), tas_s.strip(),
+            str(i_col).strip() if i_col and str(i_col).strip() not in ('0', '---') else '',
+            str(int(float(tldr))) if tldr else '', ttlt_s.strip(), ttlb_s.strip(), th_s.strip()]) + ']'
 
     # ── Build the navlog ─────────────────────────────────────────────────────
     fixes = root.findall("navlog/fix")
@@ -7029,7 +7174,14 @@ def write_forecast_winds(root,
                 if not link:
                     continue
                 url = base_dir.rstrip("/") + "/" + link.lstrip("/") if base_dir else link
-                images_text += f"{map_name}\n[IMAGE:{url}]\n\n"
+                map_identity = _notam_flight_ident(root)
+                map_label = 'ROUTECHART' if map_name.strip().lower() in {'route', 'route map', 'enroute chart', 'enroute'} else map_name.upper()
+                try:
+                    issued = datetime.fromtimestamp(int(root.findtext('params/time_generated')), tz=timezone.utc).strftime('%Y-%m-%d %H:%MZ')
+                    map_identity += f' / OFP ISSUED {issued}'
+                except (TypeError, ValueError, OSError, OverflowError):
+                    pass
+                images_text += f"{map_label} - {map_identity}\n[IMAGE:{url}]\n\n"
             images_text += "\n[PAGEBREAK]\n"
 
     return winds, wx, images_text
@@ -7987,7 +8139,8 @@ _AI_SUB_RATE       = 0.0015    # anti-ice climb penalty (fraction of TOW per 100
 # ===========================================================================
 
 
-def generate_enhanced_howgozit(user_id, output_path=None, gate="", arr_gate="", generation=0):
+def generate_enhanced_howgozit(user_id, output_path=None, gate="", arr_gate="", generation=0,
+                               pairing_seq="", mot=""):
     """Fetch SimBrief XML, parse it, generate enhanced HOWGOZIT text with OFP, and save as PDF.
 
     gate/arr_gate override the DECS pages' (NSC/FI/fuel-service) synthesized
@@ -8017,7 +8170,9 @@ def generate_enhanced_howgozit(user_id, output_path=None, gate="", arr_gate="", 
 
         # --- Generate HOWGOZIT data ---
         LOG.debug("About to call parse_simbrief_data_to_howgozit_with_ofp")
-        result = parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate=gate, arr_gate=arr_gate, generation=generation)
+        result = parse_simbrief_data_to_howgozit_with_ofp(
+            xml_data, takeoff_time, gate=gate, arr_gate=arr_gate, generation=generation,
+            pairing_seq=pairing_seq, mot=mot)
 
         # Add detailed debugging
         LOG.debug(f"[DBG: Result type: {type(result)}")

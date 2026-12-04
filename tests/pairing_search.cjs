@@ -9,18 +9,27 @@ const changes = [];
 const node = () => ({isConnected: true, children: [], setAttribute(){}, appendChild(child){this.children.push(child);}});
 const body = {firstChild: {}, innerHTML: 'existing results'};
 let resolveRequest;
+let requestUrl;
 const context = vm.createContext({
   document: {createElement: node, getElementById: () => body},
   setTimeout: (fn, delay) => { timers.set(++id, {fn, at: now + delay}); return id; },
   clearTimeout: key => timers.delete(key),
   showLoading: () => { throw Error('Search must preserve the input while loading'); },
-  fetch: () => new Promise(resolve => { resolveRequest = resolve; }),
+  fetch: url => { requestUrl = url; return new Promise(resolve => { resolveRequest = resolve; }); },
   encodeURIComponent,
 });
-vm.runInContext("let _pairingSearchRevision = 0; let _librarySearch = ''; let _layerSearch = ''; const _libraryPath = {opr:'NAC',base:'PHX',fleet:'320'};", context);
+vm.runInContext("let _pairingSearchRevision = 0; let _librarySearch = ''; let _libraryDays = ''; let _libraryAq = '', _librarySplitDuty = '', _libraryAirports = [], _libraryQual = ''; let _librarySort = ''; let _librarySortCategory = ''; let _layerSearch = ''; const _libraryPath = {opr:'NAC',base:'PHX',fleet:'320'};", context);
 vm.runInContext(section('function _pairingSearchControl(', '\nfunction _criterionField('), context);
 vm.runInContext(section('async function libraryShowSequences(', '\nasync function libraryShowSequenceDetail('), context);
 vm.runInContext(section('async function layerShowPairings(', '\n// Structurally parallel to libraryShowSequenceDetail'), context);
+vm.runInContext(section('function _bidDraftEntry(', '\nfunction _bidDraftPanel('), context);
+const match = {opr:'NAC', base:'MIA', fleet:'737/I', seq:'17', days:4};
+const award = context._bidDraftEntry(match, '2026-11-29', []);
+assert.equal(award.end, '2026-12-02');
+assert.equal(context._bidDraftEntry(match, '2026-12-02', [award]), null);
+assert.equal(context._bidDraftEntry(match, '2026-11-26', [award]), null);
+assert.equal(context._bidDraftEntry(match, '2026-12-03', [award]).end, '2026-12-06');
+assert.equal(context._bidDraftEntry(match, '2026-02-30', []), null);
 const input = context._pairingSearchControl('', value => changes.push(value)).children[0];
 function advance(ms) {
   now += ms;
@@ -57,5 +66,22 @@ assert.equal(changes.at(-1), ''); input.isConnected = true;
   resolveRequest({ok:true, json:async () => []});
   await pending;
   assert.equal(body.innerHTML, 'existing results');
-  console.log('PASS: pause, Enter, composition, clear, navigation and stale search responses');
+  for (const [sort, expected] of [['-block', '-block'], [undefined, '-block'], ['', '']]) {
+    const pendingSort = context.libraryShowSequences(sort, 'LAX');
+    assert.equal(vm.runInContext('_librarySort', context), expected);
+    assert.equal(requestUrl.includes('sort=-block'), expected === '-block');
+    resolveRequest({ok:true, json:async () => []}); await pendingSort;
+  }
+  const filtered = context.libraryShowSequences('legs', 'LAX', '4');
+  assert.match(requestUrl, /sort=legs&q=LAX&days=4/);
+  resolveRequest({ok:true, json:async () => []}); await filtered;
+  const retained = context.libraryShowSequences(undefined, 'LAX');
+  assert.match(requestUrl, /sort=legs&q=LAX&days=4/);
+  resolveRequest({ok:true, json:async () => []}); await retained;
+  vm.runInContext("_libraryPath.fleet = '737';", context);
+  const changedCategory = context.libraryShowSequences(undefined, '');
+  assert.equal(vm.runInContext('_librarySort', context), '');
+  assert.equal(vm.runInContext('_libraryDays', context), '');
+  resolveRequest({ok:true, json:async () => []}); await changedCategory;
+  console.log('PASS: debounce, stale responses, retained category sort and category reset');
 })().catch(error => { console.error(error); process.exitCode = 1; });

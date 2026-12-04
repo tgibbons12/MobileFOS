@@ -223,7 +223,7 @@ def build_wbd_page(root, ctx=None, gate=""):
 # ---------------------------------------------------------------------------
 # NSC — flight/crew status (the crew list page)
 # ---------------------------------------------------------------------------
-def build_nsc_page(root, ctx=None, cpt="", fo="", gate="", arr_gate=""):
+def build_nsc_page(root, ctx=None, cpt="", fo="", gate="", arr_gate="", seq="", mot=""):
     ctx = ctx or build_context(root)
     c   = ctx
     rng = c['rng']
@@ -232,26 +232,22 @@ def build_nsc_page(root, ctx=None, cpt="", fo="", gate="", arr_gate=""):
     base      = c['dest']
     gate      = gate or (_txt(root, 'origin/gate') or "A2")
     arr_gate  = arr_gate or (_txt(root, 'destination/gate') or f"L{rng.randint(2, 30)}")
-    seq       = f"{rng.randint(20000, 22999)}/{c['sched_out'].strftime('%y')}"
+    # A generated leg may carry its PBS pairing sequence; only standalone
+    # SimBrief releases need the legacy deterministic placeholder.
+    seq       = str(seq or "").strip() or f"{rng.randint(20000, 22999)}/{c['sched_out'].strftime('%y')}"
 
-    def _abbrev(name, seat):
-        """'BACHAND BA' style — surname plus initials."""
+    def _crew_name(name, seat):
+        """Use the full dispatched name; never turn it into initials."""
         if not _has_name(name):
             return _flight_attendant(rng)
-        parts = [p for p in str(name).replace(',', ' ').split() if p]
-        if not parts:
-            return f"CREW {seat}"
-        if len(parts) == 1:
-            return parts[0].upper()
-        surname = parts[-1].upper()
-        initials = "".join(p[0] for p in parts[:-1]).upper()
-        return f"{surname} {initials}"
+        normalized = " ".join(str(name).replace(',', ' ').split())
+        return normalized.title() if normalized.isupper() else (normalized or f"CREW {seat}")
 
     dep_sked = f"{_hhmm(c['sched_out'])}/{c['dd']}"
     dep_act  = f"{_hhmm(c['est_out'])}/{c['dd']}"
     arr_sked = f"{_hhmm(c['sched_in'])}/{c['dd']}"
     arr_act  = f"{_hhmm(c['est_in'])}/{c['dd']}"
-    mot      = (c['est_out'] + timedelta(hours=11)).strftime("%H%M")
+    mot      = "".join(ch for ch in str(mot or "") if ch.isdigit())[:4] or (c['est_out'] + timedelta(hours=11)).strftime("%H%M")
 
     out  = _head(cmd, c)
     out += (f"{c['flt_disp']}/{c['dd']} 1A {c['tail'][-4:] or c['fin']}   "
@@ -264,19 +260,19 @@ def build_nsc_page(root, ctx=None, cpt="", fo="", gate="", arr_gate=""):
     out += "\n"
     _hdr = list(" " * 70)
     for _lbl, _col in (("BASE", 0), ("SEAT", 5), ("SEN", 10), ("NAME", 15),
-                       ("EMP", 38), ("SEQ", 46), ("MOT", 56), ("LMT", 62)):
+                       ("EMP", 44), ("SEQ", 52), ("MOT", 62), ("LMT", 68)):
         _hdr[_col:_col + len(_lbl)] = list(_lbl)
     out += "".join(_hdr).rstrip() + "\n"
 
     crew = [
-        (base, 'CA', f"{rng.randint(1000, 3999)}", _abbrev(cpt, 'CA'), '', seq, mot, mot),
-        (base, 'FO', f"{rng.randint(1000, 3999)}", _abbrev(fo,  'FO'), '', seq, mot, mot),
+        (base, 'CA', f"{rng.randint(1000, 3999)}", _crew_name(cpt, 'CA'), '', seq, mot, mot),
+        (base, 'FO', f"{rng.randint(1000, 3999)}", _crew_name(fo,  'FO'), '', seq, mot, mot),
         (base, '01', f"{rng.randint(1000, 3999)}", f"{_flight_attendant(rng)}", '', seq, 'N/A', ''),
         (base, '02', f"{rng.randint(1000, 3999)}", f"{_flight_attendant(rng)}", '01', seq, 'N/A', ''),
     ]
     for b, seat, sen, name, pos, sq, mt, lmt in crew:
         emp = f"{rng.randint(100000, 999999)}"
-        out += (f"{b:<4} {seat:<4} {sen:<4} {name:<20}{pos:<3}{emp:<8}"
+        out += (f"{b:<4} {seat:<4} {sen:<4} {name:<26}{pos:<3}{emp:<8}"
                 f"{sq:<10}{mt:<6}{lmt}").rstrip() + "\n"
 
     out += "\nDEADHEADING\n"
@@ -286,8 +282,10 @@ def build_nsc_page(root, ctx=None, cpt="", fo="", gate="", arr_gate=""):
     return out
 
 
-_FA_SURNAMES = ["MAGNUSON", "CARR", "OKONKWO", "DELANEY", "HOLBROOK", "REYES",
-                "VANCE", "PRUITT", "ASHFORD", "LINDQVIST", "TRUJILLO", "BEAUMONT"]
+_FA_SURNAMES = ["Magnuson", "Carr", "Okonkwo", "Delaney", "Holbrook", "Reyes",
+                "Vance", "Pruitt", "Ashford", "Lindqvist", "Trujillo", "Beaumont"]
+_FA_GIVEN_NAMES = ["Avery", "Blair", "Cameron", "Devon", "Emery", "Jordan",
+                   "Morgan", "Parker", "Quinn", "Riley", "Sage", "Taylor"]
 
 
 def _has_name(value):
@@ -296,7 +294,12 @@ def _has_name(value):
 
 
 def _flight_attendant(rng):
-    return f"{rng.choice(_FA_SURNAMES)} {chr(rng.randint(65, 90))}{chr(rng.randint(65, 90))}"
+    """Readable full placeholder name when dispatch data has none.
+
+    This remains explicitly synthetic, but no longer looks like an
+    abbreviated all-caps dispatch surname in a crew-facing list.
+    """
+    return f"{rng.choice(_FA_GIVEN_NAMES)} {rng.choice(_FA_SURNAMES)}"
 
 
 def synthesize_crew(flight_number, dep_date, base, crew_entries):
@@ -321,21 +324,20 @@ def synthesize_crew(flight_number, dep_date, base, crew_entries):
     """
     rng = _rng(f"{flight_number}{dep_date}{base}")
 
-    def _abbrev(name):
-        parts = [p for p in str(name).replace(',', ' ').split() if p]
-        if not parts:
-            return name
-        surname = parts[-1].upper()
-        initials = "".join(p[0] for p in parts[:-1]).upper()
-        return f"{surname} {initials}" if initials else surname
+    def _full_name(name):
+        """Normalize whitespace only; roster names remain fully readable."""
+        normalized = " ".join(str(name).replace(',', ' ').split())
+        return normalized.title() if normalized.isupper() else normalized
 
     roster = []
     if crew_entries:
         for entry in crew_entries:
             seat, _, name = entry.partition(" ")
+            if seat.strip().upper() == "PU":
+                continue
             roster.append({
                 "seat": seat,
-                "name": _abbrev(name) if _has_name(name) else f"CREW {seat}",
+                "name": _full_name(name) if _has_name(name) else f"CREW {seat}",
                 "dom": base,
                 "emp": f"{rng.randint(100000, 999999)}",
             })
@@ -364,20 +366,30 @@ def build_fi_page(root, ctx=None, cpt="", gate="", arr_gate=""):
     cargo    = int(round(_num(root, 'weights/cargo')))
     airline  = c.get('iata_al') or "XX"
 
-    sked_out = _hhmm(c['sched_out'])
+    from release_schedule import published_timing, recorded_actual_times
+    published = published_timing(root)
+    clock = lambda seconds: f'{seconds // 3600:02d}{seconds % 3600 // 60:02d}'
+    sked_out = clock(published['out'])
     plan_out = _hhmm(c['est_out'])
-    sked_in  = _hhmm(c['sched_in'])
+    sked_in  = clock(published['into'])
     plan_in  = _hhmm(c['est_in'])
-    # AIR is airborne time, TOTAL is block: TXO + AIR + TXI = TOTAL
-    _TXO, _TXI = 14, 20                     # minutes, matching the reference form
-    blk        = c['sched_in'] - c['sched_out']
-    _blk_min   = max(0, int(blk.total_seconds() // 60))
-    _air_min   = max(0, _blk_min - _TXO - _TXI)
+    # Each row uses its own source; a real form's values are not defaults.
+    _TXO = max(0, int(_num(root, 'times/taxi_out')) // 60)
+    _TXI = max(0, int(_num(root, 'times/taxi_in')) // 60)
+    _plan_air = max(0, int(_num(root, 'times/est_time_enroute')) // 60)
+    _plan_block = max(0, int(_num(root, 'times/est_block')) // 60)
+    if not _plan_block:
+        _plan_block = _TXO + _plan_air + _TXI
+    if not _plan_air:
+        _plan_air = max(0, _plan_block - _TXO - _TXI)
+    actual = recorded_actual_times()
+    actual_out = _hhmm(actual['out']) if 'out' in actual else '----'
+    actual_in = _hhmm(actual['in']) if 'in' in actual else '----'
+    landing = _txt(root, 'fuel/plan_landing')
+    landing = str(int(round(float(landing)))) if landing else '----'
 
     def _hm(mins):
         return f"{mins // 60}.{mins % 60:02d}"
-
-    blk_h = _hm(_blk_min)
 
     def _cap(name):
         if not _has_name(name):
@@ -397,26 +409,33 @@ def build_fi_page(root, ctx=None, cpt="", gate="", arr_gate=""):
     out += f"PAYLOAD   T/O WGT   FUEL OB    GATES {gate}  /{arr_gate}\n"
     out += (f"D {payload:<7} P {tow:<7} P{fuel_ob}/{fuel_ob}  "
             f"AE{rng.randint(10, 99)} {rng.randint(1000000000, 9999999999)}\n")
-    out += f"  {payload:<7} A         A {cargo}\n"
+    out += "  ----    A         A ----\n"
     out += "\n"
     out += "PERF        SKED PLAN ACTL PL  AC  PLAN ACTL DISP DELAYS\n"
-    out += (f"  {-abs(rng.randint(2, 12)):>3}  {c['orig']}   {sked_out} {plan_out} {plan_out}-"
-            f"        {fuel_ob} {fuel_ob}  AE{rng.randint(10, 99)}\n")
-    out += (f"  {-abs(rng.randint(2, 25)):>3}  {c['dest']}   {sked_in} {plan_in} {plan_in}-"
-            f"        {int(fuel_ob * 0.5)}  {int(fuel_ob * 0.45)}\n")
-    out += f"TAXI IN EST {int(_num(root, 'times/taxi_in') or 0) // 60 or 14:03d}\n"
-    out += f"DOOR OPEN MINS 00 SECS  {rng.randint(30, 59)}\n"
+    out += (f"       {c['orig']}   {sked_out} {plan_out} {actual_out}-"
+            f"        {fuel_ob} ----\n")
+    out += (f"       {c['dest']}   {sked_in} {plan_in} {actual_in}-"
+            f"        {landing} ----\n")
+    out += f"TAXI IN EST {_TXI:03d}\n"
+    out += "DOOR OPEN MINS -- SECS --\n"
     out += "\nON-TIME ANALYSIS--\n"
-    # Each row totals its own taxi times: TXO + AIR + TXI = TOTAL
-    for _lbl, _txo, _txi, _air_adj in (("SKDBLK", 14, 20, 1),
-                                       ("FLIPLN", 14, 20, 0),
-                                       ("ACTUAL", 12, 10, 0),
-                                       ("PREOFF", 14, 20, 0)):
-        _a = max(0, _air_min + _air_adj)
-        _t = _txo + _a + _txi
+    for _lbl, _a, _t in (("SKDBLK", max(0, published['block'] // 60 - _TXO - _TXI), published['block'] // 60),
+                         ("FLIPLN", _plan_air, _plan_block)):
+        _txo, _txi = _TXO, _TXI
         out += (f"{_lbl} - TXO  {_txo}--AIR  {_hm(_a)}--TXI  {_txi}"
                 f"----------TOTAL  {_hm(_t)}\n")
-    out += f"\nPAX BOARDED {pax:<4}\n"
+    if all(key in actual for key in ('out', 'off', 'on', 'in')):
+        durations = [(actual[b] - actual[a]).total_seconds() / 60
+                     for a, b in [('out', 'off'), ('off', 'on'), ('on', 'in'), ('out', 'in')]]
+        if all(value >= 0 for value in durations):
+            txo, air, txi, block = map(int, durations)
+            out += f"ACTUAL - TXO  {txo}--AIR  {_hm(air)}--TXI  {txi}----------TOTAL  {_hm(block)}\n"
+        else:
+            out += "ACTUAL - TXO  ----  AIR ----  TXI ----  TOTAL ----\n"
+    else:
+        out += "ACTUAL - TXO  ----  AIR ----  TXI ----  TOTAL ----\n"
+    out += "PREOFF - TXO  ----  AIR ----  TXI ----  TOTAL ----\n"
+    out += f"\nPAX PLANNED {pax:<4}\n"
     out += "END\n"
     out += "** FKY OWNED FLIGHT **\n"
     return out

@@ -25,6 +25,13 @@ def get_trim_setting(icaocode, cg_percent):
         cg = float(cg_percent)
     except (ValueError, TypeError):
         return None
+
+    if icaocode in {'A333', 'A339'}:
+        if __package__:
+            from .a330_odm_data import stabilizer
+        else:
+            from a330_odm_data import stabilizer
+        return stabilizer(cg, icaocode)
     
     def interpolate(cg_value, data_points):
         """

@@ -26,6 +26,59 @@ import requests
 
 LOG = logging.getLogger("masterlog_core")
 
+# Historical dispatch paperwork publishes five MD-80 compartment maxima.
+MD80_DISPATCH_COMPARTMENT_LIMITS_LB = {
+    "F1": 3950,
+    "F2": 2124,
+    "MB": 6075,
+    "A1": 4320,
+    "A2": 2324,
+}
+
+# The requested WBD has four labels, so MB is rolled proportionally into the
+# four named compartments. These rounded values retain the dispatch total of
+# 18,793 lb, keep F2 and A1 distinct, and preserve the source's aft bias.
+MD80_CARGO_ZONE_LIMITS_LB = {
+    "F1": 5837,
+    "F2": 3139,
+    "A1": 6383,
+    "A2": 3434,
+}
+
+
+def distribute_md80_cargo(total_cargo):
+    """Allocate MD-80 cargo proportionally to the four shown zone limits.
+
+    Returns ``(zones, overflow)``. Allocation is deterministic, sums exactly
+    to the accepted cargo, never exceeds a zone limit, and preserves the
+    dispatch paperwork's aft bias. Cargo above the four-zone capacity is
+    reported as overflow instead of being silently assigned past a limit.
+    """
+    try:
+        requested = max(0, int(round(float(total_cargo))))
+    except (TypeError, ValueError):
+        requested = 0
+    capacity = sum(MD80_CARGO_ZONE_LIMITS_LB.values())
+    accepted = min(requested, capacity)
+    raw = {
+        label: accepted * limit / capacity
+        for label, limit in MD80_CARGO_ZONE_LIMITS_LB.items()
+    }
+    zones = {label: int(value) for label, value in raw.items()}
+    remaining = accepted - sum(zones.values())
+    order = sorted(
+        zones,
+        key=lambda label: (raw[label] - zones[label], label.startswith("A"), label),
+        reverse=True,
+    )
+    for label in order:
+        if remaining <= 0:
+            break
+        if zones[label] < MD80_CARGO_ZONE_LIMITS_LB[label]:
+            zones[label] += 1
+            remaining -= 1
+    return zones, requested - accepted
+
 def pad_if_number(s):
     """Zero-pad single/double-digit numeric strings; pass non-numeric strings through unchanged."""
     try:

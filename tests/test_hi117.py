@@ -30,6 +30,28 @@ class Scorecard(unittest.TestCase):
         self.assertEqual(result['windows'][1]['available_minutes'], 5820)
         self.assertIsNone(result['windows'][0]['available_minutes'])
 
+    def test_history_counts_saved_webacars_actual_times(self):
+        now = datetime(2026, 11, 12, 18, tzinfo=timezone.utc)
+        events = {'out': '2026-11-12T14:00:00Z', 'in': '2026-11-12T16:00:00Z'}
+        actual = SimpleNamespace(flight_number='101', data=dict(
+            origin='SFO', destination='LAX', actual_times=events))
+        complete = row(events['out'], events['in'])
+        result = server._flight_time_scorecard([actual, complete], now)
+        self.assertEqual(result['completed_legs'], 1)
+        self.assertEqual(result['windows'][0]['used_minutes'], 120)
+
+    def test_history_reads_legacy_aircraft_events_and_honors_clear(self):
+        events = {"OUT": {"occurredAt": "2026-11-12T14:00:00Z"},
+                  "IN": {"occurredAt": "2026-11-12T16:00:00Z"}}
+        data = dict(aircraft_state={"oooi": events})
+        self.assertEqual(server._history_oooi(data)["out"], "2026-11-12T14:00:00+00:00")
+        actual = SimpleNamespace(flight_number="101", data=data)
+        now = datetime(2026, 11, 12, 18, tzinfo=timezone.utc)
+        self.assertEqual(server._flight_time_scorecard([actual], now)["completed_legs"], 1)
+        data["actual_times"] = {}
+        self.assertEqual(server._history_oooi(data), {})
+        self.assertEqual(server._flight_time_scorecard([actual], now)["completed_legs"], 0)
+
     def test_annual_calendar_cutoff_and_exceeded(self):
         now = datetime(2026, 9, 23, 12, tzinfo=timezone.utc)
         result = server._flight_time_scorecard([
@@ -63,7 +85,11 @@ class Scorecard(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json['scorecard']['completed_legs'], 1)
         self.assertEqual(client.delete(f'/fos/{leg_id}').status_code, 409)
-        self.assertEqual(client.delete('/archive').status_code, 409)
+        cleared = client.delete('/archive')
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json['history_retained'], 1)
+        self.assertEqual(client.get('/archive').json, [])
+        self.assertEqual(client.get(url).json['scorecard']['completed_legs'], 1)
         self.assertEqual(client.post(f'/fos/{foreign_id}/completion', json=data).status_code, 404)
         self.assertEqual(client.post(url, json={'out':data['in'], 'in':data['out']}).status_code, 400)
         self.assertEqual(client.post(url, json={'out':'2099-01-01T00:00:00Z', 'in':'2099-01-02T00:00:00Z'}).status_code, 400)

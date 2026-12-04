@@ -37,6 +37,10 @@ import importlib
 import inspect
 import traceback
 import types
+import threading
+from dispatch_tps_override import OverrideError, using_override
+
+_GENERATION_LOCK = threading.RLock()
 
 LOG = logging.getLogger(__name__)
 
@@ -135,14 +139,15 @@ except Exception as e:  # pragma: no cover - reported via /release/status
 # ---------------------------------------------------------------------------
 # OFP formats
 #
-# Three generators, each producing a different release layout from the same
-# SimBrief XML:
+# Release layouts use the same SimBrief XML:
 #
 #   masterlog  MASTERLOG.py          the standard release
 #   jetplan    MASTERLOG_JetPlan.py  Jeppesen-style: its own page 1 ahead of
 #                                    the JetPlan OFP, nav log as TIME/DIST/FUEL
 #   fos        MASTERLOG_FOS.py      the older FOS layout; no operator picks it
 #                                    by default, it is a Settings choice only
+#   hawaiian   MASTERLOG_Hawaiian.py Hawaiian line-printer brief; selectable
+#                                    only, with no NTSB docket cover
 #
 # Imported lazily and cached: MASTERLOG_JetPlan pulls in write_tlr_section at
 # module level, so importing it eagerly would make a missing TLR renderer
@@ -152,6 +157,10 @@ OFP_FORMATS = {
     "masterlog": "MASTERLOG",
     "jetplan": "MASTERLOG_JetPlan",
     "fos": "MASTERLOG_FOS",
+    "hawaiian": "MASTERLOG_Hawaiian",
+    "northjet": "MASTERLOG_NorthJet",
+    "midwestern": "MASTERLOG_Midwestern",
+    "delta": "MASTERLOG_Delta",
 }
 # What the pilot sees. The keys and module names stay as they are —
 # MASTERLOG is what the file is called and what the logs say — but the
@@ -160,6 +169,10 @@ OFP_FORMAT_LABELS = {
     "masterlog": "FLIGHTKEYS (AA)",
     "jetplan": "JetPlan",
     "fos": "FOS",
+    "hawaiian": "Hawaiian",
+    "northjet": "North Jet",
+    "midwestern": "Midwestern",
+    "delta": "Cardinal",
 }
 _format_cache = {}
 
@@ -221,8 +234,32 @@ def import_error():
     return _import_error
 
 
-def generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
-                          ofp_format="masterlog", report_type=""):
+def generate_release_pdfs(*args, **kwargs):
+    # Generators expose module-level configuration/fetch hooks. Serialize their
+    # use so concurrent releases cannot borrow another flight's XML or format.
+    from takeoff_payload import collecting
+    from release_schedule import using_schedule
+    takeoff_output = kwargs.pop('takeoff_output', None)
+    schedule = kwargs.pop('schedule', None)
+    override = kwargs.pop('dispatch_tps_override', None)
+    with (_GENERATION_LOCK, collecting(takeoff_output), using_schedule(schedule),
+          using_override(override) as state):
+        try:
+            result = _generate_release_pdfs(*args, **kwargs)
+        except RuntimeError:
+            # Some generators catch renderer errors and return no PDF.
+            if state["error"]:
+                raise state["error"] from None
+            raise
+        if state["error"]:
+            raise state["error"]
+        if override and not state["applied"]:
+            raise OverrideError("This release format did not produce a TPS row that supports the override.")
+        return result
+
+
+def _generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
+                          ofp_format="masterlog", report_type="", pairing_seq="", mot="", ofp_xml=None):
     """
     Run generate_enhanced_howgozit headlessly for the given SimBrief user_id.
     gate/arr_gate (if known — e.g. from an AeroAPI suggestion applied to the
@@ -249,7 +286,7 @@ def generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
     # dialog. No stub can answer that — it measures the screen and does
     # arithmetic on the result — but ask_font_selection returns immediately
     # when _cached_font_choice is already set, which is the hook the desktop
-    # app uses to avoid re-prompting. Seed it: "1" is Courier Prime, and the
+    # app uses to avoid re-prompting. Seed it: "1" is built-in thin Courier, and the
     # font loader falls back on its own when that path is absent, as it is
     # on a server.
     _font_restore = None
@@ -262,16 +299,23 @@ def generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
     if not user_id:
         raise RuntimeError("no SimBrief user id given (set SIMBRIEF_USER or pass user_id)")
 
+    _fetch_restore = None
+    if ofp_xml is not None:
+        _fetch_restore = generator.fetch_simbrief_data
+        generator.fetch_simbrief_data = lambda *args, **kwargs: ofp_xml
     try:
-        return _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format)
+        return _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format,
+                              pairing_seq=pairing_seq, mot=mot)
     finally:
+        if _fetch_restore is not None:
+            generator.fetch_simbrief_data = _fetch_restore
         if _restore is not None:
             generator.get_report_type = _restore
         if _font_restore is not None:
             generator._cached_font_choice, generator._cached_report_type = _font_restore
 
 
-def _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format):
+def _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format, pairing_seq="", mot=""):
     with tempfile.TemporaryDirectory(prefix="fos-release-") as tmpdir:
         placeholder = os.path.join(tmpdir, "placeholder.pdf")
         try:
@@ -282,10 +326,13 @@ def _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format):
             # a TypeError from deep inside a 280KB file.
             _kwargs = {"output_path": placeholder}
             _accepts = inspect.signature(generator.generate_enhanced_howgozit).parameters
-            for _k, _v in (("gate", gate), ("arr_gate", arr_gate), ("generation", generation)):
+            for _k, _v in (("gate", gate), ("arr_gate", arr_gate), ("generation", generation),
+                            ("pairing_seq", pairing_seq), ("mot", mot)):
                 if _k in _accepts:
                     _kwargs[_k] = _v
             result = generator.generate_enhanced_howgozit(user_id, **_kwargs)
+        except OverrideError:
+            raise
         except SystemExit as e:
             raise RuntimeError(f"generate_enhanced_howgozit exited: {e}")
         except NotImplementedError as e:
@@ -371,13 +418,23 @@ def extract_named_pages(rls_bytes):
     reader = PdfReader(io.BytesIO(rls_bytes))
     single = {"fi": None, "fil": None}
     multi = {"weather": [], "notams": [], "field_report": []}
+    is_cardinal = reader.metadata is not None and reader.metadata.subject == "CCI Cardinal release"
+    if is_cardinal:
+        # Cardinal intentionally leaves page furniture blank. Its PDF outline
+        # identifies each section and all continuation pages.
+        outline = [(item.title, reader.get_destination_page_number(item))
+                   for item in reader.outline]
+        sections = {"Weather briefing": "weather", "NOTAMs": "notams"}
+        for (title, start), (_, end) in zip(outline, outline[1:] + [("", len(reader.pages))]):
+            if title in sections:
+                multi[sections[title]].extend(reader.pages[start:end])
     # Diagnostic only — this classification is inferred from MASTERLOG's
     # source, not verified against a real generated release (see docstring
     # above). Logging what every page actually matched (or didn't) means
     # the next time a kind comes back empty/wrong, the real page text is
     # right there in the logs instead of needing another guess.
     page_log = []
-    for i, page in enumerate(reader.pages):
+    for i, page in enumerate(() if is_cardinal else reader.pages):
         # 1000 chars, not 600 — "CREATED:" (the notams marker below) can
         # sit past 600 on a page whose NOTAM number/date-range text runs
         # long before it.

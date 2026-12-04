@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380">
+  <title>North Jet</title>
+  <g fill="#B4142D">
+    <path d="M350 170 465 85 505 110 610 30 710 120 745 98 850 170
+             766 137 745 115 741 137 755 170
+             705 150 610 48 608 88 680 170
+             590 137 548 167 586 105
+             457 166 495 117 466 102 451 140 432 134Z"/>
+  </g>
+  <text x="600" y="300" fill="#424449" font-family="Arial, Helvetica, sans-serif"
+    font-size="130" font-weight="700" font-style="italic" letter-spacing="5" text-anchor="middle">NORTH JET</text>
+</svg>

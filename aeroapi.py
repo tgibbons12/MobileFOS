@@ -14,9 +14,9 @@ aeroapi_key) at their explicit request, a deliberate reversal of this
 module's original "never stored" design.
 
 Gates come from AA's *airport*-level recent departures/arrivals — AA's
-typical gate at an airport doesn't depend on which city pair is being
-flown, so this still finds one even for a city pair AA has never actually
-connected nonstop. Route comes from a separate city-pair lookup and stays
+gate samples are separated by operating carrier (mainline or Eagle). The
+city pair does not limit those samples, so gates can be suggested for a route being
+flown even if AA has never connected it nonstop. Route comes from a separate city-pair lookup and stays
 blank in that case, which is the correct answer, not a failure.
 
 Endpoints and field names (gate_origin, gate_destination, terminal_origin,
@@ -33,6 +33,10 @@ import requests
 
 AEROAPI_BASE = "https://aeroapi.flightaware.com/aeroapi"
 AA_ICAO = "AAL"
+REGIONAL_TYPES = frozenset({
+    "CRJ2", "CRJ7", "CRJ9", "CRJX", "E135", "E140", "E145", "E170",
+    "E175", "E75L", "E75S", "ERJ135", "ERJ145", "Q400", "DH8D",
+})
 
 # Gate/route assignments don't change by the second, and AeroAPI bills per
 # call — cache by city pair (not by caller's key) since it's the same
@@ -78,6 +82,10 @@ def _get(path, api_key, params=None):
         raise AeroApiError("AeroAPI returned unparseable data")
 
 
+def _is_aa_mainline(f):
+    return (f.get("operator_icao") or "").upper() == AA_ICAO
+
+
 def _is_aa_flight(f):
     """True if this flight is American — flown by mainline AA (operator_icao
     "AAL"), or flown by a regional partner (Envoy, SkyWest, PSA, Republic,
@@ -99,7 +107,7 @@ def _is_aa_flight(f):
     ident PREFIX instead: both "AAL" (ICAO, 3 chars) and "AA" (IATA, 2
     chars) are uniquely American's own codes, so a startswith check can't
     false-positive on an unrelated carrier."""
-    if (f.get("operator_icao") or "").upper() == AA_ICAO:
+    if _is_aa_mainline(f):
         return True
     if any((c or "").upper().startswith(AA_ICAO) for c in (f.get("codeshares") or [])):
         return True
@@ -135,11 +143,12 @@ def _aa_route_between(api_key, orig, dest):
     return [s for s in segments if _is_aa_flight(s)]
 
 
-def get_suggestions(api_key, orig, dest):
+def get_suggestions(api_key, orig, dest, aircraft_type=""):
     """Gate + route suggestion for the orig/dest city pair (4-letter ICAO
     airport codes). Raises AeroApiError on any failure — callers should
     treat that as "suggestion unavailable," not fatal."""
-    cache_key = f"{orig}-{dest}"
+    regional = aircraft_type.strip().upper() in REGIONAL_TYPES
+    cache_key = (orig, dest, regional)
     cached = _cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL:
         return cached[1]
@@ -162,6 +171,11 @@ def get_suggestions(api_key, orig, dest):
 
     if not departures and not arrivals and not route_flights:
         raise AeroApiError("; ".join(dict.fromkeys(errors)) or f"no AA flight data on file for {orig}/{dest}")
+
+    # The airport lists already contain only AA flights. AAL is the
+    # operating carrier on mainline flights, while Eagle uses AA codeshares.
+    departures = [f for f in departures if _is_aa_mainline(f) != regional]
+    arrivals = [f for f in arrivals if _is_aa_mainline(f) != regional]
 
     # route_flights may mix completed and still-scheduled entries (the
     # to/{dest_id} endpoint doesn't guarantee only-completed the way the

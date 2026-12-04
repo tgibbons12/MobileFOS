@@ -38,7 +38,8 @@ def check(label, ok, detail=""):
 ACCOUNT_OFP = {"flight_number": "101", "origin": "KPHX", "destination": "KLAX"}
 
 
-def fake_generate_release_pdfs(user_id, gate="", arr_gate="", generation=0, ofp_format="masterlog", report_type="TPS"):
+def fake_generate_release_pdfs(user_id, gate="", arr_gate="", generation=0, ofp_format="masterlog", report_type="TPS",
+                               pairing_seq="", mot=""):
     return (b"%PDF-1.4 leg-A-release", b"%PDF-1.4 leg-A-wb", "AA101-KPHX-KLAX-RLS.pdf")
 
 
@@ -110,7 +111,7 @@ check("Documents view (cached_only) serves leg A's own release",
 #    normally — the guard is an identity check, not a lockout.
 ACCOUNT_OFP.update({"flight_number": "202", "origin": "KLAX", "destination": "KSEA"})
 server._ofp_fetch_cache.clear()
-release_engine.generate_release_pdfs = lambda user_id, gate="", arr_gate="", generation=0, ofp_format="masterlog", report_type="TPS": (
+release_engine.generate_release_pdfs = lambda user_id, gate="", arr_gate="", generation=0, ofp_format="masterlog", report_type="TPS", pairing_seq="", mot="": (
     b"%PDF-1.4 leg-B-release", None, "AA202-KLAX-KSEA-RLS.pdf")
 r = client.post(f"/fos/{b_id}/release", json={"user_id": "tester"})
 body = r.get_json()
@@ -122,6 +123,14 @@ check("leg B generates once SimBrief actually holds it",
 r = client.post(f"/fos/{a_id}/release", json={"user_id": "tester", "cached_only": True})
 check("leg A still serves its own release afterwards",
       r.get_json().get("filename") == "AA101-KPHX-KLAX-RLS.pdf", str(r.get_json().get("filename")))
+
+r = client.post(f"/fos/{a_id}/release", json={"cached_only": True, "metadata_only": True})
+meta = r.get_json()
+check("cross-device metadata is small and never includes PDF bytes",
+      r.status_code == 200 and set(meta) == {"generated_at", "generation", "fit_for_duty"})
+check("metadata is never browser-cached", r.headers.get("Cache-Control") == "no-store")
+check("metadata identifies the same generated release",
+      meta["generated_at"] == cached_a.generated_at.isoformat())
 
 print("\n" + ("FAILED: " + ", ".join(FAILURES) if FAILURES else "All checks passed."))
 sys.exit(1 if FAILURES else 0)
