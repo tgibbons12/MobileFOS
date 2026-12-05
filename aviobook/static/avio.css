@@ -796,3 +796,21 @@ html,body{touch-action:pan-x pan-y}
 #w-add .wb.add{font-size:20px}
 #w-add{padding-bottom:0}
 #w-add .wrow span{text-align:left}
+/* pairing cards: legs, layovers, days, RPT/RLS at a glance */
+.pr.pc b{display:block;font-size:17px;font-weight:600;letter-spacing:.4px}
+.pr.pc .rt{white-space:normal;overflow-wrap:anywhere;margin-top:6px;font-size:13px;font-weight:600;letter-spacing:.4px;color:var(--label);line-height:1.5}
+.pr.pc .rt i{font-style:normal;margin:0 4px;opacity:.6}
+.pr.pc .rt .lo{color:var(--accent)}
+.pr.pc .facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.pr.pc .facts span{background:var(--page);border-radius:3px;padding:3px 7px;font-size:11px;font-weight:600;letter-spacing:.4px;color:var(--label)}
+.pr.pc .facts em,.pr.pc .lays em{font-style:normal;color:var(--text)}
+.pr.pc .lays{margin-top:7px;font-size:11px;font-weight:600;letter-spacing:.4px;color:var(--label)}
+.pr.pc .s{margin-top:6px}
+.pcards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.pcards .pr{margin:0}
+@media(max-width:940px){.pcards{grid-template-columns:1fr}}
+.pleg.noact{grid-template-columns:minmax(0,1.6fr) 1.1fr .7fr .6fr}
+.pfoot.lib{display:flex;justify-content:flex-end;padding:14px 0 0;background:none;border:0}
+/* plane points the way of travel */
+.pleg .arrow svg{transform:scaleX(-1)}
+.pr.pc .facts{white-space:normal}.pr.pc .lays{white-space:normal}

@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio pairings: one look for My Pairings and the library, richer cards, plane points forward
+- Purpose: Toby: the pairing library looked different from My Pairings (he prefers the 144745 layout), collapsed cards need legs, layovers, day count and RPT/RLS, and the plane icon faced backwards. Library sequence detail now uses the My Pairings header (routing, Credit/Block/TAFB/Legs/Days) and leg cards; both lists use one card: sequence, routing with layover stations highlighted, chips for days, legs, RPT, RLS, and a LAYOVERS line. Leg plane icon mirrored to point toward the destination.
+- Files: aviobook/templates/aviobook/{_ui (pcard, pdays macros),pairings,pairing_library}.html, aviobook/static/avio.css (v=48)
+- Backup: .backups/20261205T1815Z
+- Validation: tests/test_aviobook_web.py; harness My Pairings screenshot; library rendered with a stubbed PFT DEN 320 pack (status 200, cards and detail checked by screenshot).
+
 ## 2026-12-05 — Avio Library, Briefing Cards to Library, widget order/remove
 - Purpose: Toby asked for his briefing sheets in the Library sorted Airline > Fleet > Type (Pioneer > A320 > Briefing Guides), the Briefing Cards tile to open that folder, and a way to reorder and remove widgets. Library screen lists folders at left and documents as thumbnail cards that open in the PDF viewer. Briefing Cards opens the leg's airline (operator ICAO -> folder, PFT = Pioneer) and fleet (A320 family) Briefing Guides folder, else the Library. Widget picker now has an ordered ON PREFLIGHT list (up, down, remove) and an ADD list.
 - Files: aviobook/library/Pioneer/A320/Briefing Guides/*.pdf (13, from Toby's aom-builder out/briefing_sheets), aviobook/__init__.py (/avio/library, /avio/library/file, _brief_folder), aviobook/views.py (leg.operator), aviobook/templates/aviobook/{library (new),preflight,shell}.html, aviobook/static/{avio.css v=47, widgets.js v=2}
