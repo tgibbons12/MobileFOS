@@ -261,6 +261,9 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         ofp = (flight.ofp if flight else None) or {}
         if not ofp and section != "packet":
             template = "ofp_none"
+        if template == "ofp_navlog":
+            context["navlog"] = views.navlog_progress(ofp, leg["atot"])
+            context["plan_key"] = views.navlog_plan_key(ofp)
         return _screen(template, "ofp", leg=leg, ofp=ofp, section=section,
                        flight_id=flight.id if flight else None, **context)
 
@@ -273,12 +276,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.route("/leg/<int:leg_id>/navlog")
     def navlog(leg_id):
-        flight = _ofp_for(leg_id)
-        data = (flight.ofp if flight else None) or {}
-        return _ofp_screen(leg_id, "navlog", "ofp_navlog", rows=views.navlog_rows(data),
-                           plan_key=views.navlog_plan_key(data), actuals=data.get("navlog_actuals") or {},
-                           ldg_fuel=views.fmt_num((data.get("fuel") or {}).get("plan_landing")),
-                           ldg_weight=views.fmt_num((data.get("weights") or {}).get("landing")))
+        return _ofp_screen(leg_id, "navlog", "ofp_navlog")
 
     @bp.post("/leg/<int:leg_id>/navlog/<int:fix_index>")
     def save_navlog_fix(leg_id, fix_index):
@@ -296,17 +294,24 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             abort(404)
         if body.get("plan") != views.navlog_plan_key(data):
             return jsonify(error="The OFP changed. Reload the navlog before editing."), 409
-        fuel, utc = body.get("fuel"), body.get("utc")
+        fuel, fl = body.get("fuel"), body.get("fl")
+        utc, next_utc = body.get("utc", ""), body.get("next_utc", "")
         if fuel is not None and (type(fuel) is not int or not 0 <= fuel <= 9999999):
             return jsonify(error="Enter fuel as a whole number in the displayed units."), 400
-        if not isinstance(utc, str) or (utc and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", utc)):
-            return jsonify(error="Enter the actual crossing time in UTC."), 400
+        if fl is not None and (type(fl) is not int or not 0 <= fl <= 600):
+            return jsonify(error="Enter a whole flight level from 0 to 600."), 400
+        for value in (utc, next_utc):
+            if not isinstance(value, str) or (value and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)):
+                return jsonify(error="Enter waypoint times in UTC (HH:MM)."), 400
+        if next_utc and not any(not row.get("fir") for row in rows[fix_index + 1:]):
+            return jsonify(error="This is the final waypoint."), 400
+
         entries = dict(data.get("navlog_actuals") or {})
         key = str(fix_index)
-        if fuel is None and not utc:
+        if fuel is None and fl is None and not utc and not next_utc:
             entries.pop(key, None)
         else:
-            entries[key] = {"fuel": fuel, "utc": utc}
+            entries[key] = {"fuel": fuel, "utc": utc, "fl": fl, "next_utc": next_utc}
         flight.ofp = {**data, "navlog_actuals": entries}
         db.session.commit()
         return jsonify(ok=True)

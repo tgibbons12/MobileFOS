@@ -1,54 +1,96 @@
 {% extends 'aviobook/ofp_base.html' %}
+{% macro trend(delta, suffix='') -%}
+  {{ ('%+d'|format(delta) ~ suffix) if delta is not none else '—' }}
+{%- endmacro %}
 {% block ofp %}
-{% set last = namespace(row=none, entry=none) %}
-{% for r in rows %}
-  {% set e = actuals.get(loop.index0|string, {}) %}
-  {% if e %}{% set last.row = r %}{% set last.entry = e %}{% endif %}
-{% endfor %}
-<div class="navsum">
-  <div><div class="lbl">Fuel units</div><div class="val">{{ leg.units }}</div></div>
-  <div><div class="lbl">ETA</div><div class="val"><b>{{ leg.eta }}</b></div></div>
-  <div><div class="lbl">Planned ldg fuel</div><div class="val"><b>{{ ldg_fuel }}</b></div></div>
-  <div><div class="lbl">Last recorded fix</div><div class="val">{{ last.row.ident if last.row else '—' }}{% if last.entry and last.entry.utc %} · {{ last.entry.utc }}Z{% endif %}</div></div>
+<div class="navsum" aria-label="Landing estimates">
+  <div><div class="lbl">Fuel and weight units</div><div class="val">{{ leg.units }}</div></div>
+  <div><div class="lbl">Est. landing UTC</div><div class="val">{{ navlog.landing_time or '—' }}</div></div>
+  <div><div class="lbl">Est. landing fuel</div><div class="val">{{ navlog.landing_fuel or '—' }}</div></div>
+  <div><div class="lbl">Est. landing weight</div><div class="val">{{ navlog.landing_weight or '—' }}</div></div>
 </div>
-<table class="t">
-  <thead><tr><th>FIX</th><th>MORA</th><th>FL</th><th>ET / AT UTC</th><th>FOB PLAN / ACT</th><th></th></tr></thead>
-  <tbody>
-  {% for r in rows %}
-  {% if r.fir %}<tr class="fir"><td colspan="6">{{ r.fir }}</td></tr>
-  {% else %}
-  {% set e = actuals.get(loop.index0|string, {}) %}
-  <tr class="fix" id="waypoint-{{ loop.index0 }}">
-    <td>{{ r.ident }}</td><td>{{ r.mora }}</td><td>{{ r.fl }}</td>
-    <td>{{ r.et }}{% if e.utc %}<span class="nav-actual">{{ e.utc }}Z</span>{% endif %}</td>
-    <td>{{ r.fob }}{% if e and e.fuel is not none %}
-      <span class="nav-actual">{{ '{:,}'.format(e.fuel) }}{% if r.fob %}
-        {% set delta = e.fuel - (r.fob|replace(',', '')|int) %} ({{ '%+d'|format(delta) }}){% endif %}</span>
-    {% endif %}</td>
-    <td><button class="btn fix-entry" type="button" data-fix="{{ loop.index0 }}" data-ident="{{ r.ident }}"
-      data-fuel="{{ e.fuel if e and e.fuel is not none else '' }}" data-utc="{{ e.utc or '' }}"
-      data-et="{{ r.et }}" data-planned-fuel="{{ r.fob }}" data-details='{{ r.detail|tojson }}'
-      data-url="{{ url_for('aviobook.save_navlog_fix', leg_id=leg.id, fix_index=loop.index0) }}"
-      aria-label="Enter actuals for {{ r.ident }}">{{ 'Edit' if e else 'Enter' }}</button></td>
-  </tr>
-  {% endif %}
-  {% else %}<tr><td colspan="6">No fixes in this flight plan.</td></tr>{% endfor %}
-  </tbody>
-</table>
+<div class="navlog-scroll" role="region" aria-label="Navlog waypoint table" tabindex="0">
+  <table class="navlog-table">
+    <thead>
+      <tr>
+        <th scope="col" rowspan="2">Waypoint</th>
+        <th scope="colgroup" colspan="3">Flight level</th>
+        <th scope="colgroup" colspan="3">Overflight</th>
+        <th scope="colgroup" colspan="3">Fuel on board · {{ leg.units }}</th>
+        <th scope="col" rowspan="2">Log</th>
+      </tr>
+      <tr>
+        <th scope="col">MORA</th><th scope="col">Plan</th><th scope="col">Actual</th>
+        <th scope="col">Plan elapsed</th><th scope="col">UTC</th><th scope="col">Trend</th>
+        <th scope="col">Plan</th><th scope="col">Actual/est.</th><th scope="col">Trend</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for r in navlog.rows %}
+      {% set i = loop.index0 %}
+      {% if r.fir %}
+      <tr class="fir"><td colspan="11">{{ r.fir }}</td></tr>
+      {% else %}
+      {% set e = r.entry %}
+      <tr id="waypoint-{{ i }}" class="navlog-fix">
+        <th scope="row"><button class="fix-expand" type="button" aria-controls="fix-info-{{ i }}" aria-expanded="false">
+          <span class="fix-chevron" aria-hidden="true">›</span> {{ r.ident }}
+        </button></th>
+        <td>{{ r.mora or '—' }}</td><td>{{ r.fl or '—' }}</td>
+        <td>{{ e.fl if e.fl is defined and e.fl is not none else '—' }}</td>
+        <td>{{ r.et or '—' }}</td>
+        <td>{{ r.crossing or '—' }}{% if r.crossing %}<span class="fix-reading-type">{{ 'Est.' if r.crossing_estimate else 'Act.' }}</span>{% endif %}</td>
+        <td>{{ trend(r.time_delta, 'm') }}</td>
+        <td>{{ r.fob or '—' }}</td>
+        <td>{{ r.fuel_reading or '—' }}{% if r.fuel_reading %}<span class="fix-reading-type">{{ 'Est.' if r.fuel_estimate else 'Act.' }}</span>{% endif %}</td>
+        <td>{{ trend(r.fuel_delta) }}</td>
+        <td><button class="btn fix-entry" type="button" data-fix="{{ i }}" data-ident="{{ r.ident }}"
+          data-fuel="{{ e.fuel if e.fuel is defined and e.fuel is not none else '' }}" data-utc="{{ e.utc or '' }}"
+          data-fl="{{ e.fl if e.fl is defined and e.fl is not none else '' }}"
+          data-next-utc="{{ e.next_utc or '' }}" data-next-ident="{{ r.next_ident }}"
+          data-planned-fl="{{ r.fl }}" data-planned-utc="{{ r.planned_utc }}" data-planned-fuel="{{ r.fob }}"
+          data-url="{{ url_for('aviobook.save_navlog_fix', leg_id=leg.id, fix_index=i) }}"
+          aria-label="{{ 'Edit' if e else 'Log' }} waypoint {{ r.ident }}">{{ 'Edit' if e else 'Log' }}</button></td>
+      </tr>
+      <tr class="navlog-detail" id="fix-info-{{ i }}" hidden>
+        <td colspan="11">
+          <dl class="fix-info-grid">
+            {% for label, value in r.detail if value is not none and value != '' %}
+            <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+            {% else %}
+            <div><dd>No additional plan data for this waypoint.</dd></div>
+            {% endfor %}
+          </dl>
+        </td>
+      </tr>
+      {% endif %}
+    {% else %}
+      <tr><td colspan="11">No fixes in this flight plan.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
 <dialog class="fix-dialog" id="fix-dialog" aria-labelledby="fix-title" data-flight-id="{{ flight_id }}" data-plan="{{ plan_key }}">
-  <h2 id="fix-title">Fix entry</h2>
-  <p id="fix-planned"></p>
+  <h2 id="fix-title">Waypoint log</h2>
   <form id="fix-form">
-    <div class="grid">
-      <label>Actual crossing time (UTC)<input type="time" id="fix-utc"></label>
-      <label>Actual fuel on board ({{ leg.units }})<input type="number" min="0" max="9999999" step="1" id="fix-fuel"></label>
+    <div class="fix-fields">
+      <label>Actual flight level<input id="fix-fl" type="number" inputmode="numeric" min="0" max="600" step="1">
+        <small id="fix-planned-fl"></small></label>
+      <label>Actual crossing time (UTC)<input id="fix-utc" type="time">
+        <small id="fix-planned-utc"></small></label>
+      <label>Actual fuel on board ({{ leg.units }})<input id="fix-fuel" type="number" inputmode="numeric" min="0" max="9999999" step="1">
+        <small id="fix-planned-fuel"></small></label>
+      <label id="fix-next-field"><span id="fix-next-label">ETA at next waypoint (UTC)</span><input id="fix-next-utc" type="time"></label>
     </div>
-    <details><summary>Planned fix details</summary><dl class="grid" id="fix-details"></dl></details>
     <p class="msg" id="fix-status" role="status"></p>
-    <div class="row"><button class="btn pri" type="submit">Save entry</button><button class="btn" type="button" id="fix-clear">Clear entry</button><button class="btn" type="button" id="fix-cancel">Cancel</button></div>
+    <div class="row">
+      <button class="btn pri" type="submit">Done</button>
+      <button class="btn" type="button" id="fix-cancel">Cancel</button>
+      <button class="btn" type="button" id="fix-clear">Clear entry</button>
+    </div>
   </form>
 </dialog>
 {% endblock %}
 {% block script %}
-<script src="{{ url_for('aviobook.static', filename='navlog-entry.js') }}" defer></script>
+<script src="{{ url_for('aviobook.static', filename='navlog-entry.js', v=2) }}" defer></script>
 {% endblock %}

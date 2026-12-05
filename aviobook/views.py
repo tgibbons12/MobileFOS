@@ -187,6 +187,8 @@ def navlog_plan_key(ofp):
     import hashlib
     import json
     fixes = ofp.get("fixes") or (ofp.get("navlog") or {}).get("fixes") or []
+    if ofp.get("fixes"):
+        fixes = [{key: value for key, value in fix.items() if key not in _FIX_DETAIL_FIELDS} for fix in fixes]
     payload = json.dumps(fixes, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -224,10 +226,13 @@ _FIX_FIELDS = ("ident", "via_airway", "altitude_feet", "distance", "time_total",
                "wind_dir", "wind_spd", "ind_airspeed", "true_airspeed", "groundspeed", "mach",
                "oat", "fir", "fir_name", "grid_mora", "mora", "fuel_leg")
 
+_FIX_DETAIL_FIELDS = ("dist_to_go", "distance_to_go", "pos_lat", "pos_long", "tropopause_feet")
+
 
 def fixes_from_xml(root):
     """Every navlog fix, departure to destination, as plain dicts."""
-    return [{k: (fix.findtext(k) or "").strip() for k in _FIX_FIELDS} for fix in root.findall("navlog/fix")]
+    return [{k: (fix.findtext(k) or "").strip() for k in _FIX_FIELDS + _FIX_DETAIL_FIELDS}
+            for fix in root.findall("navlog/fix")]
 
 
 def _full_navlog(fixes):
@@ -254,7 +259,94 @@ def _full_navlog(fixes):
                        ("TC", fix.get("track_true")), ("MC", fix.get("track_mag")),
                        ("DIST", fix.get("distance")), ("TAS", fix.get("true_airspeed")),
                        ("GS", fix.get("groundspeed")), ("MACH", mach), ("WIND", wind),
+                       ("DTG", fix.get("dist_to_go") or fix.get("distance_to_go")),
+                       ("LAT", fix.get("pos_lat")), ("LONG", fix.get("pos_long")),
+                       ("TRP", fix.get("tropopause_feet")),
                        ("TEMP", fix.get("oat")), ("SEGF", fmt_num(fix.get("fuel_leg"))),
                        ("SEGT", hhmm(fix.get("time_leg")))],
         })
     return rows
+
+
+def _minutes(value):
+    hours, sep, minutes = colon(value).partition(":")
+    if sep and hours.isdecimal() and len(hours) <= 3 and minutes.isdecimal() and len(minutes) == 2:
+        if int(minutes) < 60:
+            return int(hours) * 60 + int(minutes)
+    return None
+
+
+def _utc_minutes(value):
+    minutes = _minutes(value)
+    return minutes if minutes is not None and minutes < 1440 else None
+
+
+def _utc_label(minutes):
+    return "" if minutes is None else f"{(minutes // 60) % 24:02d}:{minutes % 60:02d}"
+
+
+def navlog_progress(ofp, actual_takeoff=""):
+    """Project the route using planned segment times and fuel burn."""
+    rows = navlog_rows(ofp)
+    fixes = [(index, row) for index, row in enumerate(rows) if not row.get("fir")]
+    entries = ofp.get("navlog_actuals") or {}
+    times = ofp.get("times") or {}
+    takeoff = _num(times.get("sched_off_ts"))
+    planned_off = takeoff // 60 % 1440 if takeoff and takeoff > 0 else None
+    time_anchor = (0, _utc_minutes(actual_takeoff))
+    next_time = fuel_delta = None
+
+    for position, (index, row) in enumerate(fixes):
+        entry = entries.get(str(index)) or {}
+        elapsed = _minutes(row["et"])
+        planned_utc = planned_off + elapsed if planned_off is not None and elapsed is not None else None
+        actual_utc = _utc_minutes(entry.get("utc"))
+        anchor_elapsed, anchor_utc = time_anchor
+        estimate = next_time
+        if estimate is None and anchor_utc is not None and elapsed is not None:
+            estimate = anchor_utc + elapsed - anchor_elapsed
+        crossing = actual_utc if actual_utc is not None else estimate
+        if elapsed is not None and (actual_utc is not None or next_time is not None):
+            time_anchor = (elapsed, crossing)
+        next_time = _utc_minutes(entry.get("next_utc"))
+
+        planned_fuel = _num(row["fob"])
+        actual_fuel = _num(entry.get("fuel"))
+        if actual_fuel is not None and planned_fuel is not None:
+            fuel_delta = actual_fuel - planned_fuel
+        estimated_fuel = None
+        if planned_fuel is not None and fuel_delta is not None:
+            projected_fuel = planned_fuel + fuel_delta
+            if projected_fuel >= 0:
+                estimated_fuel = projected_fuel
+
+        next_row = fixes[position + 1][1] if position + 1 < len(fixes) else None
+        row.update(
+            entry=entry, planned_utc=_utc_label(planned_utc),
+            next_ident=next_row["ident"] if next_row else "",
+            crossing=_utc_label(crossing), crossing_estimate=actual_utc is None,
+            time_delta=(crossing - planned_utc + 720) % 1440 - 720
+            if crossing is not None and planned_utc is not None else None,
+            fuel_reading=fmt_num(actual_fuel if actual_fuel is not None else estimated_fuel),
+            fuel_estimate=actual_fuel is None,
+            fuel_delta=fuel_delta if planned_fuel is not None and (actual_fuel is not None or estimated_fuel is not None) else None,
+        )
+
+    flight_minutes = _minutes(times.get("est_time_enroute"))
+    anchor_elapsed, anchor_utc = time_anchor
+    landing_time = None
+    if anchor_utc is not None and flight_minutes is not None and flight_minutes >= anchor_elapsed:
+        landing_time = anchor_utc + flight_minutes - anchor_elapsed
+    planned_landing_fuel = _num((ofp.get("fuel") or {}).get("plan_landing"))
+    landing_weight = _num((ofp.get("weights") or {}).get("landing"))
+    landing_fuel = None
+    if fuel_delta is not None and planned_landing_fuel is not None:
+        landing_fuel = planned_landing_fuel + fuel_delta
+    if landing_fuel is None or landing_fuel < 0:
+        landing_fuel = landing_weight = None
+    elif landing_weight is not None:
+        landing_weight = max(landing_weight + fuel_delta, 0) or None
+    return {
+        "rows": rows, "landing_time": _utc_label(landing_time),
+        "landing_fuel": fmt_num(landing_fuel), "landing_weight": fmt_num(landing_weight),
+    }
