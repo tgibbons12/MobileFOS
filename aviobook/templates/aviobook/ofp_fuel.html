@@ -14,16 +14,38 @@
   <section>
     <h2 class="sec">Fuel</h2>
     <table class="t"><thead><tr><th></th><th>PLND ({{ leg.units }})</th><th>RVSD ({{ leg.units }})</th><th>TIME</th></tr></thead><tbody>
-    {% for r in fuel %}<tr class="{{ 'key' if r.key }}"><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td></td><td class="tm">{{ r.time }}</td></tr>{% endfor %}
+    {% for r in fuel %}<tr class="{{ 'key' if r.key }}"><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td class="rv">{% if r.edit %}<input data-rv="{{ r.edit }}" data-plnd="{{ r.plnd|replace(',', '') }}" inputmode="decimal" autocomplete="off" aria-label="Revised {{ r.label }}" value="{{ '{:,}'.format(r.rvsd_n|int) if r.entered else '' }}" placeholder="{{ r.rvsd }}">{% else %}{{ r.rvsd }}{% endif %}</td><td class="tm">{{ r.time }}</td></tr>{% endfor %}
     </tbody></table>
   </section>
   <section>
     <h2 class="sec">Weights</h2>
     <table class="t"><thead><tr><th></th><th>PLND ({{ leg.units }})</th><th>RVSD ({{ leg.units }})</th><th>MAX ({{ leg.units }})</th></tr></thead><tbody>
-    {% for r in weights %}<tr><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td></td><td class="b">{{ r.max }}</td></tr>{% endfor %}
+    {% for r in weights %}<tr><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td class="rv">{% if r.edit %}<input data-rv="{{ r.edit }}" data-plnd="{{ r.plnd|replace(',', '') }}" inputmode="decimal" autocomplete="off" aria-label="Revised {{ r.label }}" value="{{ '{:,}'.format(r.rvsd_n|int) if r.entered else '' }}" placeholder="{{ r.rvsd }}">{% else %}{{ r.rvsd }}{% endif %}</td><td class="b">{{ r.max }}</td></tr>{% endfor %}
     </tbody></table>
   </section>
 </div>
 <h2 class="sec">Preflight Reference</h2>
 <div class="panel ref">{{ reference }}</div>
+{% endblock %}
+{% block script %}
+<script>
+(function () {
+  var url = '{{ url_for('aviobook.save_revised', leg_id=leg.id) }}';
+  document.querySelectorAll('input[data-rv]').forEach(function (el) {
+    var start = el.value;
+    el.addEventListener('focus', function () { start = el.value; el.value = el.value.replace(/,/g, ''); });
+    el.addEventListener('blur', function () {
+      var raw = el.value.trim().replace(/,/g, '.'), body = {};
+      if (raw === start.replace(/,/g, '')) { el.value = start; return; }
+      var n = raw === '' ? null : Number(raw.replace(/[^0-9.]/g, ''));
+      if (n !== null && isNaN(n)) { el.value = start; return; }
+      var plnd = Number(el.dataset.plnd);
+      if (n !== null && n < 1000 && plnd >= 1000) n = Math.round(n * 1000);  // typed in thousands
+      body[el.dataset.rv] = n;
+      avioPost(url, body).then(function () { location.reload(); }, function () { el.value = start; });
+    });
+    el.addEventListener('keydown', function (e) { if (e.key === 'Enter') el.blur(); });
+  });
+})();
+</script>
 {% endblock %}

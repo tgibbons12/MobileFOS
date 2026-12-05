@@ -1,5 +1,6 @@
 ## 2026-12-05 — Aviobook: Airports module, navlog waypoint tools, journey log, portrait tabs
 
+- Aviobook: RVSD entry on Fuel and weights for ramp fuel, ZFW and payload (thousands accepted); revised values drive TXWT/FOB/TOW/LGW and become the navlog's planned baseline. Navlog keeps headers fixed and scrolls only the waypoint rows; larger FIR boundary bar; ATC page reverted to previous size. Backup .backups/20261205T0412Z.
 - Aviobook: in-app numeric keypad for numeric fields (iPad has no number pad; dialog moves up while it shows); navlog fuel typed in thousands (23.3 -> 23,300); CONFIRM FL/time/fuel boxes same size; larger ATC flight plan bars. Backup .backups/20261205T0401Z.
 - Aviobook: preflight swoop puts the airports above a full-width line (like Briefing); portrait fixes for the PDF bar (title no longer under the tools) and pairing rows (flight number under the route). Backup .backups/20261205T0356Z.
 - Aviobook Flights: whole active pairing by duty day (DAY n · date, report/release), sticky day headers, legs not yet built shown greyed, later days dimmed, GROUND TIME between legs and OVERNIGHT bar between days; opens scrolled to the active leg's day. Backup .backups/20261205T0340Z.

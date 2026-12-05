@@ -342,6 +342,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                 # Internally generated release: label rows the way that release prints them.
                 context["fuel"] = views.jetplan_fuel_rows(ofp)
                 context["weights"] = views.jetplan_weight_rows(ofp)
+            context["fuel"] = views.add_revised(context.get("fuel") or views.fuel_rows(ofp), ofp, "fuel")
+            context["weights"] = views.add_revised(context.get("weights") or views.weight_rows(ofp), ofp, "weights")
         return _screen(template, "ofp", leg=leg, ofp=ofp, section=section,
                        flight_id=flight.id if flight else None, **context)
 
@@ -359,6 +361,38 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
     @bp.route("/leg/<int:leg_id>/navlog")
     def navlog(leg_id):
         return _ofp_screen(leg_id, "navlog", "ofp_navlog")
+
+    @bp.post("/leg/<int:leg_id>/ofp/revised")
+    def save_revised(leg_id):
+        """RVSD ramp fuel / ZFW / payload: the new baseline for this OFP."""
+        _leg_row(leg_id)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(error="Reload and try again."), 400
+        flight = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=leg_id)
+                  .order_by(AvioFlight.opened_at.desc()).with_for_update().first())
+        if not flight:
+            abort(404)
+        data = dict(flight.ofp or {})
+        rev = dict(data.get("revised") or {})
+        for key in ("ramp", "zfw", "payload"):
+            if key not in body:
+                continue
+            v = body[key]
+            if v is None or v == "":
+                rev.pop(key, None)
+                continue
+            if type(v) not in (int, float) or v != v or not 0 <= v <= 9999999:
+                return jsonify(error="Enter weights as numbers in the displayed units."), 400
+            rev[key] = int(round(v))
+            if key == "zfw":
+                rev.pop("payload", None)
+            elif key == "payload":
+                rev.pop("zfw", None)
+        data["revised"] = rev
+        flight.ofp = data
+        db.session.commit()
+        return jsonify(ok=True, revised=rev)
 
     @bp.post("/leg/<int:leg_id>/navlog/<int:fix_index>")
     def save_navlog_fix(leg_id, fix_index):

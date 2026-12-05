@@ -641,10 +641,8 @@ input.jin{display:block}
   .pr-rt{flex-wrap:wrap;row-gap:2px;min-width:0}
   .pr-rt em{flex-basis:100%;margin-left:0}
 }
-/* ATC flight plan: larger bars */
-.panel.atc{gap:18px 20px;padding:16px 18px;margin-bottom:10px}
-.panel.atc .lbl{font-size:13px}
-.panel.atc .val{font-size:18px;margin-top:3px}
+/* navlog FIR boundary bar */
+.navlog-table tr.fir td{font-size:13px;padding:10px 14px;letter-spacing:.6px}
 /* navlog CONFIRM: FL, time and fuel boxes the same size */
 .fix-dialog input{display:block;box-sizing:border-box;min-width:0;height:36px;-webkit-appearance:none;appearance:none;font-size:16px;line-height:normal}
 .fix-dialog input[type=time]::-webkit-date-and-time-value{text-align:right;min-height:1.2em}
@@ -659,3 +657,13 @@ input.jin{display:block}
 .numpad button:active{background:rgba(255,255,255,.34)}
 .numpad .done{grid-column:1/-1;height:44px;background:var(--accent);color:var(--chrome);font-size:17px;font-weight:600}
 dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:calc(100dvh - 340px)}
+/* fuel & weights: RVSD entry */
+.t td.rv input{display:block;margin-left:auto;text-align:right!important;width:100%;max-width:120px;height:30px;box-sizing:border-box;padding:2px 8px;font:inherit;text-align:inherit;color:var(--text);
+  background:var(--chrome);border:0;border-bottom:1px solid var(--accent);border-radius:0;-webkit-appearance:none;appearance:none}
+.t td.rv input::placeholder{color:var(--label);opacity:1}
+.t td.rv input:focus{outline:1px solid var(--accent)}
+/* navlog: headers stay, only the waypoint rows scroll */
+.main:has(> .navlog-scroll){overflow:hidden;padding-bottom:0}
+.main > .navlog-scroll{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;padding-bottom:20px}
+.navlog-table thead{position:sticky;top:0;z-index:5;background:var(--page);box-shadow:0 8px 0 var(--page)}
+.navlog-table thead th{background:var(--page)}
