@@ -266,7 +266,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             if when:
                 label += " · " + when.strftime("%a %d %b").upper()
             rest = hhmm(day.get("hotel_rest"))
-            out.append({"label": label, "legs": legs, "report": hhmm(day.get("report")),
+            out.append({"label": label, "legs": legs, "report": hhmm(day.get("report")), "date": when,
                         "release": hhmm(day.get("release")),
                         "overnight": (legs[-1]["destination_iata"] or legs[-1]["destination"]) if legs and n < len(duty_days) - 1 else "",
                         "rest": rest})
@@ -312,10 +312,37 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         _make_current(row)
         flight = _ofp_for(leg_id)
         data = (flight.ofp if flight else None) or {}
-        return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(data),
+        leg = _view(row, flight)
+        widgets = [w for w in (current_user.avio_widgets or []) if w in views.WIDGETS]
+        return _screen("preflight", "flights", leg=leg, has_ofp=bool(data), brief_folder=_brief_folder(leg),
+                       duty=_duty_for(leg_id) if "duty" in widgets else None,
                        has_wx=True, has_notams=bool(data.get("notams_html")),
-                       widgets=[w for w in (current_user.avio_widgets or []) if w in views.WIDGETS],
-                       catalogue=views.WIDGETS)
+                       widgets=widgets, catalogue=views.WIDGETS)
+
+    def _duty_for(leg_id):
+        """Part 117 duty clock for the duty day holding this leg, or None."""
+        try:
+            active = current_user.active_seq
+            seq = next((item for item in sequences() if item.get("seq") == active), None) if active else None
+            if not seq:
+                return None
+            recs = sorted((r for r in archive_rows() if r.get("seq") == active), key=_leg_sort_key)
+            if not any(r.get("id") == leg_id for r in recs):
+                return None
+            rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
+            ofps = {f.leg_id: f for f in AvioFlight.query.filter(
+                AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None)).all()}
+            for d in _trip_days(seq, recs, rows, ofps):
+                if any(l.get("id") == leg_id for l in d["legs"]):
+                    first, last = d["legs"][0], d["legs"][-1]
+                    when = d.get("date")
+                    if when is None:
+                        when = datetime.strptime(first.get("dep_date") or "", "%m/%d/%y").date() if first.get("dep_date") else None
+                    return views.duty_clock(when, d.get("report"), first.get("origin_icao"), len(d["legs"]),
+                                            d.get("release"), last.get("destination_icao"))
+        except Exception:
+            logging.getLogger(__name__).exception("duty clock")
+        return None
 
     @bp.post("/widgets")
     def save_widgets():
@@ -585,6 +612,78 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages, wx=wx,
                        bookmarks=marks,
                        fuel=views.jetplan_fuel_rows(data) if leg.get("release") else views.fuel_rows(data))
+
+    # --- library ----------------------------------------------------------
+    # Documents filed as aviobook/library/<Airline>/<Fleet>/<Type>/<name>.pdf.
+
+    import os
+    LIB_ROOT = os.path.join(os.path.dirname(__file__), "library")
+
+    def _lib_tree():
+        tree = []
+        if not os.path.isdir(LIB_ROOT):
+            return tree
+        for airline in sorted(os.listdir(LIB_ROOT)):
+            a = os.path.join(LIB_ROOT, airline)
+            if not os.path.isdir(a):
+                continue
+            fleets = []
+            for fleet in sorted(os.listdir(a)):
+                f = os.path.join(a, fleet)
+                if not os.path.isdir(f):
+                    continue
+                kinds = [k for k in sorted(os.listdir(f)) if os.path.isdir(os.path.join(f, k))]
+                fleets.append({"name": fleet, "types": [{"name": k, "path": f"{airline}/{fleet}/{k}"} for k in kinds]})
+            tree.append({"name": airline, "fleets": fleets})
+        return tree
+
+    # Operator ICAO -> Library airline folder.
+    LIB_AIRLINES = {"PFT": "Pioneer"}
+
+    def _fleet_matches(folder, fleet):
+        a, b = folder.upper().replace("-", ""), (fleet or "").upper().replace("-", "")
+        if not b:
+            return False
+        if a == b:
+            return True
+        bus = re.compile(r"^F?(A?3(18|19|20|21)|A?2[01]N|3[12][019]?[NS]?|32[01])")
+        return a in ("A320", "A32F") and bool(bus.match(b))
+
+    def _brief_folder(leg):
+        """The leg's airline/fleet Briefing Guides folder in the Library, if there is one."""
+        name = LIB_AIRLINES.get((leg.get("operator") or "").upper())
+        for a in _lib_tree():
+            if a["name"] != name:
+                continue
+            for f in a["fleets"]:
+                if _fleet_matches(f["name"], leg.get("fleet")):
+                    for t in f["types"]:
+                        if t["name"].lower().startswith("briefing"):
+                            return t["path"]
+        return ""
+
+    @bp.route("/library")
+    def library():
+        tree = _lib_tree()
+        paths = [t["path"] for a in tree for f in a["fleets"] for t in f["types"]]
+        folder = request.args.get("f") or (paths[0] if paths else "")
+        if folder and folder not in paths:
+            abort(404)
+        docs = []
+        if folder:
+            d = os.path.join(LIB_ROOT, *folder.split("/"))
+            docs = [{"name": n[:-4], "file": f"{folder}/{n}"} for n in sorted(os.listdir(d)) if n.lower().endswith(".pdf")]
+        return _screen("library", "library", tree=tree, folder=folder, docs=docs)
+
+    @bp.route("/library/file/<path:name>")
+    def library_file(name):
+        from werkzeug.security import safe_join
+        full = safe_join(LIB_ROOT, name)
+        if not full or not full.lower().endswith(".pdf") or not os.path.isfile(full):
+            abort(404)
+        response = send_file(full, mimetype="application/pdf")
+        response.headers["Content-Disposition"] = f'inline; filename="{os.path.basename(full)}"'
+        return response
 
     # --- pairings ---------------------------------------------------------
 

@@ -121,3 +121,30 @@
 {%- macro tztoggle() -%}
 <div class="tztog" role="group" aria-label="Time zone"><button type="button" data-tz="z">UTC</button><button type="button" data-tz="lt">LT</button></div>
 {%- endmacro -%}
+
+{%- macro pcard(s, href, on=False, tag='') -%}
+{%- set rt = s.routing or [] %}{% set lays = [] %}{% for i in (s.layover_indices or []) if i < rt|length %}{% set _ = lays.append(rt[i]) %}{% endfor %}
+<a class="pr pc{{ ' on' if on }}" href="{{ href }}">
+  {%- if tag %}{{ tag|safe }}{% endif %}
+  <b>SEQ {{ s.seq }}</b>
+  <div class="rt">{% for st in rt %}{% if not loop.first %}<i>·</i>{% endif %}<span{% if loop.index0 in (s.layover_indices or []) %} class="lo"{% endif %}>{{ st }}</span>{% endfor %}</div>
+  <div class="facts"><span><em>{{ s.days }}</em>D</span><span><em>{{ s.legs }}</em> LEGS</span>{% if s.report %}<span>RPT <em>{{ s.report }}</em></span>{% endif %}{% if s.release %}<span>RLS <em>{{ s.release }}</em></span>{% endif %}</div>
+  {%- if lays %}<div class="lays">LAYOVERS <em>{{ lays|join(', ') }}</em></div>{% endif %}
+  {%- if s.start_date %}<div class="s">{{ s.start_date }}</div>{% endif %}
+</a>
+{%- endmacro -%}
+{%- macro pdays(trip, built=None, action=True) -%}
+{% for day in trip.duty_days %}
+<div class="dd"><b>DAY {{ day.duty_day }}</b><span>{% if day.report %}RPT {{ day.report }}{% endif %}{% if day.release %}<i></i>REL {{ day.release }}{% endif %}</span></div>
+{% for l in day.legs %}
+<div class="pleg{{ '' if action else ' noact' }}">
+  <div class="pr-rt"><b>{{ l.origin }}</b><span class="arrow">{{ ic('plane') }}</span><b>{{ l.destination }}</b>{% if l.flight_number %}<em>{{ l.flight_number }}</em>{% endif %}</div>
+  <div><div class="lbl">Local</div><div class="val">{{ l.dep_local or '-' }} – {{ l.arr_local or '-' }}</div></div>
+  <div><div class="lbl">Block</div><div class="val">{{ l.block or '-' }}</div></div>
+  <div><div class="lbl">Eqp</div><div class="val">{{ l.equipment or '-' }}</div></div>
+  {{ caller(day, loop.index0) if action else '' }}
+</div>
+{% endfor %}
+{% if day.hotel %}<div class="lay"><span class="lbl">Layover</span> {{ day.hotel }}</div>{% endif %}
+{% endfor %}
+{%- endmacro -%}

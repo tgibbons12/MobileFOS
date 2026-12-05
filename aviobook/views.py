@@ -196,6 +196,7 @@ def leg_view(rec, airport_icao, ofp=None, release=None):
     return {
         "id": rec.get("id"),
         "flight": flight_label(rec),
+        "operator": airline_icao(rec),
         "number": str(rec.get("flight_number") or ""),
         "seq": rec.get("seq") or "",
         "dep_date": rec.get("dep_date") or "",
@@ -926,7 +927,58 @@ WIDGETS = {
     "wb": ("Weight &amp;<br>balance", "scale"),
     "navlog": ("Navlog", "route"),
     "airport_d": ("{d}<br>airport", "pin"),
+    "duty": ("Duty<br>clock", "clock"),
 }
+
+# 14 CFR 117 Table B: max flight duty period (hours) by scheduled report hour
+# (acclimated, local) and number of flight segments 1..7+.
+_FDP_TABLE_B = [
+    ((0, 4), (9, 9, 9, 9, 9, 9, 9)),
+    ((4, 5), (10, 10, 10, 10, 9, 9, 9)),
+    ((5, 6), (12, 12, 12, 12, 11.5, 11, 10.5)),
+    ((6, 7), (13, 13, 12, 12, 11.5, 11, 10.5)),
+    ((7, 12), (14, 14, 13, 13, 12.5, 12, 11.5)),
+    ((12, 13), (13, 13, 13, 13, 12.5, 12, 11.5)),
+    ((13, 17), (12, 12, 12, 12, 11.5, 11, 10.5)),
+    ((17, 22), (12, 12, 11, 11, 10, 9, 9)),
+    ((22, 23), (11, 11, 10, 10, 9, 9, 9)),
+    ((23, 24), (10, 10, 10, 9, 9, 9, 9)),
+]
+
+
+def fdp_limit(report_hour, segments):
+    """Max FDP in hours from Part 117 Table B."""
+    for (a, b), row in _FDP_TABLE_B:
+        if a <= report_hour < b:
+            return row[min(max(segments, 1), 7) - 1]
+    return 9
+
+
+def duty_clock(day, report, origin_icao, segments, release=None, release_icao=None):
+    """Report, FDP limit and scheduled release as UTC instants for the duty clock widget."""
+    from datetime import timedelta, timezone
+    if not day or not report or len(str(report).replace(":", "")) < 4:
+        return None
+    try:
+        r = str(report).replace(":", "")
+        rep = datetime(day.year, day.month, day.day, int(r[:2]), int(r[2:4]), tzinfo=_tz(origin_icao))
+    except ValueError:
+        return None
+    hours = fdp_limit(rep.hour, segments)
+    end = rep + timedelta(hours=hours)
+    out = {"report": rep.astimezone(timezone.utc).isoformat(), "end": end.astimezone(timezone.utc).isoformat(),
+           "report_lt": rep.strftime("%H:%M"), "end_lt": end.strftime("%H:%M"), "station": origin_icao,
+           "max": f"{int(hours)}:{int(round((hours % 1) * 60)):02d}", "segments": segments}
+    if release and len(str(release).replace(":", "")) >= 4:
+        try:
+            q = str(release).replace(":", "")
+            rls = datetime(day.year, day.month, day.day, int(q[:2]), int(q[2:4]), tzinfo=_tz(release_icao or origin_icao))
+            while rls < rep:
+                rls += timedelta(days=1)
+            out["release"] = rls.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            pass
+    return out
 
 _DATIS_CACHE = {}
 _DATIS_URL = "https://datis.clowd.io/api/{icao}"

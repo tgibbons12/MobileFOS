@@ -1,3 +1,57 @@
+## 2026-12-05 — Avio: Duty clock widget (Part 117 FDP)
+- Purpose: Toby asked for one surprise feature. New opt-in Preflight widget "Duty clock": report time of the leg's duty day, max FDP from 14 CFR 117 Table B (report hour x segments), FDP end (local + Z), scheduled release and margin, live remaining time. Tile itself shows the live remaining FDP (or time to report) and turns amber under one hour.
+- Files: aviobook/views.py (WIDGETS duty, fdp_limit, duty_clock), aviobook/__init__.py (_duty_for, day date in _trip_days), aviobook/templates/aviobook/preflight.html, aviobook/static/widgets.js (v=3), aviobook/static/avio.css (v=63), shell.html
+- Backup: .backups/20261205T1850Z
+- Validation: tests/test_aviobook_web.py; harness: KBNA report 06:45L, 3 seg -> 12:00 max, ends 18:45L/0045Z, release 2200Z, 2:45 margin.
+
+## 2026-12-05 — Avio PDF: full markup bar
+- Purpose: Toby asked for a full markup tool. Bar at the bottom (in place of the page strip while marking up), modelled on iPad Markup: undo, redo, pen, smart highlighter, eraser, text, line, arrow, box, circle, three widths, six colours plus a custom colour picker, clear page. Undo history per open document; ink still saved per page on the device.
+- Files: aviobook/static/avio.js (v=21), aviobook/static/avio.css (v=61), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1837Z
+- Validation: tests/test_aviobook_web.py; harness drew each tool, typed text, undo x2 then redo, clear page, portrait 820x1180.
+
+## 2026-12-05 — Avio PDF scrubber: smaller, cyan current page
+- Purpose: Toby: the page scrubber took too much of the page and the current-page outline should be cyan. Strip about 40% smaller (thumbnails 22x30, current 44 tall), outline cyan #7bdaff, bubble smaller; pages fit the extra height.
+- Files: aviobook/static/avio.css (v=60), aviobook/static/avio.js (v=20), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1837Z
+- Validation: harness scrub to 24 of 39 screenshot.
+
+## 2026-12-05 — Avio PDF viewer: iPad-style scrubber, markup tools
+- Purpose: Toby showed the iPad's own PDF scrubber and asked for a better pen: smart highlighter, colour selector, eraser. The page bar is a floating dark pill of small thumbnails sampled across the document, the current page raised and outlined, with an "n of N" bubble while dragging. The pen button opens a tools pill: Pen (red, blue, black, green), Highlight (yellow, green, pink, blue; snaps to the text line under the stroke using the PDF's text positions, or to a straight bar on scanned pages when the stroke is level), Eraser. Tool and colours are remembered on the device.
+- Files: aviobook/static/avio.js (v=15), aviobook/static/avio.css (v=52), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1815Z (avio.js.pre-pen)
+- Validation: tests/test_aviobook_web.py; harness: scrub to 24 of 39 with bubble; highlight over the release's first line snapped to the text; blue pen line; eraser cut through it.
+
+## 2026-12-05 — Avio: PDF page scrubber, SEQ labels, navlog Undo Direct
+- Purpose: Toby: the PDF preview bar should be a slim scroller of small page icons, pairings should read "SEQ", and navlog directs need an undo. PDF strip is now one small page icon per page (current page enlarged with its number); tap or drag along it to move. Pairing headers and cards show "SEQ <n>". Navlog long-press menu shows Undo Direct while a direct is active; it restores the skipped waypoints.
+- Files: aviobook/static/{avio.js v=13, avio.css v=50, navlog-entry.js v=8}, aviobook/templates/aviobook/{_ui,pairings,pairing_library,ofp_navlog,shell}.html
+- Backup: .backups/20261205T1815Z
+- Validation: tests/test_aviobook_web.py; harness: scrubber tap -> page 3, Direct To skips 2 rows, Undo Direct shown and clears them.
+
+## 2026-12-05 — Avio pairings: one look for My Pairings and the library, richer cards, plane points forward
+- Purpose: Toby: the pairing library looked different from My Pairings (he prefers the 144745 layout), collapsed cards need legs, layovers, day count and RPT/RLS, and the plane icon faced backwards. Library sequence detail now uses the My Pairings header (routing, Credit/Block/TAFB/Legs/Days) and leg cards; both lists use one card: sequence, routing with layover stations highlighted, chips for days, legs, RPT, RLS, and a LAYOVERS line. Leg plane icon mirrored to point toward the destination.
+- Files: aviobook/templates/aviobook/{_ui (pcard, pdays macros),pairings,pairing_library}.html, aviobook/static/avio.css (v=48)
+- Backup: .backups/20261205T1815Z
+- Validation: tests/test_aviobook_web.py; harness My Pairings screenshot; library rendered with a stubbed PFT DEN 320 pack (status 200, cards and detail checked by screenshot).
+
+## 2026-12-05 — Avio Library, Briefing Cards to Library, widget order/remove
+- Purpose: Toby asked for his briefing sheets in the Library sorted Airline > Fleet > Type (Pioneer > A320 > Briefing Guides), the Briefing Cards tile to open that folder, and a way to reorder and remove widgets. Library screen lists folders at left and documents as thumbnail cards that open in the PDF viewer. Briefing Cards opens the leg's airline (operator ICAO -> folder, PFT = Pioneer) and fleet (A320 family) Briefing Guides folder, else the Library. Widget picker now has an ordered ON PREFLIGHT list (up, down, remove) and an ADD list.
+- Files: aviobook/library/Pioneer/A320/Briefing Guides/*.pdf (13, from Toby's aom-builder out/briefing_sheets), aviobook/__init__.py (/avio/library, /avio/library/file, _brief_folder), aviobook/views.py (leg.operator), aviobook/templates/aviobook/{library (new),preflight,shell}.html, aviobook/static/{avio.css v=47, widgets.js v=2}
+- Backup: .backups/20261205T1815Z
+- Validation: tests/test_aviobook_web.py; harness: Library renders 13 thumbnails; picker add/up/remove/save -> tiles Crosswind, Unit converter; NJT leg Briefing Cards -> Library root.
+
+## 2026-12-05 — Avio PDF viewer: page per screen, swipe, page strip, pinch zoom, fit to screen
+- Purpose: Toby: PDFs load fitted to the screen, swipe side to side with a preview bar below, and allow pinch zoom inside PDFs only. Pages fit the viewer (width and height), one per screen with scroll snap; a thumbnail strip below jumps to a page and follows the current one; pinch zooms the page in view (1-5x, sharp re-render), one finger pans while zoomed, double tap returns to fit. The rest of the app still never zooms.
+- Files: aviobook/static/avio.js (v=12), aviobook/static/avio.css (v=45), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1815Z (avio.js.pre-pdf)
+- Validation: harness 1180x820 with touch: 39-page release fits (468x605 in 1180x629), strip tap -> 3/39, prev -> 2/39, CDP two-finger pinch -> page 1375x1779.
+
+## 2026-12-05 — Avio: navlog entry sits just above the keypad, delete key keeps the keypad, navlog header gap
+- Purpose: Toby: the navlog entry box jumped to the top with dead space above the keypad, delete made the keypad vanish, and scrolled navlog rows showed through a gap above the column headers on iPad. Number-entry dialogs now sit just above the keypad (bottom-anchored, never move). Keypad keys act on press with touch default prevented (no focus loss, callouts or zoom); delete repeats when held. Navlog headers are sticky per cell with opaque fill over the row gaps (iPad Safari left a sticky thead's gaps see-through).
+- Files: aviobook/static/avio.js (v=10), aviobook/static/avio.css (v=44), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1815Z
+- Validation: harness with touch: CONFIRM dialog at y=145 bottom 514, keypad 522-810, unchanged through open/type; del,del,2,del leaves 35 with keypad still shown; navlog scrolled 40px shows opaque header.
+
 ## 2026-12-05 — Avio Preflight + widgets, header room, no dead space
 - Purpose: Toby asked for optional widgets behind a + tile, saved to the pilot's profile. + opens a picker: calculator, origin/destination D-ATIS (datis.clowd.io, 2 min cache), destination weather, unit converter (kg/lb, L/USG, C/F, hPa/inHg, m/ft, km/nm), crosswind, W&B, navlog, destination airport. Chosen widgets follow the default tiles, + sits in the next slot. Also: times no longer clip the bottom of the header boxes, less empty space under the checklist, portrait tiles wrap five to a row.
 - Files: models.py (users.avio_widgets), server.py (migration), aviobook/__init__.py (/avio/widgets, /avio/datis/<icao>), aviobook/views.py (WIDGETS, datis), aviobook/templates/aviobook/{preflight,_ui,shell}.html, aviobook/static/{avio.css v=42, widgets.js (new)}

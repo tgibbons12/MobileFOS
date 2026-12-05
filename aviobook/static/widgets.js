@@ -11,12 +11,23 @@
     else if (w === 'calc') dlg('w-calc').showModal();
     else if (w === 'conv') dlg('w-conv').showModal();
     else if (w === 'xwind') dlg('w-xwind').showModal();
+    else if (w === 'duty') { dutyTick(); dlg('w-duty').showModal(); }
     else if (w === 'datis_o' || w === 'datis_d') showAtis(t.dataset.icao);
   });
 
+  // Picker: move up/down, remove, add.
+  var picker = dlg('w-add');
+  if (picker) picker.addEventListener('click', function (ev) {
+    var b = ev.target.closest('.wb'); if (!b) return;
+    var row = b.closest('.wrow'), on = dlg('w-on'), off = dlg('w-off');
+    if (b.classList.contains('up') && row.previousElementSibling) on.insertBefore(row, row.previousElementSibling);
+    else if (b.classList.contains('dn') && row.nextElementSibling) on.insertBefore(row.nextElementSibling, row);
+    else if (b.classList.contains('rm')) off.appendChild(row);
+    else if (b.classList.contains('add')) on.appendChild(row);
+  });
   var save = dlg('w-save');
   if (save) save.addEventListener('click', function () {
-    var keys = [].map.call(dlg('w-add').querySelectorAll('input:checked'), function (i) { return i.value; });
+    var keys = [].map.call(dlg('w-on').querySelectorAll('.wrow'), function (r) { return r.dataset.k; });
     avioPost(root.dataset.save, {widgets: keys}).then(function () { location.reload(); });
   });
 
@@ -82,4 +93,28 @@
       }).join('') : '<p class="empty">No D-ATIS for ' + esc(icao) + '.</p>';
     }, function () { body.innerHTML = '<p class="empty">No D-ATIS for ' + esc(icao) + '.</p>'; });
   }
+
+  // Duty clock: Part 117 FDP remaining from report, ticking live.
+  function hm(ms) { var neg = ms < 0, m = Math.round(Math.abs(ms) / 60000); return (neg ? '-' : '') + Math.floor(m / 60) + ':' + ('0' + m % 60).slice(-2); }
+  function z(d) { return ('0' + d.getUTCHours()).slice(-2) + ('0' + d.getUTCMinutes()).slice(-2) + 'Z'; }
+  function dutyTick() {
+    var now = Date.now(), tile = document.querySelector('.tile.duty[data-end]');
+    if (tile) {
+      var left = Date.parse(tile.dataset.end) - now, rep = Date.parse(tile.dataset.report);
+      tile.querySelector('.dl').innerHTML = now < rep ? 'Report in<br>' + hm(rep - now) : 'FDP<br>' + hm(left);
+      tile.classList.toggle('warn', now >= rep && left < 3600000);
+    }
+    var box = document.querySelector('#w-duty .duty-box[data-end]'); if (!box) return;
+    var r = Date.parse(box.dataset.report), e = Date.parse(box.dataset.end), rl = box.dataset.release && Date.parse(box.dataset.release);
+    document.getElementById('duty-left').textContent = now < r ? hm(e - r) : hm(e - now);
+    box.classList.toggle('warn', now >= r && e - now < 3600000);
+    document.getElementById('duty-fill').style.width = Math.max(0, Math.min(100, (now - r) / (e - r) * 100)) + '%';
+    document.getElementById('duty-endz').textContent = z(new Date(e));
+    if (rl) {
+      document.getElementById('duty-rls').style.left = Math.max(0, Math.min(100, (rl - r) / (e - r) * 100)) + '%';
+      document.getElementById('duty-rlsz').textContent = z(new Date(rl));
+      document.getElementById('duty-margin').textContent = hm(e - rl) + ' MARGIN';
+    }
+  }
+  dutyTick(); setInterval(dutyTick, 20000);
 })();

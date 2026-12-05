@@ -1,0 +1,31 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · Library{% endblock %}
+{% block body %}
+<div class="split">
+  <aside class="plist lib">
+    <h3>LIBRARY</h3>
+    {% for a in tree %}
+    <div class="grp">{{ a.name|upper }}</div>
+    {% for f in a.fleets %}
+    <div class="lib-fleet">{{ f.name }}</div>
+    {% for t in f.types %}
+    <a class="pr{{ ' on' if t.path == folder }}" href="{{ url_for('aviobook.library', f=t.path) }}"><b>{{ t.name }}</b></a>
+    {% endfor %}
+    {% endfor %}
+    {% else %}
+    <div class="empty" style="padding:20px 6px">No documents yet.</div>
+    {% endfor %}
+  </aside>
+  <main class="main" data-msg-scope>
+    {% if folder %}
+    <h2 class="sec plain">{{ folder.replace('/', ' › ') }}</h2>
+    <div class="atts grid4">
+      {% for d in docs %}<a class="att" href="#" data-pdf-open="{{ url_for('aviobook.library_file', name=d.file) }}" data-title="{{ d.name }}" data-export="{{ url_for('aviobook.library_file', name=d.file) }}">
+        <div class="th" data-pdf="{{ url_for('aviobook.library_file', name=d.file) }}" data-pdf-thumb></div>
+        <div class="nm"><span>{{ d.name }}</span></div></a>{% endfor %}
+    </div>
+    {% endif %}
+  </main>
+</div>
+{% endblock %}

@@ -1,4 +1,5 @@
 {% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
 {% block title %}Aviobook · Pairing Library{% endblock %}
 {% block body %}
 <div class="split pairing-library">
@@ -24,26 +25,32 @@
         <button class="btn" type="submit">Search</button>
       </form>
       {% if trip %}
-      <h2 class="sec">SEQ {{ trip.seq }}</h2>
-      <p class="lbl">{{ trip.days }} days · Block {{ trip.block or '—' }} · Credit {{ trip.tpay or '—' }}</p>
-      {% for day in trip.duty_days %}
-      <div class="dd">DAY {{ day.duty_day }} · RPT {{ day.report or '—' }} · REL {{ day.release or '—' }}</div>
-      <table class="t"><thead><tr><th>FLT</th><th>DEP</th><th>ARR</th><th>OUT L</th><th>IN L</th><th>EQP</th></tr></thead>
-      <tbody>{% for l in day.legs %}<tr><td>{{ l.flight_number }}</td><td>{{ l.origin }}</td><td>{{ l.destination }}</td><td>{{ l.dep_local }}</td><td>{{ l.arr_local }}</td><td>{{ l.equipment }}</td></tr>{% endfor %}</tbody></table>
-      {% endfor %}
+      <div class="ptop">
+        <div class="h">SEQ {{ trip.seq }}</div>
+        {% set tsum = (matches|selectattr('seq','equalto',trip.seq)|first) or {} %}
+        {% if tsum.routing %}<div class="rt">{{ tsum.routing|join(' · ') }}</div>{% endif %}
+        <div class="stats">
+          {% for k, v in [('Credit', trip.tpay), ('Block', trip.block), ('TAFB', trip.tafb), ('Legs', tsum.legs), ('Days', trip.days or tsum.days)] if v %}
+          <div><div class="lbl">{{ k }}</div><div class="val">{{ v }}</div></div>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="pdays">{{ ui.pdays(trip, action=False) }}</div>
+      <div class="pfoot lib">
       {% if trip.seq in saved_sequences %}
       <a class="btn" href="{{ url_for('aviobook.pairings', seq=trip.seq) }}">Open in My Pairings</a>
       {% else %}
       <button type="button" class="btn pri" data-post="{{ url_for('promote_pack_sequence', seq_number=trip.seq, **pack) }}" data-then="{{ url_for('aviobook.pairings', seq=trip.seq) }}">Add to My Pairings</button>
       {% endif %}
+      </div>
       <div class="msg" role="status"></div>
       {% endif %}
       <h2 class="sec">{{ total }} matching pairings</h2>
+      <div class="pcards">
       {% for item in matches %}
-      <a class="pr{{ ' on' if trip and item.seq == trip.seq else '' }}" href="{{ url_for('aviobook.pairing_library', seq=item.seq, q=request.args.get('q'), days=request.args.get('days'), page=page, **pack) }}">
-        <b>SEQ {{ item.seq }}</b> · {{ item.routing|join(' → ') }}<span class="s">{{ item.days }} days · {{ item.legs }} legs</span>
-      </a>
+      {{ ui.pcard(item, url_for('aviobook.pairing_library', seq=item.seq, q=request.args.get('q'), days=request.args.get('days'), page=page, **pack), trip and item.seq == trip.seq) }}
       {% endfor %}
+      </div>
       <div class="library-filters">
       {% if page > 1 %}<a class="btn" href="{{ url_for('aviobook.pairing_library', page=page-1, q=request.args.get('q'), days=request.args.get('days'), **pack) }}">Previous</a>{% endif %}
       {% if page * 50 < total %}<a class="btn" href="{{ url_for('aviobook.pairing_library', page=page+1, q=request.args.get('q'), days=request.args.get('days'), **pack) }}">Next</a>{% endif %}

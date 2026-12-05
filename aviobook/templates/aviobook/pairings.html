@@ -8,11 +8,7 @@
     <a class="pr" href="{{ url_for('aviobook.pairing_library') }}">Browse full pairing library</a>
     <div class="grp">MY PAIRINGS</div>
     {% for s in sequences %}
-    <a class="pr{{ ' on' if seq and s.seq == seq.seq }}" href="{{ url_for('aviobook.pairings', seq=s.seq) }}">
-      {% if s.active %}<span class="tag act">ACTIVE</span>{% else %}<span class="tag">{{ s.days }}D</span>{% endif %}
-      <b>{{ s.seq }} {{ s.routing|join('-') if s.routing else ((s.origin or '') ~ ' - ' ~ (s.final_destination or '')) }}</b>
-      <div class="s">{% if s.start_date %}{{ s.start_date }} · {% endif %}Rpt {{ s.report }}</div>
-    </a>
+    {{ ui.pcard(s, url_for('aviobook.pairings', seq=s.seq), seq and s.seq == seq.seq, '<span class="tag act">ACTIVE</span>' if s.active else '') }}
     {% else %}
     <div class="empty" style="padding:20px 6px">No pairings yet. Import a bid pack or build pairings in <a href="{{ url_for('index') }}">MobileCCI</a>.</div>
     {% endfor %}
@@ -20,7 +16,7 @@
   <section class="pdet" data-msg-scope>
     {% if seq %}
     <div class="ptop">
-      <div class="h">{{ seq.seq }}</div>
+      <div class="h">SEQ {{ seq.seq }}</div>
       {% if summary.origin %}<div class="rt">{{ (sequences|selectattr('seq','equalto',seq.seq)|map(attribute='routing')|first or [])|join(' · ') or summary.origin }}</div>{% endif %}
       <div class="stats">
         {% for k, v in [('Credit', seq.tpay), ('Block', seq.block), ('TAFB', seq.tafb), ('Legs', summary.legs), ('Days', summary.days)] if v %}
