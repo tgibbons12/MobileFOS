@@ -1,5 +1,70 @@
+## 2026-12-05 — Pioneer PFT-117 manual zone report
+- Purpose: Toby supplied Pioneer's Passenger Load Manifest / Manual Aircraft Zone Report (PFT-117). PFT legs on the A320 family now get it as their Cabin Zone Report: the scanned form with GSA name/ID, date, flight, city pair, zone row ranges and seats for the A320 or A321 line, adult/child/total/infant per zone (passengers split by zone seats), jumpseat zone, totals, total onboard and WCOB, handwritten in the CZR pen.
+- Files: cabin_zone_report.py, server.py (_is_pioneer, _cabin_zone_allowed, CZR operator), assets/forms/pioneer-zone-report.jpg (new), tests/test_pioneer_zone_report.py
+- Backup: .backups/20261205T0850Z
+- Validation: new tests; rendered DEN-FLL A320 sample checked against the form. tests/test_cabin_zone_report.py fails identically before this change (assets/forms/cabin-zone-original.png is not in the repo).
+
+## 2026-12-05 — Weight & balance as its own report (JetPlan)
+- Purpose: Toby asked to drop the WEIGHT AND BALANCE DATA page from the JetPlan release and add an equivalent W&B report separately. JetPlan now writes it to -WBR.pdf (header with airline/flight/date/route/tail/type/RLS, the same load/limits/compartment/cabin table, plus ZFW/TOW/LDW margins, limiting weight and underload, trip burn and landing fuel). release_engine returns it through a new extras dict; the release payload stores wbr_pdf_b64; CCI's All Commands list shows it as WB "Weight & Balance" (download kind wbr); Avio's Flightbox lists it and the W&B nav item opens it.
+- Files: MASTERLOG_JetPlan.py, release_engine.py, server.py, aviobook/views.py, aviobook/__init__.py, aviobook/templates/aviobook/shell.html, tests/test_jetplan_frontier_layout.py
+- Backup: .backups/20261205T0850Z
+- Validation: new test (release has no W&B page, WBR has it with margins); aviobook/delta/pdf_spacing/release_studio/northjet/calendar tests pass. test_release_leak and test_release_fmc_isolation fail identically without this change.
+
+## 2026-12-05 — JetPlan flight plan: ATC FPL under fuel remaining
+- Purpose: Toby asked the ATC flight plan block to sit directly under FUEL REMAINING AT DESTINATION on the JetPlan flight plan page.
+- Files: MASTERLOG_JetPlan.py
+- Backup: .backups/20261205T0840Z/MASTERLOG_JetPlan.pre-fpl.py
+- Validation: tests/test_jetplan_frontier_layout.py; DEN-FLL sample checked.
+
+## 2026-12-05 — Release METW from driftdown; aircraft status by type
+- Purpose: Toby asked METW on the JetPlan release to use the engine-out driftdown calc (it printed structural MTOW) and the //AIRCRAFT STATUS// line to follow the fleet type instead of a fixed CAT IIIB. The OEI tables and interpolation moved out of MASTERLOG into oei_driftdown.py (MASTERLOG now imports them, same output); JetPlan METW = oei_driftdown.metw(); approach category table by ICAO type (unknown types CAT I).
+- Files: oei_driftdown.py (new), MASTERLOG.py, MASTERLOG_JetPlan.py, tests/test_jetplan_frontier_layout.py
+- Backup: .backups/20261205T0840Z
+- Validation: new tests (category, METW with/without terrain); FlightKeys and JetPlan releases generate from the DEN-FLL fixture; aviobook/delta/pdf_spacing/release_studio/northjet tests pass.
+
+## 2026-12-05 — JetPlan release matched to the Frontier dispatch release
+- Purpose: Toby supplied a real Frontier release; JetPlan pages 1-2 brought in line: taxi burn in lbs, one SEATS figure, no CARGO line, calm wind 0000, QNH/temp from METARs when no TLR conditions, double rule after the signature; PLAN 002 / CI 04 padding, LIMIT column only real limits (SOW blank, TOW = structural), FOB = takeoff fuel, ramp row ---, fuel remaining in hundreds (0079), AVG W/COMP + average cruise OAT, ICAO FPL one field per line wrapped at 63; navlog origin airport row + rule, fuel/burn in hundreds of lbs, FL as tens (35), CL/DC in FL and GS during climb/descent, ZNT in minutes, TAS over GS and burn over FRMG. Header airline name already comes from the ICAO code.
+- Files: MASTERLOG_JetPlan.py, tests/test_jetplan_frontier_layout.py, tests/fixtures/frontier_den_fll.xml
+- Backup: .backups/20261205T0745Z (MASTERLOG_JetPlan.post-font.py)
+- Validation: new layout tests; generated DEN-FLL release compared against the scan; aviobook/delta/pdf_spacing/release_studio/northjet tests pass.
+
+## 2026-12-05 — JetPlan release in Courier New (the FOS face)
+- Purpose: Toby asked the JetPlan release (Frontier-style, used by Avio) to use the font CCI's FOS release uses; default font choice now loads Courier New from assets/fonts/cour.ttf (installed by railpack build) instead of built-in Courier, falling back to Courier when absent.
+- Files: MASTERLOG_JetPlan.py
+- Backup: .backups/20261205T0745Z
+- Validation: generated JetPlan release from tests/fixtures/northjet.xml embeds CourierNewPSMT; aviobook/delta/pdf_spacing/release_studio/northjet tests pass.
+
+## 2026-12-05 — Aviobook live METAR/TAF
+- Purpose: Toby asked for live weather. views.live_wx pulls current METAR/TAF from aviationweather.gov (5 min cache, 4 s timeout); Airports and Briefing > Weather show it with the observation time, OFP copy kept as fallback and shown below on Briefing.
+- Files: aviobook/views.py, aviobook/__init__.py, aviobook/templates/aviobook/briefing.html, aviobook/templates/aviobook/airports.html, tests/test_aviobook_web.py
+- Backup: .backups/20261205T0732Z
+- Validation: tests/test_aviobook_web.py (new LiveWeather test); harness screenshots with mocked feed. Live feed itself unverifiable from the cloud container (proxy); check after deploy.
+
+## 2026-12-05 — Aviobook plane icon opens current leg Preflight
+- Purpose: Toby asked the bottom-nav plane icon to open the current leg's Preflight (on its current phase tab) rather than Flights; falls back to Flights when there is no current leg.
+- Files: aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T0717Z
+- Validation: tests/test_aviobook_web.py; harness check of the nav link.
+
+## 2026-12-05 — Aviobook lighter font weights on all pages
+- Purpose: Toby asked for the lighter Preflight weights everywhere: 700->600 and 800->700 across avio.css and Avio templates; b/strong/th 600.
+- Files: aviobook/static/avio.css, aviobook/templates/aviobook/* (shell.html avio.css v=39)
+- Backup: .backups/20261205T0710Z
+- Validation: tests/test_aviobook_web.py; harness screenshots of Flights, Preflight, Fuel.
+
+## 2026-12-05 — Aviobook Preflight lighter font weights
+- Purpose: Toby said Preflight fonts were too heavy; weights lowered to match the device (box codes 600, names 500, tiles 600, rows 500, phase tabs 500, swoop text 600/700).
+- Files: aviobook/static/avio.css, aviobook/templates/aviobook/_ui.html, aviobook/templates/aviobook/shell.html (avio.css v=38)
+- Backup: .backups/20261205T0703Z
+- Validation: local harness screenshots at 1180x820 and 820x1180.
+
 ## 2026-12-05 — Aviobook: Airports module, navlog waypoint tools, journey log, portrait tabs
 
+- 2026-12-05 Aviobook Preflight arc: middle box shows FLIGHT TIME and GROUND DISTANCE (was FL), as on the device. File: _ui.html. Backup .backups/20261205T0703Z. Verified by screenshot.
+- 2026-12-05 Aviobook Preflight closer to the device: header split into three rounded boxes (origin / flight / destination) with the arc running through them and the current phase's box outlined (preflight = origin, airborne = middle, landed = destination); larger '< FLIGHTS'; tiles fill the row with rounded corners; checklist rows taller with 10px gaps and rounded corners. Files: preflight.html, avio.css. Backup .backups/20261205T0703Z. Verified by screenshots at 1180x820 and 820x1180.
+- 2026-12-05 Aviobook Preflight swoop: taller arc with wider plateau and larger labels (matches the Briefing reference proportions); airport name and gate lines bold white like the reference. Files: _ui.html (wide arc geometry), avio.css. Backup .backups/20261205T0654Z. Verified by screenshots at 1180x820 and 820x1180.
+- 2026-12-05 Gates and SimBrief airline. aeroapi.get_suggestions takes the operator's ICAO: PFT looks up Frontier (FFT/F9) flights, everything else American's as before (CCI's lookup now sends its Airline field; messages name the carrier). Aviobook Preflight: tap either airport on the swoop to enter gates, Look up uses the saved AeroAPI key, Save goes through CCI's /fos/<id>/gates. SimBrief form now fills the airline ICAO from airline_icao, airline_iata (mapped) or the flight number's prefix (PFT4778 -> PFT / 4778). Files: aeroapi.py, server.py (aeroapi_suggest + CCI lookup JS), aviobook/__init__.py, views.py, preflight.html, avio.css, tests/test_aviobook_web.py. Backup .backups/20261205T0654Z. Verified: unit tests for PFT->F9 gate selection and airline parsing, local gate save, Aviobook tests 15/15. Live AeroAPI not reachable from here.
+- 2026-12-05 Aviobook: standalone SimBrief load no longer opens the original Aviobook HTML. It creates/links a MobileCCI leg via the existing /generate import (pairing linkage included), stores the OFP on that leg and opens its Preflight screen; /avio/flight/<id> and /avio/ofp redirect to the leg screens; the standalone list links to those legs. Files: aviobook/__init__.py, flights.html, tests/test_aviobook_web.py. Backup .backups/20261205T0637Z. Verified: local harness load -> /avio/leg/N, Aviobook tests 13/13. Rollback: revert this commit.
 - 2026-12-05 Aviobook: OFP button on a leg with no OFP opens a SimBrief generate form prefilled from the leg (origin/destination ICAO, type, tail, airline, flight, date, local dep time -> zulu, route); opens SimBrief dispatch, polls for the new plan and loads it into the leg. Files: aviobook/templates/aviobook/ofp_none.html, aviobook/views.py (simbrief_prefill), aviobook/__init__.py, avio.css. Backup .backups/20261205T0425Z. Verified locally: form prefill, dispatch URL (16:40 CST -> deph 22 depm 40), Aviobook tests 13/13. Live SimBrief round trip not testable from here.
 - Aviobook: RVSD entry on Fuel and weights for ramp fuel, ZFW and payload (thousands accepted); revised values drive TXWT/FOB/TOW/LGW and become the navlog's planned baseline. Navlog keeps headers fixed and scrolls only the waypoint rows; larger FIR boundary bar; ATC page reverted to previous size. Backup .backups/20261205T0412Z.
 - Aviobook: in-app numeric keypad for numeric fields (iPad has no number pad; dialog moves up while it shows); navlog fuel typed in thousands (23.3 -> 23,300); CONFIRM FL/time/fuel boxes same size; larger ATC flight plan bars. Backup .backups/20261205T0401Z.

@@ -54,19 +54,27 @@ class AviobookWeb(unittest.TestCase):
             self.assertIsNotNone(User.query.filter_by(username=self.name).first())
         self.assertEqual(self.c.get('/').status_code, 200)
 
+    def _sb(self):
+        import simbrief_ofp, types
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(patch.object(render, 'fetch_xml_from_api', return_value=XML))
+        stack.enter_context(patch.object(simbrief_ofp.requests, 'get', return_value=types.SimpleNamespace(
+            text=XML.decode() if isinstance(XML, bytes) else XML, raise_for_status=lambda: None, status_code=200)))
+        return stack
+
     def test_load_and_open_ofp(self):
-        with patch.object(render, 'fetch_xml_from_api', return_value=XML):
+        # A standalone OFP becomes a leg and opens in the leg screens, not the old HTML.
+        with self._sb():
             r = self.post('/avio/generate', json={'username': 'sbuser'})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-        page = self.c.get(r.get_json()['ofp_url']).get_data(as_text=True)
-        self.assertIn('id="av-home"', page)
-        self.assertIn('bottom-nav', page)
-        self.assertNotIn("href='/manifest.json'", page)
-        self.assertNotIn("<a href='/' ", page)
-        self.assertIn("<a href='/avio/' ", page)
+        url = r.get_json()['ofp_url']
+        self.assertRegex(url, r'^/avio/leg/\d+$')
+        page = self.c.get(url).get_data(as_text=True)
+        self.assertNotIn('id="av-home"', page)
         launcher = self.c.get('/avio/').get_data(as_text=True)
-        self.assertIn('CURRENT', launcher)
         self.assertIn('value="sbuser"', launcher)
+        self.assertIn(f'href="{url}"', launcher)
         with server.app.app_context():
             self.assertEqual(User.query.filter_by(username=self.name).one().default_simbrief_user, 'sbuser')
 
@@ -98,7 +106,7 @@ class AviobookWeb(unittest.TestCase):
         self.assertEqual(r.status_code, 409)
 
     def test_flights_are_private(self):
-        with patch.object(render, 'fetch_xml_from_api', return_value=XML):
+        with self._sb():
             url = self.post('/avio/generate', json={'username': 'sbuser'}).get_json()['ofp_url']
         other = AviobookWeb()
         other.setUp()
@@ -231,3 +239,54 @@ class AviobookWeb(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GateCarrier(unittest.TestCase):
+    def test_pft_gates_come_from_frontier(self):
+        import aeroapi
+        def fake(path, key, params=None):
+            if 'departures' in path:
+                return {'departures': [{'operator_icao': 'FFT', 'gate_origin': 'A5'}, {'operator_icao': 'AAL', 'gate_origin': 'Z9'}]}
+            if 'arrivals' in path:
+                return {'arrivals': [{'operator_icao': 'FFT', 'gate_destination': '3'}]}
+            return {'flights': []}
+        aeroapi._cache.clear()
+        with patch.object(aeroapi, '_get', fake):
+            r = aeroapi.get_suggestions('k', 'TJSJ', 'KBDL', 'A20N', 'PFT')
+            self.assertEqual((r['gate_origin'], r['gate_destination'], r['carrier']), ('A5', '3', 'F9'))
+            aeroapi._cache.clear()
+            self.assertEqual(aeroapi.get_suggestions('k', 'TJSJ', 'KBDL', 'A20N', '')['gate_origin'], 'Z9')
+        aeroapi._cache.clear()
+
+    def test_simbrief_airline_from_flight_number(self):
+        from aviobook import views
+        sb = views.simbrief_prefill({'flight_number': 'PFT4778', 'origin': 'TJSJ', 'destination': 'KBDL'}, lambda c: c)
+        self.assertEqual((sb['airline'], sb['fltnum']), ('PFT', '4778'))
+
+
+class LiveWeather(unittest.TestCase):
+    def test_live_metar_replaces_ofp_copy_and_falls_back(self):
+        from unittest import mock
+        from aviobook import views
+        views._WX_CACHE.clear()
+
+        class R:
+            def __init__(self, rows): self.rows, self.text = rows, "x"
+            def raise_for_status(self): pass
+            def json(self): return self.rows
+
+        def get(url, params=None, **kw):
+            if url.endswith("metar"):
+                return R([{"icaoId": "KBNA", "rawOb": "KBNA 050653Z 18005KT 10SM CLR 08/02 A3012", "obsTime": 1796453580}])
+            return R([{"icaoId": "KBNA", "rawTAF": "TAF KBNA 050520Z 0506/0606 18006KT P6SM SKC"}])
+
+        st = [{"icao": "KBNA", "metar": "OLD", "taf": "OLDTAF"}, {"icao": "KCXO", "metar": "OFP KCXO"}]
+        with mock.patch("requests.get", side_effect=get):
+            out = views.with_live_wx(st)
+        self.assertTrue(out[0]["metar"].startswith("KBNA 050653Z"))
+        self.assertTrue(out[0]["taf"].startswith("TAF KBNA"))
+        self.assertTrue(out[0]["wx_live"])
+        self.assertEqual(out[1]["metar"], "OFP KCXO")
+        views._WX_CACHE.clear()
+        with mock.patch("requests.get", side_effect=OSError):
+            self.assertEqual(views.with_live_wx(st)[0]["metar"], "OLD")

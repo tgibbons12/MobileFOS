@@ -373,6 +373,8 @@ def _build_frontier_flight_plan_page(root, p):
     # ── Route / plan numbers ──────────────────────────────────────────────────
     # plan_num = release version (RLS field), route_num always 001
     plan_num  = str(p.get("rls", "") or get_text("general/release", "001")).strip() or "001"
+    if plan_num.isdigit():
+        plan_num = f"{int(plan_num):03d}"
     route_num = "001"
 
     # ── Date field (day of month) ─────────────────────────────────────────────
@@ -386,6 +388,8 @@ def _build_frontier_flight_plan_page(root, p):
     # ── Distances & CI ────────────────────────────────────────────────────────
     dist_nm   = _si(get_text("general/route_distance", "0"))
     cost_idx  = get_text("general/costindex", "04")
+    if cost_idx.isdigit():
+        cost_idx = f"{int(cost_idx):02d}"
     altn_icao = (get_text("alternate/icao", "") or get_text("api_params/altn", "")).strip()
 
     # ── Engine type from SimBrief ─────────────────────────────────────────────
@@ -425,16 +429,18 @@ def _build_frontier_flight_plan_page(root, p):
     sow       = _si(get_text("weights/oew",         "0"))
     pyld      = _si(get_text("weights/payload",     "0"))
     zfw       = _si(get_text("weights/est_zfw",     "0"))
-    fob       = plan_ramp
+    fob       = _si(get_text("fuel/plan_takeoff", "0")) or plan_ramp
     tow       = _si(get_text("weights/est_tow",     "0"))
     lgw       = _si(get_text("weights/est_ldw",     "0"))
 
-    max_txwt  = txwt
-    max_sow   = sow
-    max_zfw   = _si(get_text("weights/max_zfw",  "0"))
-    max_fob   = fob
-    max_tow   = _si(get_text("weights/max_tow",  "0"))
-    max_ldw   = _si(get_text("weights/max_ldw",  "0"))
+    # LIMIT column: only real limits, blank where SimBrief gives none
+    max_txwt  = _si(get_text("weights/max_ramp", "0")) or None
+    max_sow   = None
+    max_zfw   = _si(get_text("weights/max_zfw",  "0")) or None
+    max_fob   = _si(get_text("fuel/max_tanks",   "0")) or None
+    max_tow   = (_si(get_text("weights/max_tow_struct", "0"))
+                 or _si(get_text("weights/max_tow", "0")) or None)
+    max_ldw   = _si(get_text("weights/max_ldw",  "0")) or None
 
     # ── Average wind (dir/spd) and temp dev ───────────────────────────────────
     avg_wind_dir = get_text("general/avg_wind_dir", "")
@@ -444,12 +450,31 @@ def _build_frontier_flight_plan_page(root, p):
     except Exception:
         avg_wind_s = "---/---"
 
-    avg_temp  = get_text("general/avg_temp_dev", "")
+    def _pm(v):
+        return f"M{abs(v):03d}" if v < 0 else f"P{v:03d}"
+
+    _comp = get_text("general/avg_wind_comp", "")
     try:
-        avg_temp_i = int(float(avg_temp))
-        avg_temp_s = f"M{abs(avg_temp_i):03d}" if avg_temp_i < 0 else f"P{avg_temp_i:03d}"
+        avg_comp_s = _pm(int(round(float(_comp))))
     except Exception:
-        avg_temp_s = "M000"
+        try:
+            import math as _m
+            _crs = _sf(get_text("general/avg_track", "")) if get_text("general/avg_track", "") else None
+            avg_comp_s = _pm(int(round(float(avg_wind_spd) * _m.cos(_m.radians(float(avg_wind_dir) - _crs + 180))))) \
+                if _crs is not None else "P000"
+        except Exception:
+            avg_comp_s = "P000"
+
+    _oats = [_si(f.findtext("oat", "")) for f in root.findall("navlog/fix")
+             if (f.findtext("stage", "") or "").upper() not in ("CLB", "DSC") and f.findtext("oat", "") not in ("", None)]
+    if _oats:
+        avg_temp_s = _pm(int(round(sum(_oats) / len(_oats))))
+    else:
+        avg_temp  = get_text("general/avg_temp_dev", "")
+        try:
+            avg_temp_s = _pm(int(float(avg_temp)))
+        except Exception:
+            avg_temp_s = "M000"
 
     # ── Build text ────────────────────────────────────────────────────────────
     SEP = "-" * 63
@@ -486,8 +511,8 @@ def _build_frontier_flight_plan_page(root, p):
             tf = _hhmm(time_s)
         return _cols((F_LBL, lbl, 12), (F_FUEL, f"{fuel:06d}", 6),
                      (F_TIME, tf, 5), (F_WLBL, wlbl, 5, ">"),
-                     (F_PLAN, "" if plan_w is None else f"{plan_w}", 6, ">"),
-                     (F_LIM,  "" if lim_w  is None else f"{lim_w}",  6, ">"))
+                     (F_PLAN, "" if plan_w is None else f"{plan_w:06d}" if isinstance(plan_w, int) else plan_w, 6, ">"),
+                     (F_LIM,  "" if lim_w  is None else f"{lim_w:06d}" if isinstance(lim_w, int) else lim_w,  6, ">"))
 
     L.append(_cols((F_FUEL, "FUEL", 6, ">"), (F_TIME, "TIME", 5),
                    (F_PLAN, "PLAN", 6, ">"), (F_LIM, "LIMIT", 6, ">")))
@@ -499,12 +524,22 @@ def _build_frontier_flight_plan_page(root, p):
     L.append(_fw("EXTRA",     extra_fuel,  None,     "TOW",  tow,   max_tow))
     L.append(_fw("TANKER",    tanker_fuel, None,     "BURN", enrt_burn))
     L.append(_fw("TAXI FUEL", taxi_fuel,   taxi_fmt, "LGW",  lgw,   max_ldw))
-    L.append(_fw("RAMP FUEL", plan_ramp,   None,     "---",  None))
+    L.append(_fw("RAMP FUEL", plan_ramp,   None,     "---",  "---", "---"))
     L.append("")
 
     # Fuel-remaining at destination
-    L.append(f"FUEL REMAINING AT DESTINATION {plan_ldg:06d} -INCL. PLANNED EXTRA-")
+    L.append(f"FUEL REMAINING AT DESTINATION {round(plan_ldg / 100):04d} -INCL. PLANNED EXTRA-")
     L.append("")
+    # ATC FPL block
+    fpl_text = get_text("atc/flightplan_text", "")
+    if fpl_text:
+        import re as _re
+        _flat = " ".join(fpl_text.split())
+        for _field in _re.split(r"\s+(?=-)", _flat):
+            _w = _tw.wrap(_field, width=63, subsequent_indent=" ", break_on_hyphens=False) or [_field]
+            L.extend(_w)
+        L.append("")
+
 
     # Burn-per-1000-lb
     try:
@@ -543,19 +578,10 @@ def _build_frontier_flight_plan_page(root, p):
         _orig_lon  = _sf(get_text("origin/pos_long", "0"))
         _lat_s = _dd_to_dmm(_orig_lat, is_lon=False)
         _lon_s = _dd_to_dmm(_orig_lon, is_lon=True)
-        L.append(f"APT ORG PT {_lat_s} /{_lon_s}  AVG WIND. {avg_wind_s}  AVG TEMP. {avg_temp_s}")
+        L.append(f"APT ORG PT {_lat_s} /{_lon_s} AVG W/COMP. {avg_comp_s} AVG TEMP. {avg_temp_s}")
     except Exception:
         L.append("")
     L.append("")
-
-    # ATC FPL block
-    fpl_text = get_text("atc/flightplan_text", "")
-    if fpl_text:
-        for _fl in fpl_text.splitlines():
-            _fl = _fl.strip()
-            if _fl:
-                L.append(_fl)
-        L.append("")
 
     # ── Contingency alt-change FL comparison lines ────────────────────────────
     # Format matches real Frontier OFP:
@@ -590,17 +616,18 @@ def _build_frontier_flight_plan_page(root, p):
     # Line 1 (checkpoint line) and line 2 (leg-data line) share the same grid;
     # the three header lines are generated from these same constants so a column
     # can never be moved on one line without moving on the others.
-    N_CKPT, N_LAT, N_LON, N_TAS, N_BURN = 0, 8, 18, 28, 41
-    N_FREQ, N_FL, N_WIND, N_TEMP, N_MH  = 0, 8, 14, 21, 26
-    N_MC, N_ZND, N_GS, N_ZNT            = 30, 34, 38, 42
-    N_TIME, N_FRMG_P, N_FRMG_A          = 48, 54, 60
+    N_FREQ, N_FL, N_WIND, N_TEMP, N_MH  = 0, 8, 11, 18, 22
+    N_MC, N_ZND, N_GS, N_ZNT            = 26, 30, 34, 38
+    N_TIME, N_FRMG_P, N_FRMG_A          = 42, 48, 54
+    # Line 1: TAS sits over GS and the leg burn over FRMG, as on the dispatch OFP
+    N_CKPT, N_LAT, N_LON, N_TAS, N_BURN = 0, 8, 18, N_GS, N_FRMG_P
 
     # ── Navlog header ─────────────────────────────────────────────────────────
     L.append(_cols((N_FRMG_P, "PLAN"), (N_FRMG_A, "ACTUAL")))
     L.append(_cols((N_CKPT, "CKPT"), (N_LAT, "LAT"), (N_LON, "LONG"),
                    (N_TAS, "TAS"), (N_BURN, "BURN")))
     L.append(_cols((N_FREQ, "FREQ"), (N_FL, "FL"), (N_WIND, "WIND"),
-                   (N_TEMP, "TEMP"), (N_MH, "MH"), (N_MC, "MC"),
+                   (N_TEMP, "TEMP"), (N_MH + 1, "MH"), (N_MC, "MC"),
                    (N_ZND, "ZND"), (N_GS, "GS"), (N_ZNT, "ZNT"),
                    (N_TIME, "TIME"), (N_FRMG_P, "FRMG"), (N_FRMG_A, "FRMG")))
     L.append("")
@@ -626,7 +653,22 @@ def _build_frontier_flight_plan_page(root, p):
     # Cumulative time tracker
     cum_secs = 0
 
-    for idx, fix in enumerate(fixes):
+    # Origin row (the airport itself), then a rule, as on the dispatch OFP
+    _first = (fixes[0].findtext("ident") or "").strip().upper() if fixes else ""
+    if _first == origin.upper():
+        _o_lat, _o_lon, _skip = _fix_lat(fixes[0]), _fix_lon(fixes[0]), 1
+    else:
+        _o_lat = _dd_to_dmm(_sf(get_text("origin/pos_lat", "0")))
+        _o_lon = _dd_to_dmm(_sf(get_text("origin/pos_long", "0")), is_lon=True)
+        _skip = 0
+    _o_fob = _si(get_text("fuel/plan_takeoff", "0")) or plan_ramp
+    L.append(_cols((N_CKPT, origin, 6), (N_LAT, _o_lat, 9), (N_LON, _o_lon, 9),
+                   (N_ZND, "...", 3), (N_GS, "...", 3), (N_ZNT + 1, "ORIGIN", 6),
+                   (N_FRMG_P, f"{round(_o_fob / 100):05d}", 5), (N_FRMG_A, ".....", 5)))
+    L.append(" " * N_LAT + "-" * (N_FRMG_A + 5 - N_LAT))
+    L.append("")
+
+    for idx, fix in enumerate(fixes[_skip:], start=1):
         _ident   = (fix.findtext("ident") or "").strip().upper()
         _name    = (fix.findtext("name")  or "????").strip().upper()
         name_raw = _ident if _ident else _name
@@ -660,15 +702,14 @@ def _build_frontier_flight_plan_page(root, p):
 
         alt_raw = fix.findtext("altitude_feet", "")
         try:
-            alt_fl = f"FL{_si(alt_raw) // 100:03d}" if alt_raw else ""
+            alt_fl = f"{round(_si(alt_raw) / 1000):02d}" if alt_raw else ""
         except Exception:
             alt_fl = ""
-        # Climb/descent legs are flagged CL/DC but keep the altitude visible.
+        # Climb/descent legs show CL/DC in place of the level and the groundspeed.
         stage = (fix.findtext("stage", "") or "").upper()
-        if stage in ("CLB", "CLIMB", "C"):
-            alt_fl = f"CL{alt_fl[2:]}" if alt_fl else "CL"
-        elif stage in ("DSC", "DESCENT", "D"):
-            alt_fl = f"DC{alt_fl[2:]}" if alt_fl else "DC"
+        phase = "CL" if stage in ("CLB", "CLIMB", "C") else "DC" if stage in ("DSC", "DESCENT", "D") else ""
+        if phase:
+            alt_fl = phase
 
         wind_dir = _si(fix.findtext("wind_dir", "0"))
         wind_spd = _si(fix.findtext("wind_spd", "0"))
@@ -686,34 +727,48 @@ def _build_frontier_flight_plan_page(root, p):
         # ZND = zone (leg) distance, ZNT = zone (leg) TIME.  ZNT previously
         # repeated the distance, which made the two columns identical.
         dist = f"{_si(fix.findtext('distance',     '0')):03d}"
-        gs   = f"{_si(fix.findtext('groundspeed',  '0')):03d}"
-        znt  = _hhmm(leg_secs)
+        gs   = phase or f"{_si(fix.findtext('groundspeed',  '0')):03d}"
+        znt  = f"{round(leg_secs / 60):03d}"
 
         # Cumulative time display
         cum_min  = cum_secs // 60
         time_s   = f"{cum_min // 60:02d}.{cum_min % 60:02d}"
 
-        if idx == 0:
-            # Origin row — no leg data yet, only fuel on board
-            L.append(_cols((N_CKPT, name, 6), (N_LAT, lat_s, 9), (N_LON, lon_s, 9),
-                           (N_TAS, tas_s, 3, ">"), (N_BURN, "ORIGIN", 6),
-                           (N_FRMG_P, f"{frmg:05d}", 5)))
-            L.append(_cols((N_FREQ, freq_s, 6), (N_FL, alt_fl, 5)))
+        if False:
+            pass
         else:
             # Line 1: checkpoint, position, TAS, leg burn
             L.append(_cols((N_CKPT, name, 6), (N_LAT, lat_s, 9), (N_LON, lon_s, 9),
-                           (N_TAS, tas_s, 3, ">"), (N_BURN, f"{leg_burn:05d}", 5)))
+                           (N_TAS, tas_s, 3, ">"), (N_BURN, f"{round(leg_burn / 100):05d}", 5)))
             # Line 2: freq, FL, wind, temp, MH, MC, ZND, GS, ZNT, TIME, FRMG plan/actual
             L.append(_cols((N_FREQ, freq_s, 6), (N_FL, alt_fl, 5),
                            (N_WIND, wind_s, 6), (N_TEMP, oat_s, 3),
                            (N_MH, hdg, 3), (N_MC, mc, 3), (N_ZND, dist, 3),
-                           (N_GS, gs, 3), (N_ZNT, znt, 5), (N_TIME, time_s, 5),
-                           (N_FRMG_P, f"{frmg:05d}", 5), (N_FRMG_A, ".....", 5)))
+                           (N_GS, gs, 3), (N_ZNT, znt, 3), (N_TIME, time_s, 5),
+                           (N_FRMG_P, f"{round(frmg / 100):05d}", 5), (N_FRMG_A, ".....", 5)))
         L.append("")
 
     L.append("")
 
     return "\n".join(L)
+
+
+# Approach category each fleet type is certified to, for //AIRCRAFT STATUS//
+_APPROACH_CAT = {
+    **dict.fromkeys(("A318", "A319", "A320", "A321", "A19N", "A20N", "A21N",
+                     "A332", "A333", "A338", "A339", "A359", "A35K", "A388",
+                     "B752", "B753", "B762", "B763", "B764", "B772", "B77L", "B77W", "B773",
+                     "B788", "B789", "B78X", "B744", "B748"), "CAT IIIB"),
+    **dict.fromkeys(("B736", "B737", "B738", "B739", "B37M", "B38M", "B39M", "B3XM",
+                     "B712", "MD81", "MD82", "MD83", "MD87", "MD88", "MD90"), "CAT IIIA"),
+    **dict.fromkeys(("CRJ2", "CRJ7", "CRJ9", "CRJX", "E170", "E175", "E75L", "E75S",
+                     "E190", "E195", "E290", "E295", "DH8D", "AT72", "AT76", "AT75"), "CAT II"),
+}
+
+
+def _approach_cat(icao_type):
+    t = (icao_type or "").upper().replace("-", "").replace(" ", "")
+    return _APPROACH_CAT.get(t, "CAT I")
 
 
 def _build_frontier_release_page(p):
@@ -784,6 +839,17 @@ def _build_frontier_release_page(p):
         if r.upper().startswith(icao.upper()):
             r = r[len(icao):].lstrip("/").strip()
         return r or "---"
+
+    def _metar_qnh_temp(metar):
+        """(inHg string, temp string) from a METAR, or (None, None)."""
+        import re as _re
+        m = (metar or "").upper()
+        q = _re.search(r"\bA(\d{4})\b", m)
+        qh = _re.search(r"\bQ(\d{4})\b", m)
+        t = _re.search(r"\b(M?\d{2})/(M?\d{2})?\b", m)
+        qnh = f"{int(q.group(1)) / 100:.2f}" if q else (f"{int(qh.group(1)) / 33.8639:.2f}" if qh else None)
+        temp = _temp(t.group(1).replace("M", "-")) if t else None
+        return qnh, temp
 
     # ── Unpack ───────────────────────────────────────────────────────────────
     airline       = p["airline_display"]
@@ -862,15 +928,23 @@ def _build_frontier_release_page(p):
     # Normalise wind to 4-digit dir + 2-digit speed: "270/15" → "2715", "000/00" → "0000"
     try:
         _wdir, _wspd = dep_wind.split("/")
-        dep_wind_fmt = f"{int(_wdir):03d}{int(_wspd):02d}"
+        dep_wind_fmt = f"{int(_wdir):03d}{int(_wspd):02d}" if int(_wspd) else "0000"
     except Exception:
-        dep_wind_fmt = "00000"
+        dep_wind_fmt = "0000"
     dep_rwy    = _strip_icao(dep_rwy_raw, origin)
     arr_rwy    = _strip_icao(arr_rwy_raw, dest)
 
     # ── Arrival perf params ───────────────────────────────────────────────────
     arr_qnh_s  = _qnh(dest_qnh_raw)
     arr_temp_s = _temp(dest_temp_raw)
+
+    # No TLR conditions: take QNH/temp from the station METARs, as dispatch does
+    _oq, _ot = _metar_qnh_temp(p.get("orig_metar"))
+    if _oq and (not fi.get("qnh") or float(dep_qnh_s) < 20):
+        dep_qnh_s, dep_temp_s = _oq, _ot or dep_temp_s
+    _dq, _dt_ = _metar_qnh_temp(p.get("dest_metar"))
+    if _dq and str(dest_qnh_raw) in ("29.92", "", "None"):
+        arr_qnh_s, arr_temp_s = _dq, _dt_ or arr_temp_s
 
     # ── Alternate line ────────────────────────────────────────────────────────
     ac = (altn_icao or "").strip()
@@ -910,7 +984,7 @@ def _build_frontier_release_page(p):
     L.append("")
 
     # ── Aircraft status ───────────────────────────────────────────────────────
-    L.append(" //AIRCRAFT STATUS// CAT IIIB")
+    L.append(f" //AIRCRAFT STATUS// {_approach_cat(p.get('aircraft_icao'))}")
     L.append("")
 
     # ── Alternate ─────────────────────────────────────────────────────────────
@@ -926,8 +1000,8 @@ def _build_frontier_release_page(p):
     #   FUEL REMAINING AT DESTINATION 7.9 -INCL. PLANNED EXTRA
     L.append(f"FUEL {orig_iata:<3}  {ramp_k:<12}  SN {aircraft_reg}")
     L.append(f"BRAKE RLS {min_k}")
-    L.append(f"ENRT BURN {burn_k:<12}  SEATS- {seats}/{max_pax}")
-    L.append(f"TAXI BURN {taxi_k:<12}  CARGO- {cargo_lbs}")
+    L.append(f"ENRT BURN {burn_k:<12}  SEATS- {seats}")
+    L.append(f"TAXI BURN {int(float(taxi or 0)):>5}")
     L.append(f"FUEL REMAINING AT DESTINATION {ldg_k} -INCL. PLANNED EXTRA")
     L.append("")
 
@@ -980,12 +1054,30 @@ def _build_frontier_release_page(p):
     #   DESK D2              CAPTAIN .............................
     disp_name = str(dispatcher).strip() if dispatcher and str(dispatcher).strip() not in ("N/A", "", "0") else "DISPATCHER"
     L.append(f"{disp_name:<20} /RLSE TIME {rlse_time}")
-    L.append("")
     L.append(f"{'DESK D2':<20}  CAPTAIN .................................")
+    L.append(SEP)
     L.append(SEP)
     L.append("")
 
     return "\n".join(L)
+
+
+def _fos_courier_new():
+    """Courier New as the FOS release loads it (assets/fonts/cour.ttf on Railway), else built-in Courier."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.environ.get("FOS_COURIER_NEW_PATH"),
+                 os.path.join(here, "assets", "fonts", "cour.ttf"),
+                 "/System/Library/Fonts/Supplemental/Courier New.ttf",
+                 "/Library/Fonts/Courier New.ttf",
+                 "/usr/share/fonts/truetype/msttcorefonts/cour.ttf",
+                 "/usr/share/fonts/truetype/msttcorefonts/Courier_New.ttf"):
+        if path and os.path.isfile(path):
+            try:
+                pdfmetrics.registerFont(TTFont("FOSCourierNew", path))
+                return "FOSCourierNew"
+            except Exception:
+                continue
+    return "Courier"
 
 
 def save_as_pdf(filename, content):
@@ -1040,14 +1132,14 @@ def save_as_pdf(filename, content):
         _RAINBOW_MODE = (user_choice == "4")
         _SEMI_BOLD_MODE_FONT = False  # kept for draw logic compatibility
 
-        font_name = "Courier" if user_choice == "1" else None
+        font_name = _fos_courier_new() if user_choice == "1" else None
         if user_choice == "2":
             user_font_path = "/System/Library/Fonts/Menlo.ttc"
         elif user_choice == "3":
             user_font_path = "/Users/tobygibbons/Library/Fonts/couriernew.ttf"
         elif user_choice == "4":
             user_font_path = "/System/Library/Fonts/Supplemental/Comic Sans MS.ttf"
-        else:  # "1": built-in thin Courier (the JetPlan default)
+        else:  # "1": Courier New, the face the FOS release uses (built-in Courier if absent)
             user_font_path = None
 
         if user_font_path and os.path.exists(user_font_path):
@@ -1080,7 +1172,7 @@ def save_as_pdf(filename, content):
         # Register Courier Prime for NOTAM/weather sections if non-courier font selected
         _COURIER_PRIME_PATH = "/Users/tobygibbons/Library/Fonts/CourierPrime-Regular.ttf"
         _notam_font = font_name  # default: same as body
-        _courier_fonts = {"Courier", "Courier-Bold", "FallbackFont"}
+        _courier_fonts = {"Courier", "Courier-Bold", "FallbackFont", "FOSCourierNew"}
         if font_name not in _courier_fonts and os.path.exists(_COURIER_PRIME_PATH):
             try:
                 pdfmetrics.registerFont(TTFont("CourierPrimeNotam", _COURIER_PRIME_PATH))
@@ -2210,7 +2302,15 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
 
         _pmrtw_raw = (get_text("weights/max_tow_struct", None)
                       or get_text("weights/max_tow", "0"))
-        _metw_raw  = _pmrtw_raw   # METW proxied to structural MTOW
+        # METW from the engine-out driftdown tables (same calc as the FlightKeys M1 block)
+        try:
+            from oei_driftdown import metw as _oei_metw
+            _metw_raw = _oei_metw(root, _pmrtw_raw, anti_ice_on,
+                                  get_text("general/avg_temp_dev", "0"),
+                                  get_text("weights/est_ramp", "0"))[0] or _pmrtw_raw
+        except Exception as _e:
+            print(f"METW driftdown calc failed, using structural MTOW: {_e}")
+            _metw_raw = _pmrtw_raw
 
         _fr_page = _build_frontier_release_page({
             "airline_display":   _airline_display,
@@ -2254,6 +2354,9 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             "sched_out_ts":      get_text("times/sched_out", "0"),
             "dest_qnh":          _dest_qnh,
             "dest_temp":         _dest_temp,
+            "aircraft_icao":     get_text("aircraft/icaocode", ""),
+            "orig_metar":        get_text("weather/orig_metar", "") or get_text("origin/metar", ""),
+            "dest_metar":        get_text("weather/dest_metar", "") or get_text("destination/metar", ""),
         })
         # ── Frontier-style flight plan page (page 2, after dispatch release) ──
         _ffp_page = _build_frontier_flight_plan_page(root, {
@@ -2671,9 +2774,38 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
         except (ValueError, TypeError):
             total_pax_wt_s = "0"
 
+        # Weight & balance is its own report (-WBR.pdf), not a release page.
+        try:
+            _wb_lim = lambda plan, lim: (int(float(lim or 0)) - int(float(plan or 0))) if float(lim or 0) else None
+            _margins = [("ZFW", _wb_lim(est_zfw, max_zfw)), ("TOW", _wb_lim(est_tow, max_tow_struct)),
+                        ("LDW", _wb_lim(get_text("weights/est_ldw", "0"), get_text("weights/max_ldw", "0")))]
+            _margins = [(k, v) for k, v in _margins if v is not None]
+            _lim_k, _lim_v = min(_margins, key=lambda kv: kv[1]) if _margins else ("---", 0)
+        except Exception:
+            _margins, _lim_k, _lim_v = [], "---", 0
+        try:
+            _wbr_date = datetime.utcfromtimestamp(int(get_text("times/sched_out", "0") or 0)).strftime("%d%b%y").upper()
+        except Exception:
+            _wbr_date = "--"
+        _wbr_head = (
+            f"{_airline_display} - WEIGHT AND BALANCE - FLT {flight_number}\n"
+            f"DATE {_wbr_date}   {origin}/{origin_iata} - {destination}/{destination_iata}\n"
+            f"A/C {aircraft_reg}  TYPE {get_text('aircraft/name', '') or get_text('aircraft/icaocode', '')}"
+            f"   RLS {RLS}\n\n"
+        )
+        _wbr_margin = (
+            "\n-----MARGINS---------PLAN-----LIMIT----MARGIN--\n"
+            + "".join(f"{k:<5}          {_wb_int(p):>7}  {_wb_int(l):>7}  {_wb_int(int(float(l or 0)) - int(float(p or 0))):>7}\n"
+                      for k, p, l in (("ZFW", est_zfw, max_zfw), ("TOW", est_tow, max_tow_struct),
+                                      ("LDW", get_text("weights/est_ldw", "0"), get_text("weights/max_ldw", "0")))
+                      if float(l or 0))
+            + f"\nLIMITED BY {_lim_k}   UNDERLOAD {_wb_int(_lim_v)}\n"
+            + f"TRIP BURN {_wb_int(get_text('fuel/enroute_burn', '0'))}   "
+              f"LDG FUEL {_wb_int(get_text('fuel/plan_landing', '0'))}\n"
+        )
         howgozit += (
-            "[PAGEBREAK]\n"
-            + "\n" * 4
+            "[WBR_START]\n"
+            + _wbr_head
             + "******************** WEIGHT AND BALANCE DATA ******************\n\n"
             "------LOAD----------TOTALS-------LIMITS-----CMPT MAX--AS LDED--\n"
             f"EOW     {oew_s}  ZFW  {est_zfw_s}  MZFW {max_zfw_s}       F1 {fwd_max:<5}    {fwd_actual:<5}\n"
@@ -2684,7 +2816,9 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             f"                        {'CNFIG':<8}F {config.get('F',0):<3} C {config.get('C',0):<3} W {config.get('W',0):<3} Y {config.get('Y',0):<3} CAP {max_seats:<3}\n"
             f"                        {'PSGRS':<8}F {distributed_pax.get('F',0):<3} C {distributed_pax.get('C',0):<3} W {distributed_pax.get('W',0):<3} Y {distributed_pax.get('Y',0):<3} TOT {total_assigned:<3}\n"
             f"CRT ADDRESS L036   AGENT {random_name():<20}PHONE 614-454-5685\n"
-            + "*" * 63 + "\n\n"
+            + "*" * 63 + "\n"
+            + _wbr_margin
+            + "[WBR_END]\n"
         )
 
         # --- Normalize line endings ---
@@ -5791,6 +5925,13 @@ def generate_enhanced_howgozit(user_id, output_path=None):
         rls_path = os.path.join(folder, f"{_base_name}-RLS.pdf")
         wb_path  = os.path.join(folder, f"{_base_name}-WB.pdf")
 
+        # Weight & balance report: lift it out of the release into its own file
+        _wbr_text = ""
+        _ws, _we = howgozit_text.find("[WBR_START]\n"), howgozit_text.find("[WBR_END]\n")
+        if _ws != -1 and _we > _ws:
+            _wbr_text = howgozit_text[_ws + len("[WBR_START]\n"):_we]
+            howgozit_text = howgozit_text[:_ws] + howgozit_text[_we + len("[WBR_END]\n"):]
+
         # --- Slice TPS and TLR blocks using explicit markers ---
         # Layout of howgozit_text:
         #   ... OFP body ...
@@ -5820,6 +5961,7 @@ def generate_enhanced_howgozit(user_id, output_path=None):
 
         _report_type = get_report_type()   # "TLR" or "TPS"
 
+
         if _report_type == "TPS":
             # Standalone file = TPS only (with WBD header), no TLR
             _standalone_path = os.path.join(folder, f"{_base_name}-WB.pdf")
@@ -5835,6 +5977,8 @@ def generate_enhanced_howgozit(user_id, output_path=None):
         # --- Save PDFs ---
         save_as_pdf(rls_path,         howgozit_text)    # full OFP (always)
         save_as_pdf(_standalone_path, _standalone_text) # TLR -or- TPS, never both
+        if _wbr_text.strip():
+            save_as_pdf(os.path.join(folder, f"{_base_name}-WBR.pdf"), _wbr_text)
         print(f"RLS saved: {rls_path}")
         print(f"{_report_type} saved: {_standalone_path}")
 

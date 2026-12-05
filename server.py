@@ -317,6 +317,14 @@ _CABIN_ZONE_EJET_TYPES = {
 }
 
 
+def _is_pioneer(record):
+    for raw in (record.get("airline_icao"), record.get("airline_iata")):
+        code = (raw or "").strip().upper()
+        if code == "PFT" or _IATA_TO_ICAO.get(code) == "PFT":
+            return True
+    return False
+
+
 def _cabin_zone_allowed(record, payload):
     leg_aircraft = _fleet_type_icao(
         record.get("fleet_type") or record.get("icaocode")
@@ -324,6 +332,10 @@ def _cabin_zone_allowed(record, payload):
     )
     # Older releases only have the aircraft stored on the leg.
     release_aircraft = payload.get("release_aircraft_icao", leg_aircraft)
+    # Pioneer files its own manual zone report (PFT-117) on the A320 family.
+    if _is_pioneer(record):
+        a32x = lambda t: str(t or "").upper().startswith(("A32", "A20N", "A21N"))
+        return (not leg_aircraft or a32x(leg_aircraft)) and a32x(release_aircraft)
     return (
         (not leg_aircraft or leg_aircraft in _CABIN_ZONE_EJET_TYPES)
         and release_aircraft in _CABIN_ZONE_EJET_TYPES
@@ -5569,8 +5581,10 @@ def aeroapi_suggest():
         return jsonify({"error": "origin and destination (ICAO) required"}), 400
     try:
         aircraft_type = body.get("aircraft_type")
+        airline = body.get("airline")
         result = aeroapi.get_suggestions(
             api_key, orig, dest, aircraft_type if isinstance(aircraft_type, str) else "",
+            airline if isinstance(airline, str) else "",
         )
     except aeroapi.AeroApiError as e:
         return jsonify({"error": str(e)}), 502
@@ -6376,6 +6390,7 @@ def download_release_document(leg_id, kind):
         "fil": "fil_pdf_b64", "cabin_zone": "cabin_zone_pdf_b64",
         "loadplan": "loadplan_pdf_b64", "weather": "weather_pdf_b64",
         "notams": "notams_pdf_b64", "field_report": "field_report_pdf_b64",
+        "wbr": "wbr_pdf_b64",
     }
     if leg is None or kind not in fields:
         return jsonify(error="Document not found"), 404
@@ -6502,6 +6517,7 @@ def generate_release(leg_id):
                 user_id, record, airport_icao=_airport_icao, balance=loadplan_balance)
             loadplan_kwargs["ofp_xml"] = ofp_xml
         takeoff_output = {}
+        release_extras = {}
         if override:
             loadplan_kwargs["dispatch_tps_override"] = override
         with loadplan_engine.using_md11_balance(loadplan_balance):
@@ -6509,7 +6525,7 @@ def generate_release(leg_id):
                 user_id, gate=record.get("dep_gate", ""), arr_gate=record.get("arr_gate", ""),
                 generation=generation, ofp_format=_fmt, report_type=_rpt,
                 pairing_seq=record.get("seq", ""), mot=_release_mot_display(record),
-                schedule=record, takeoff_output=takeoff_output, **loadplan_kwargs)
+                schedule=record, takeoff_output=takeoff_output, extras=release_extras, **loadplan_kwargs)
     except OverrideError as e:
         return jsonify(error=str(e)), 422
     except RuntimeError as e:
@@ -6527,6 +6543,8 @@ def generate_release(leg_id):
     if loadplan_pdf:
         payload["loadplan_pdf_b64"] = base64.b64encode(loadplan_pdf).decode("ascii")
         payload["loadplan_filename"] = loadplan_filename
+    if release_extras.get("wbr"):
+        payload["wbr_pdf_b64"] = base64.b64encode(release_extras["wbr"]).decode("ascii")
     if wb_bytes:
         payload["wb_pdf_b64"] = base64.b64encode(wb_bytes).decode("ascii")
         from pypdf import PdfReader
@@ -6610,7 +6628,8 @@ def generate_release(leg_id):
             try:
                 from cabin_zone_report import build_cabin_zone_report
                 payload['cabin_zone_pdf_b64'] = base64.b64encode(
-                    build_cabin_zone_report(source_root, _fleet_operator_code(record))).decode('ascii')
+                    build_cabin_zone_report(source_root, "PFT" if _is_pioneer(record)
+                                            else _fleet_operator_code(record))).decode('ascii')
             except Exception as exc:
                 LOG.warning('Cabin report unavailable: %s', type(exc).__name__)
     except Exception as exc:
@@ -7382,6 +7401,7 @@ def render_fos_html(leg, default_view=""):
     # carry the closing edge the hidden G*L/SS row would have.
     ctx["loadplan_row_style"] = _command_style("loadplan_pdf_b64")
     ctx["wb_row_style"] = _command_style("wb_pdf_b64")
+    ctx["wbr_row_style"] = _command_style("wbr_pdf_b64")
     cabin_zone_allowed = _cabin_zone_allowed(ctx, cached_payload)
     ctx["cabin_zone_row_style"] = _command_style("cabin_zone_pdf_b64", cabin_zone_allowed, last=_jp)
     if not cabin_zone_allowed:
@@ -9085,6 +9105,10 @@ if (window.matchMedia) {
           <div><div class="code">$wb_code</div><div class="desc">$wb_desc</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="WBD" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('WBD', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('wb','Weight &amp; Balance Data')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
+        <div class="doc-row command-file-row" data-release-field="wbr_pdf_b64" style="$wbr_row_style">
+          <div><div class="code">WB</div><div class="desc">Weight &amp; Balance</div></div>
+          <div class="actions"><svg class="bookmark-icon" data-doc="WB" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('WB', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('wbr','Weight &amp; Balance')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
+        </div>
         <div class="doc-row command-file-row" data-release-field="cabin_zone_pdf_b64" style="$cabin_zone_row_style">
           <div><div class="code">CZR</div><div class="desc">Cabin Zone Report</div></div>
           <div class="actions"><svg class="bookmark-icon" data-doc="CZR" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="toggleBookmark('CZR', this)"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" onclick="viewDoc('cabin_zone','Cabin Zone Report')"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
@@ -10486,8 +10510,8 @@ function paintAeroSuggestion(data, applied){
   document.getElementById('aero-gate-orig').textContent = data.gate_origin || "\u2014";
   document.getElementById('aero-gate-dest').textContent = data.gate_destination || "\u2014";
   document.getElementById('aero-basis').textContent =
-    "Gates based on " + data.sample_size_origin + " AA departure(s) at " + orig +
-    " and " + data.sample_size_destination + " AA arrival(s) at " + dest + " in the last 10 days.";
+    "Gates based on " + data.sample_size_origin + " " + (data.carrier || "AA") + " departure(s) at " + orig +
+    " and " + data.sample_size_destination + " " + (data.carrier || "AA") + " arrival(s) at " + dest + " in the last 10 days.";
   document.getElementById('aero-applied').textContent = applied || "";
   document.getElementById('aero-results').style.display = 'block';
 }
@@ -10534,12 +10558,12 @@ async function fetchAeroSuggestions(){
   const formType = document.getElementById('sbgen-type').value.trim().toUpperCase();
   const aircraftType = /^[A-Z][A-Z0-9]{2,6}$/.test(formType)
     ? formType : (LEG_FLEET_TYPE_ICAO || LEG_EQUIPMENT_TYPE || '');
-  msg.textContent = 'Looking up AA at ' + orig + ' / ' + dest + "\u2026";
+  msg.textContent = 'Looking up ' + (document.getElementById('sbgen-airline').value.trim().toUpperCase() === 'PFT' ? 'F9' : 'AA') + ' at ' + orig + ' / ' + dest + "\u2026";
   msg.style.color = '';
   try {
     const r = await fetch('/aeroapi/suggest', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({api_key: key, orig, dest, aircraft_type: aircraftType}),
+      body: JSON.stringify({api_key: key, orig, dest, aircraft_type: aircraftType, airline: document.getElementById('sbgen-airline').value.trim().toUpperCase()}),
     });
     const data = await r.json();
     btn.disabled = false;
@@ -11309,7 +11333,7 @@ function b64ToBytes(b64){
 async function _replaceReleaseDocs(data){
   _setReleaseCache(data);
   const fields = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64',
-    wb:'wb_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64', weather:'weather_pdf_b64',
+    wb:'wb_pdf_b64', wbr:'wbr_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64', weather:'weather_pdf_b64',
     notams:'notams_pdf_b64', field_report:'field_report_pdf_b64'};
   _pdfTabs = _pdfTabs.filter(tab => {
     if(tab.kind !== 'release') return true;
@@ -11685,7 +11709,7 @@ async function restorePdfTabs(){
   if(!keys.length) return;
   const data = await ensureRelease(true);
   if(!data) return;                        // nothing on file — nothing to reopen
-  const byKind = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64',
+  const byKind = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', wbr:'wbr_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64',
                   weather:'weather_pdf_b64', notams:'notams_pdf_b64',
                   field_report:'field_report_pdf_b64'};
   const labelFor = {};
@@ -11934,7 +11958,7 @@ function closePdfTab(key){
 async function viewDoc(kind, label){
   const data = await ensureRelease();
   if(!data) return;
-  const field = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64', weather:'weather_pdf_b64', notams:'notams_pdf_b64', field_report:'field_report_pdf_b64'}[kind];
+  const field = {rls:'rls_pdf_b64', fi:'fi_pdf_b64', fil:'fil_pdf_b64', wb:'wb_pdf_b64', wbr:'wbr_pdf_b64', cabin_zone:'cabin_zone_pdf_b64', loadplan:'loadplan_pdf_b64', weather:'weather_pdf_b64', notams:'notams_pdf_b64', field_report:'field_report_pdf_b64'}[kind];
   const b64 = data[field];
   if(!b64){ showToast(label + ' not available in this release'); return; }
   await openPdfTab({
@@ -15552,6 +15576,7 @@ const DOC_CODE_TO_KIND = {
   'WX*': ['weather', 'Winds & Weather'],
   'LOADPLAN': ['loadplan', 'Loadsheet & Loadplan'],
   'CZR': ['cabin_zone', 'Cabin Zone Report'],
+  'WB': ['wbr', 'Weight & Balance'],
 };
 // Admin stats — crew roster, activity, and per-document acknowledgement
 // compliance. Admin-only; the entry point in Settings stays hidden for

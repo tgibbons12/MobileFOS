@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#031d2a">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=33) }}">
+<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=39) }}">
 </head>
 <body>
 <header class="hdr">
@@ -33,13 +33,13 @@
 {% block body %}{% endblock %}
 {%- set NAV = [('ofp','OFP'),('briefing','BRIEFING'),('airports','AIRPORTS'),('wb','W&B'),('notes','NOTES'),('pairings','PAIRINGS'),('library','LIBRARY'),('checklists','CHECKLISTS'),('tools','TOOLS')] -%}
 <nav class="nav" aria-label="Modules">
-  <a class="home{% if module == 'flights' %} on{% endif %}" href="{{ url_for('aviobook.index') }}" aria-label="Flights">{{ ui.ic('plane') }}</a>
+  <a class="home{% if module == 'flights' %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=nav_leg) if nav_leg else url_for('aviobook.index') }}" aria-label="Flights">{{ ui.ic('plane') }}</a>
   {%- for key, label in NAV %}
   {%- if key == 'pairings' %}{% set href = url_for('aviobook.pairings') %}
   {%- elif key == 'ofp' and nav_leg %}{% set href = url_for('aviobook.ofp', leg_id=nav_leg) %}
   {%- elif key == 'briefing' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg) %}
   {%- elif key == 'airports' %}{% set href = url_for('aviobook.airports', leg_id=nav_leg) if nav_leg else url_for('aviobook.airports_home') %}
-  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg, tab='flightbox', open='wb') %}
+  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg, tab='flightbox', open='wbr' if leg and leg.release and 'wbr' in leg.release.docs|map(attribute='kind')|list else 'wb') %}
   {%- else %}{% set href = '' %}{% endif %}
   <a href="{{ href or '#' }}" class="{{ 'on' if module == key }}{{ ' off' if not href }}">{{ ui.ic(key) }}{{ label }}</a>
   {%- endfor %}

@@ -4,6 +4,31 @@
 {% block script %}
 <script>
 (function () {
+  var dlg = document.getElementById('gate-dlg'); if (!dlg) return;
+  var dep = document.getElementById('g-dep'), arr = document.getElementById('g-arr'), msg = document.getElementById('g-msg');
+  var suggestion = null;
+  document.querySelectorAll('[data-gates]').forEach(function (b) { b.addEventListener('click', function () { msg.textContent = ''; dlg.showModal(); }); });
+  document.getElementById('g-cancel').addEventListener('click', function () { dlg.close(); });
+  document.getElementById('g-look').addEventListener('click', function () {
+    msg.textContent = 'Looking up gates…';
+    avioPost('{{ url_for('aviobook.gate_suggest', leg_id=leg.id) }}', {}).then(function (d) {
+      suggestion = d;
+      if (d.gate_origin) dep.value = d.gate_origin;
+      if (d.gate_destination) arr.value = d.gate_destination;
+      msg.textContent = (d.gate_origin || d.gate_destination) ? 'From ' + (d.carrier || 'AA') + ' flights, last 10 days.' : 'No gate data found.';
+    }, function (e) { msg.textContent = e.message; });
+  });
+  document.getElementById('gate-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var body = {dep_gate: dep.value.trim().toUpperCase(), arr_gate: arr.value.trim().toUpperCase()};
+    if (suggestion) body.suggestion = suggestion;
+    avioPost('{{ url_for('aviobook.save_gates', leg_id=leg.id) }}', body).then(function () { location.reload(); }, function (e) { msg.textContent = e.message; });
+  });
+})();
+</script>
+
+<script>
+(function () {
   // Phase tabs, and review rows that tick once opened.
   var tabs = document.querySelectorAll('[data-phase-tab]');
   function show(k) {
@@ -28,16 +53,32 @@
 {% endblock %}
 {% block body %}
 <main class="main" data-msg-scope>
-  <a class="backlink" href="{{ url_for('aviobook.index') }}">&lsaquo; FLIGHTS</a>
-  <section class="strip">
+  <a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>
+  {%- set oo = leg.oooi -%}
+  <section class="strip trio" data-at="{{ 'd' if oo['on'] else 'm' if oo['off'] else 'o' }}">
+    <div class="boxes" aria-hidden="true"><div class="o"></div><div class="m"></div><div class="d"></div></div>
     <div class="in wide">
       <div class="ends">
-        <div><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}{% if leg.dep_gate %}<br>GATE: {{ leg.dep_gate }}{% endif %}</div></div>
-        <div style="text-align:right"><div class="c">{{ leg.destination_icao }}</div><div class="n">{{ leg.destination_name }}{% if leg.arr_gate %}<br>GATE: {{ leg.arr_gate }}{% endif %}</div></div>
+        <button type="button" class="stn-btn" data-gates><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}<br>GATE: {{ leg.dep_gate or '--' }}</div></button>
+        <button type="button" class="stn-btn r" data-gates><div class="c">{{ leg.destination_icao }}</div><div class="n">{{ leg.destination_name }}<br>GATE: {{ leg.arr_gate or '--' }}</div></button>
       </div>
       <div class="arc">{{ ui.arc(leg, center=False, wide=True) }}</div>
     </div>
   </section>
+
+<dialog class="fix-dialog small ios" id="gate-dlg">
+  <form method="dialog" id="gate-form">
+    <h2>GATES</h2>
+    <div class="fix-box">
+      <div class="fix-fields" style="grid-template-columns:1fr 1fr">
+        <label><span class="lbl">{{ leg.origin_icao }} DEP GATE</span><input id="g-dep" value="{{ leg.dep_gate }}" autocapitalize="characters" autocomplete="off"></label>
+        <label><span class="lbl">{{ leg.destination_icao }} ARR GATE</span><input id="g-arr" value="{{ leg.arr_gate }}" autocapitalize="characters" autocomplete="off"></label>
+      </div>
+    </div>
+    <p class="msg" id="g-msg"></p>
+    <div class="iosbtns three"><button type="button" id="g-cancel">Cancel</button><button type="button" id="g-look">Look up</button><button type="submit" class="b" id="g-save">Save</button></div>
+  </form>
+</dialog>
 
   {%- set o = leg.oooi -%}
   {%- set phase = 'post' if o['in'] else 'arrival' if o['on'] else 'takeoff' if o['off'] else 'before' if o['out'] else 'preflight' -%}

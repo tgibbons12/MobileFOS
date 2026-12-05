@@ -1,12 +1,14 @@
 """Shapes MobileCCI's leg, release and OFP records into what the Aviobook
 screens show. Nothing here writes; the screens act through MobileCCI's own
 endpoints."""
+import re
 from datetime import datetime
 
 # Release packet documents, in packet order: (kind, title, short code).
 PACKET = (
     ("rls", "Dispatch Release", "RLS"),
     ("wb", "Takeoff & Landing Report", "TLR"),
+    ("wbr", "Weight & Balance", "WB"),
     ("fi", "Flight Information", "FI"),
     ("fil", "Filed Flight Plan", "FPL"),
     ("weather", "Weather", "WX"),
@@ -742,10 +744,19 @@ def simbrief_prefill(rec, airport_icao, simbrief_user=""):
     clock = rec.get("est_out") or rec.get("sched_out") or rec.get("pairing_sched_out") or ""
     if len(clock) == 4 and clock.isdigit():
         clock = clock[:2] + ":" + clock[2:]
-    number = str(rec.get("flight_number") or "")
-    airline = (rec.get("airline_icao") or "").strip().upper()
-    if airline and number.upper().startswith(airline):
+    number = str(rec.get("flight_number") or "").strip().upper()
+    iata_map = getattr(srv, "_IATA_TO_ICAO", {}) or {}
+    iata = (rec.get("airline_iata") or "").strip().upper()
+    airline = (rec.get("airline_icao") or "").strip().upper() or iata_map.get(iata, "")
+    lead = re.match(r"([A-Z]{3})(?=\d)", number)
+    if not airline and lead:
+        airline = lead.group(1)
+    if not airline and len(iata) == 3:
+        airline = iata
+    if airline and number.startswith(airline):
         number = number[len(airline):]
+    elif iata and number.startswith(iata):
+        number = number[len(iata):]
     return {
         "user": simbrief_user, "orig": orig, "dest": dest,
         "type": decode(rec.get("fleet_type") or rec.get("equipment_type") or rec.get("pairing_fleet_type") or ""),
@@ -754,3 +765,69 @@ def simbrief_prefill(rec, airport_icao, simbrief_user=""):
         "reg": (rec.get("tail_number") or "").upper(),
         "tz": _airport(orig).get("tz") or "",
     }
+
+
+# --- live weather ---------------------------------------------------------
+
+_WX_URL = "https://aviationweather.gov/api/data/{kind}"
+_WX_CACHE = {}
+_WX_TTL = 300
+
+
+def live_wx(icaos, timeout=4):
+    """Current METAR/TAF per ICAO from aviationweather.gov, cached 5 min. Empty on failure."""
+    import time
+    import requests
+    want = sorted({(i or "").upper() for i in icaos if i})
+    if not want:
+        return {}
+    now = time.time()
+    out, missing = {}, []
+    for i in want:
+        hit = _WX_CACHE.get(i)
+        if hit and now - hit[0] < _WX_TTL:
+            out[i] = hit[1]
+        else:
+            missing.append(i)
+    if missing:
+        got = {i: {} for i in missing}
+        for kind, raw in (("metar", "rawOb"), ("taf", "rawTAF")):
+            try:
+                r = requests.get(_WX_URL.format(kind=kind), params={"ids": ",".join(missing), "format": "json"},
+                                 timeout=timeout, headers={"User-Agent": "aviobook-efb"})
+                r.raise_for_status()
+                rows = r.json() if r.text.strip() else []
+            except Exception:
+                continue
+            for row in rows or []:
+                i = (row.get("icaoId") or "").upper()
+                if i in got and row.get(raw) and kind not in got[i]:
+                    got[i][kind] = row[raw].strip()
+                    if kind == "metar":
+                        t = row.get("obsTime")
+                        try:
+                            got[i]["obs"] = datetime.utcfromtimestamp(int(t)).strftime("%d%H%MZ")
+                        except (TypeError, ValueError):
+                            pass
+        for i, v in got.items():
+            if v:
+                _WX_CACHE[i] = (now, v)
+                out[i] = v
+    return out
+
+
+def with_live_wx(stations):
+    """Stations with live METAR/TAF swapped in where available (OFP copy kept otherwise)."""
+    live = live_wx([s.get("icao") for s in stations])
+    out = []
+    for s in stations:
+        w = live.get((s.get("icao") or "").upper())
+        if w:
+            s = dict(s)
+            if w.get("metar"):
+                s["metar"], s["category"], s["wx_obs"] = w["metar"], "", w.get("obs", "")
+            if w.get("taf"):
+                s["taf"] = w["taf"]
+            s["wx_live"] = True
+        out.append(s)
+    return out

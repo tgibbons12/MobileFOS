@@ -58,7 +58,7 @@
         <div><div class="lbl">Curfew</div><div class="val">-</div></div>
       </div>
       {% elif tab == 'weather' %}
-      {% if sel.metar %}<h2 class="sec plain">METAR</h2><div class="panel ref">{{ sel.metar }}</div>{% endif %}
+      {% if sel.metar %}<h2 class="sec plain">METAR{% if sel.wx_obs %} · {{ sel.wx_obs }}{% endif %}</h2><div class="panel ref">{{ sel.metar }}</div>{% endif %}
       {% if sel.taf %}<h2 class="sec plain">TAF</h2><div class="panel ref">{{ sel.taf }}</div>{% endif %}
       {% elif tab == 'notams' %}
       <div class="apnotams">{% for n in sel.notams %}{{ n|safe }}{% endfor %}</div>

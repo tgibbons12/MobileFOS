@@ -48,7 +48,7 @@
   <div class="day">SIMBRIEF OFPS</div>
   {% for f in flights %}
   <div class="card{% if f.id == current_flight_id %} on{% endif %}">
-    <a class="body" href="{{ url_for('aviobook.flight', flight_id=f.id) }}" style="color:var(--text)">
+    <a class="body" href="{{ url_for('aviobook.preflight', leg_id=f.leg_id) }}" style="color:var(--text)">
       <div><div class="stn">{{ f.orig }}</div><div class="nm">{{ f.sched_date }} {{ f.sched_time }}Z</div></div>
       <div class="mid"><div class="fn">{{ f.flight_no }}</div>{% if f.id == current_flight_id %}<div class="nm">CURRENT</div>{% endif %}</div>
       <div class="r"><div class="stn">{{ f.dest }}</div></div>

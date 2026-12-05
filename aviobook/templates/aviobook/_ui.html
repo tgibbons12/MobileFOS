@@ -63,10 +63,10 @@
 {%- endmacro -%}
 {%- macro arc(leg, center=True, compact=False, wide=False) -%}
 {%- set W = 1090 if wide else 620 if compact else 1090 -%}
-{%- set s = 0.72 if wide else 0.6 if compact else 1.0 -%}
+{%- set s = 0.9 if wide else 0.6 if compact else 1.0 -%}
 {%- if wide -%}
-  {%- set g, t, r0, r1, f0, f1 = 96, 44, 400, 470, 620, 690 -%}
-  {%- set xs = [24, 140, 256, 834, 950, 1066] -%}{%- set fy = 28 -%}{%- set H = 160 -%}
+  {%- set g, t, r0, r1, f0, f1 = 150, 44, 320, 450, 640, 770 -%}
+  {%- set xs = [24, 140, 256, 834, 950, 1066] -%}{%- set fy = 30 -%}{%- set H = 230 -%}
 {%- elif compact -%}
   {%- set g, t, r0, r1, f0, f1 = 78, 34, 200, 262, 358, 420 -%}
   {%- set xs = [12, 80, 148, 472, 540, 608] -%}{%- set fy = 22 -%}{%- set H = 150 -%}
@@ -83,22 +83,26 @@
 {%- set pts = dep + arr %}
 {%- for i in range(6) %}{% set lab, v = pts[i] %}{% set x = xs[i] %}
 <circle cx="{{ x }}" cy="{{ g }}" r="{{ 6.5 * s }}" fill="#7bdaff"/>
-<text x="{{ x }}" y="{{ g + 40 * s }}" text-anchor="middle" font-size="{{ 18 * s }}" font-weight="700">{{ lab }}</text>
+<text x="{{ x }}" y="{{ g + 40 * s }}" text-anchor="middle" font-size="{{ 18 * s }}" font-weight="600">{{ lab }}</text>
 <text x="{{ x }}" y="{{ g + 72 * s }}" text-anchor="middle" font-size="{{ 18 * s }}">{{ v or '--:--' }}</text>
 {%- endfor %}
-<text x="{{ cx }}" y="{{ fy }}" text-anchor="middle" font-size="{{ 30 * s }}" font-weight="700">{{ leg.flight }}</text>
+<text x="{{ cx }}" y="{{ fy }}" text-anchor="middle" font-size="{{ 30 * s }}" font-weight="600">{{ leg.flight }}</text>
 {%- set y = t + 20 * s %}
 {%- if leg.release %}
 {%- set label = 'OFP RLS ' ~ (leg.release.number or leg.release.generation) %}
 {%- set w = label|length * 11 * s + 18 * s %}
 <rect x="{{ cx - w / 2 }}" y="{{ y }}" width="{{ w }}" height="{{ 22 * s }}" rx="{{ 11 * s }}" fill="#031d2a" stroke="#7bdaff" stroke-width="2"/>
-<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="800" style="fill:#7bdaff">{{ label }}</text>
+<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="600" style="fill:#7bdaff">{{ label }}</text>
 {%- set y = y + 48 * s %}
 {%- endif %}
+{%- if wide -%}
+{%- set rows = [('FLIGHT TIME', leg.block), ('GROUND DISTANCE', leg.distance ~ ' NM' if leg.distance else '')] %}
+{%- else -%}
 {%- set rows = [('FLIGHT TIME', leg.block)] + ([('GROUND DISTANCE', leg.distance ~ ' NM' if leg.distance else ''), ('MAX PLND', leg.max_plnd ~ ' ' ~ leg.units if leg.max_plnd else '')] if center else []) + [('FL', leg.fl)] %}
+{%- endif %}
 {%- set n = namespace(i=0) %}
 {%- for lab, v in rows if v %}
-<text x="{{ cx }}" y="{{ y + n.i * 28 * s }}" text-anchor="middle" font-size="{{ 15 * s }}"><tspan font-weight="700">{{ lab }}</tspan> {{ v }}</text>
+<text x="{{ cx }}" y="{{ y + n.i * 28 * s }}" text-anchor="middle" font-size="{{ 15 * s }}"><tspan font-weight="600">{{ lab }}</tspan> {{ v }}</text>
 {%- set n.i = n.i + 1 %}
 {%- endfor %}
 </svg>

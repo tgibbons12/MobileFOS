@@ -87,7 +87,7 @@ def _norm_flight(value):
 # MobileCCI's bookmark codes for packet documents.
 _BOOKMARK_KINDS = {"EFLIGHT PLAN": "rls", "WBD": "wb", "FI": "fi", "FIL": "fil",
                    "WX*": "weather", "AL*": "notams", "LOADPLAN": "loadplan",
-                   "FR": "field_report", "CZR": "cabin_zone"}
+                   "FR": "field_report", "CZR": "cabin_zone", "WB": "wbr"}
 
 
 def _leg_sort_key(rec):
@@ -282,8 +282,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.route("/")
     def index():
-        flights = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=None)
-                   .order_by(AvioFlight.created_at.desc()).all())
+        flights = [f for f in AvioFlight.query.filter(AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None))
+                   .order_by(AvioFlight.created_at.desc()).limit(40).all() if (f.ofp or {}).get("standalone")]
         rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
         active = current_user.active_seq
         seq = next((item for item in sequences() if item.get("seq") == active), None) if active else None
@@ -313,7 +313,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         data = (flight.ofp if flight else None) or {}
         return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(data),
-                       has_wx=bool(data.get("weather_html")), has_notams=bool(data.get("notams_html")))
+                       has_wx=True, has_notams=bool(data.get("notams_html")))
 
     @bp.route("/leg/<int:leg_id>/oooi")
     def oooi(leg_id):
@@ -363,6 +363,34 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
     @bp.route("/leg/<int:leg_id>/navlog")
     def navlog(leg_id):
         return _ofp_screen(leg_id, "navlog", "ofp_navlog")
+
+    @bp.post("/leg/<int:leg_id>/gates/suggest")
+    def gate_suggest(leg_id):
+        """MobileCCI's AeroAPI gate lookup for this leg, with the pilot's saved key.
+        PFT legs look at Frontier (F9/FFT) flights; others at American's."""
+        import aeroapi
+        row = _leg_row(leg_id)
+        key = (getattr(current_user, "aeroapi_key", None) or "").strip()
+        if not key:
+            return jsonify(error="Add your FlightAware AeroAPI key in MobileCCI Settings."), 400
+        rec = row.data or {}
+        sb = views.simbrief_prefill(rec, airport_icao)
+        flight = _ofp_for(leg_id)
+        ofp = (flight.ofp if flight else None) or {}
+        airports = ofp.get("airports") or {}
+        orig = (airports.get("origin") or {}).get("icao") or sb["orig"]
+        dest = (airports.get("destination") or {}).get("icao") or sb["dest"]
+        try:
+            result = aeroapi.get_suggestions(key, orig, dest, sb["type"] or "", sb["airline"] or "")
+        except aeroapi.AeroApiError as e:
+            return jsonify(error=str(e)), 502
+        return jsonify({**result, "orig": orig, "dest": dest})
+
+    @bp.post("/leg/<int:leg_id>/gates")
+    def save_gates(leg_id):
+        """Saved through MobileCCI's own gate endpoint, so both apps show the same gates."""
+        _leg_row(leg_id)
+        return app.view_functions["set_gates"](leg_id)
 
     @bp.post("/leg/<int:leg_id>/ofp/revised")
     def save_revised(leg_id):
@@ -491,7 +519,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
     def _airports_screen(leg, stations, icao, tab):
         if tab not in ("info", "weather", "notams", "atc", "docs"):
             abort(404)
-        listed = [views.airport_view(s) for s in stations]
+        listed = [views.airport_view(s) for s in views.with_live_wx(stations)]
         q = (request.args.get("q") or "").strip().upper()
         found = []
         if q:
@@ -515,7 +543,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                               "elevation_ft": f"{round(a['elevation'])} ft" if a.get("elevation") is not None else ""})
         sel = next((a for a in listed if a["icao"] == (icao or "").upper()), None)
         if sel is None and icao:
-            sel = views.airport_view({"icao": icao.upper(), "role": ""}) if views._airport(icao) else None
+            sel = views.airport_view(views.with_live_wx([{"icao": icao.upper(), "role": ""}])[0]) if views._airport(icao) else None
         if sel is None and listed and not icao:
             sel = listed[0]
         return _screen("airports", "airports", leg=leg, stations=listed, sel=sel, tab=tab, q=q, found=found)
@@ -535,7 +563,12 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         docs = {d["kind"]: d for d in (leg["release"] or {}).get("docs", [])}
         marks = [docs[_BOOKMARK_KINDS[c]] for c in (row.data or {}).get("bookmarked_docs") or []
                  if _BOOKMARK_KINDS.get(c) in docs]
-        return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages,
+        wx = []
+        if tab == "weather":
+            st = views.flight_stations(data) or [x for x in ({"role": "DEP", "icao": leg.get("origin_icao")},
+                                                          {"role": "DEST", "icao": leg.get("destination_icao")}) if x["icao"]]
+            wx = [x for x in views.with_live_wx(st) if x.get("wx_live")]
+        return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages, wx=wx,
                        bookmarks=marks,
                        fuel=views.jetplan_fuel_rows(data) if leg.get("release") else views.fuel_rows(data))
 
@@ -586,17 +619,17 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.route("/ofp")
     def current_ofp():
-        fid = _current_flight_id()
-        return redirect(url_for("aviobook.flight", flight_id=fid) if fid else url_for("aviobook.index"))
+        row = (AvioFlight.query.filter(AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None))
+               .order_by(AvioFlight.opened_at.desc()).first())
+        return redirect(url_for("aviobook.ofp", leg_id=row.leg_id) if row else url_for("aviobook.index"))
 
     @bp.route("/flight/<int:flight_id>")
     def flight(flight_id):
         f = AvioFlight.query.filter_by(id=flight_id, user_id=current_user.id).first()
         if not f:
             abort(404)
-        f.opened_at = datetime.now(timezone.utc)
-        db.session.commit()
-        return Response(_home_button(f.html, url_for("aviobook.index")), mimetype="text/html")
+        # The original Aviobook HTML is retired: OFPs open in the leg screens.
+        return redirect(url_for("aviobook.preflight", leg_id=f.leg_id) if f.leg_id else url_for("aviobook.index"))
 
     @bp.route("/flight/<int:flight_id>", methods=["DELETE"])
     def delete_flight(flight_id):
@@ -671,15 +704,33 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             return jsonify({"error": "SimBrief username required."}), 400
         try:
             av, data = _fetch(username)
-            f = _store(av, data)
+        except Exception:
+            LOG.exception("Aviobook OFP load failed for SimBrief user %r", username)
+            return jsonify({"error": _LOAD_ERROR}), 502
+        # A standalone OFP becomes a real leg (MobileCCI's own SimBrief import, which
+        # also links it to a pairing when it belongs to one) and opens in the leg screens.
+        try:
+            with app.test_request_context("/generate", method="POST", json={"simbrief_user": username},
+                                          headers={"Cookie": request.headers.get("Cookie", "")}):
+                result = app.view_functions["generate"]()
+            resp = app.make_response(result)
+            leg_id = (resp.get_json(silent=True) or {}).get("id")
+            if resp.status_code >= 400 or not leg_id:
+                raise RuntimeError((resp.get_json(silent=True) or {}).get("error") or "no leg")
+            row = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+            if not row:
+                raise RuntimeError("leg not found")
+            data["standalone"] = True
+            _store(av, data, leg_id=row.id)
+            _make_current(row)
         except Exception:
             db.session.rollback()
-            LOG.exception("Aviobook OFP load failed for SimBrief user %r", username)
+            LOG.exception("Aviobook standalone OFP failed for SimBrief user %r", username)
             return jsonify({"error": _LOAD_ERROR}), 502
         if username != (current_user.default_simbrief_user or ""):
             current_user.default_simbrief_user = username
             db.session.commit()
-        return jsonify({"ok": True, "ofp_url": url_for("aviobook.flight", flight_id=f.id)})
+        return jsonify({"ok": True, "ofp_url": url_for("aviobook.preflight", leg_id=row.id)})
 
     @bp.route("/leg/<int:leg_id>", methods=["POST"])
     def open_leg(leg_id):

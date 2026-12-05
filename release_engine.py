@@ -242,10 +242,11 @@ def generate_release_pdfs(*args, **kwargs):
     takeoff_output = kwargs.pop('takeoff_output', None)
     schedule = kwargs.pop('schedule', None)
     override = kwargs.pop('dispatch_tps_override', None)
+    extras = kwargs.pop('extras', None)
     with (_GENERATION_LOCK, collecting(takeoff_output), using_schedule(schedule),
           using_override(override) as state):
         try:
-            result = _generate_release_pdfs(*args, **kwargs)
+            result = _generate_release_pdfs(*args, extras=extras, **kwargs)
         except RuntimeError:
             # Some generators catch renderer errors and return no PDF.
             if state["error"]:
@@ -259,7 +260,8 @@ def generate_release_pdfs(*args, **kwargs):
 
 
 def _generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
-                          ofp_format="masterlog", report_type="", pairing_seq="", mot="", ofp_xml=None):
+                          ofp_format="masterlog", report_type="", pairing_seq="", mot="", ofp_xml=None,
+                          extras=None):
     """
     Run generate_enhanced_howgozit headlessly for the given SimBrief user_id.
     gate/arr_gate (if known — e.g. from an AeroAPI suggestion applied to the
@@ -305,7 +307,7 @@ def _generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
         generator.fetch_simbrief_data = lambda *args, **kwargs: ofp_xml
     try:
         return _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format,
-                              pairing_seq=pairing_seq, mot=mot)
+                              pairing_seq=pairing_seq, mot=mot, extras=extras)
     finally:
         if _fetch_restore is not None:
             generator.fetch_simbrief_data = _fetch_restore
@@ -315,7 +317,8 @@ def _generate_release_pdfs(user_id, gate="", arr_gate="", generation=0,
             generator._cached_font_choice, generator._cached_report_type = _font_restore
 
 
-def _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format, pairing_seq="", mot=""):
+def _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format, pairing_seq="", mot="",
+                   extras=None):
     with tempfile.TemporaryDirectory(prefix="fos-release-") as tmpdir:
         placeholder = os.path.join(tmpdir, "placeholder.pdf")
         try:
@@ -365,6 +368,12 @@ def _generate_with(generator, user_id, gate, arr_gate, generation, ofp_format, p
 
         with open(rls_files[-1], "rb") as f:
             rls_bytes = f.read()
+        # Separate weight & balance report, for formats that write one (JetPlan)
+        wbr_files = sorted(glob.glob(os.path.join(tmpdir, "*-WBR.pdf")))
+        if extras is not None and wbr_files:
+            with open(wbr_files[-1], "rb") as f:
+                extras["wbr"] = f.read()
+
         wb_bytes = None
         if wb_files:
             with open(wb_files[-1], "rb") as f:

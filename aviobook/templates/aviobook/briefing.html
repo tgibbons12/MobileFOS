@@ -4,7 +4,7 @@
 {% block tabs %}
 <nav class="tabs">
   {% for key, label in [('overview','Overview'),('flightbox','Flightbox'),('weather','Weather'),('notams','NOTAMs'),('atc','ATC'),('bookmarks','Bookmarks')] %}
-  {%- set dead = (key == 'weather' and not ofp.weather_html) or (key == 'notams' and not ofp.notams_html and not (leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list)) or (key == 'atc' and not ofp) or (key == 'bookmarks' and not bookmarks) %}
+  {%- set dead = (key == 'notams' and not ofp.notams_html and not (leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list)) or (key == 'atc' and not ofp) or (key == 'bookmarks' and not bookmarks) %}
   <a href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab=key) }}" class="{{ 'on' if tab == key }}{{ ' off' if dead and tab != key }}">{{ label }}</a>
   {% endfor %}
 </nav>
@@ -87,7 +87,12 @@
     {% endif %}
     <div class="msg"></div>
   {% elif tab == 'weather' %}
-    {% if ofp and ofp.weather_html %}{{ ofp.weather_html|safe }}{% else %}<div class="empty">No weather in this flight's OFP.</div>{% endif %}
+    {% for st in wx %}
+    <h2 class="sec plain">{{ st.role }} {{ st.icao }}{% if st.wx_obs %} · {{ st.wx_obs }}{% endif %}</h2>
+    {% if st.metar %}<div class="panel ref">{{ st.metar }}</div>{% endif %}
+    {% if st.taf %}<div class="panel ref">{{ st.taf }}</div>{% endif %}
+    {% endfor %}
+    {% if ofp and ofp.weather_html %}{% if wx %}<h2 class="sec plain">OFP weather</h2>{% endif %}{{ ofp.weather_html|safe }}{% elif not wx %}<div class="empty">No weather in this flight's OFP.</div>{% endif %}
   {% elif tab == 'notams' %}
     {% if ofp and ofp.notams_html %}{{ ofp.notams_html|safe }}
     {% elif leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list %}

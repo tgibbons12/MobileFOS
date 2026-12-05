@@ -54,6 +54,16 @@ class AeroApiError(Exception):
     pass
 
 
+# Operators whose gates are looked up under another carrier's flights:
+# operator ICAO -> (carrier ICAO, carrier IATA). Everything else uses American's.
+CARRIER_PROXY = {"PFT": ("FFT", "F9")}
+
+
+def carrier_for(airline_icao):
+    """The (ICAO, IATA) carrier whose recent flights give this operator's gates."""
+    return CARRIER_PROXY.get((airline_icao or "").strip().upper(), (AA_ICAO, "AA"))
+
+
 def _mode(values):
     """Most common truthy value in an iterable, or "" if none are truthy."""
     counts = Counter(v for v in values if v)
@@ -86,6 +96,18 @@ def _is_aa_mainline(f):
     return (f.get("operator_icao") or "").upper() == AA_ICAO
 
 
+def _is_carrier_flight(f, icao, iata):
+    """Same test as _is_aa_flight for any carrier: operated by it, or sold
+    under its code (codeshare idents start with its ICAO/IATA code)."""
+    if icao == AA_ICAO:
+        return _is_aa_flight(f)
+    if (f.get("operator_icao") or "").upper() == icao:
+        return True
+    if any((c or "").upper().startswith(icao) for c in (f.get("codeshares") or [])):
+        return True
+    return any((c or "").upper().startswith(iata) for c in (f.get("codeshares_iata") or []))
+
+
 def _is_aa_flight(f):
     """True if this flight is American — flown by mainline AA (operator_icao
     "AAL"), or flown by a regional partner (Envoy, SkyWest, PSA, Republic,
@@ -114,7 +136,7 @@ def _is_aa_flight(f):
     return any((c or "").upper().startswith("AA") for c in (f.get("codeshares_iata") or []))
 
 
-def _aa_airport_flights(api_key, airport, direction):
+def _aa_airport_flights(api_key, airport, direction, carrier=(AA_ICAO, "AA")):
     """AA's flights that recently departed (direction='departures') or
     arrived ('arrivals') at a single airport — AeroAPI itself only returns
     completed ones for these two endpoints, newest first.
@@ -131,24 +153,25 @@ def _aa_airport_flights(api_key, airport, direction):
     start = (datetime.now(timezone.utc) - timedelta(days=_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
     data = _get(f"/airports/{airport}/flights/{direction}", api_key, {"start": start, "max_pages": 3})
     flights = data.get(direction, [])
-    return [f for f in flights if _is_aa_flight(f)]
+    return [f for f in flights if _is_carrier_flight(f, *carrier)]
 
 
-def _aa_route_between(api_key, orig, dest):
+def _aa_route_between(api_key, orig, dest, carrier=(AA_ICAO, "AA")):
     """AA's nonstop flights filed between these two exact airports, if any
     — empty when AA doesn't connect them, which is a legitimate answer."""
     start = (datetime.now(timezone.utc) - timedelta(days=_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
     data = _get(f"/airports/{orig}/flights/to/{dest}", api_key, {"connection": "nonstop", "start": start})
     segments = [entry["segments"][0] for entry in data.get("flights", []) if entry.get("segments")]
-    return [s for s in segments if _is_aa_flight(s)]
+    return [s for s in segments if _is_carrier_flight(s, *carrier)]
 
 
-def get_suggestions(api_key, orig, dest, aircraft_type=""):
+def get_suggestions(api_key, orig, dest, aircraft_type="", airline_icao=""):
     """Gate + route suggestion for the orig/dest city pair (4-letter ICAO
     airport codes). Raises AeroApiError on any failure — callers should
     treat that as "suggestion unavailable," not fatal."""
-    regional = aircraft_type.strip().upper() in REGIONAL_TYPES
-    cache_key = (orig, dest, regional)
+    carrier = carrier_for(airline_icao)
+    regional = carrier[0] == AA_ICAO and aircraft_type.strip().upper() in REGIONAL_TYPES
+    cache_key = (orig, dest, regional, carrier[0])
     cached = _cache.get(cache_key)
     if cached and time.time() - cached[0] < _CACHE_TTL:
         return cached[1]
@@ -165,17 +188,18 @@ def get_suggestions(api_key, orig, dest, aircraft_type=""):
             errors.append(str(e))
             return []
 
-    departures = safe(_aa_airport_flights, api_key, orig, "departures")
-    arrivals = safe(_aa_airport_flights, api_key, dest, "arrivals")
-    route_flights = safe(_aa_route_between, api_key, orig, dest)
+    departures = safe(_aa_airport_flights, api_key, orig, "departures", carrier)
+    arrivals = safe(_aa_airport_flights, api_key, dest, "arrivals", carrier)
+    route_flights = safe(_aa_route_between, api_key, orig, dest, carrier)
 
     if not departures and not arrivals and not route_flights:
-        raise AeroApiError("; ".join(dict.fromkeys(errors)) or f"no AA flight data on file for {orig}/{dest}")
+        raise AeroApiError("; ".join(dict.fromkeys(errors)) or f"no {carrier[1]} flight data on file for {orig}/{dest}")
 
-    # The airport lists already contain only AA flights. AAL is the
-    # operating carrier on mainline flights, while Eagle uses AA codeshares.
-    departures = [f for f in departures if _is_aa_mainline(f) != regional]
-    arrivals = [f for f in arrivals if _is_aa_mainline(f) != regional]
+    # The airport lists already contain only this carrier's flights. For AA,
+    # AAL is the operating carrier on mainline flights, while Eagle uses AA codeshares.
+    if carrier[0] == AA_ICAO:
+        departures = [f for f in departures if _is_aa_mainline(f) != regional]
+        arrivals = [f for f in arrivals if _is_aa_mainline(f) != regional]
 
     # route_flights may mix completed and still-scheduled entries (the
     # to/{dest_id} endpoint doesn't guarantee only-completed the way the
@@ -192,6 +216,7 @@ def get_suggestions(api_key, orig, dest, aircraft_type=""):
         "terminal_destination": _mode(f.get("terminal_destination") for f in arrivals[:10]) or _first_present(arrivals, "terminal_destination"),
         "sample_size_origin": len(departures[:10]),
         "sample_size_destination": len(arrivals[:10]),
+        "carrier": carrier[1],
     }
     _cache[cache_key] = (time.time(), result)
     return result
