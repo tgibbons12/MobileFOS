@@ -53,8 +53,10 @@
 {% endblock %}
 {% block body %}
 <main class="main" data-msg-scope>
-  <a class="backlink" href="{{ url_for('aviobook.index') }}">&lsaquo; FLIGHTS</a>
-  <section class="strip">
+  <a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>
+  {%- set oo = leg.oooi -%}
+  <section class="strip trio" data-at="{{ 'd' if oo['on'] else 'm' if oo['off'] else 'o' }}">
+    <div class="boxes" aria-hidden="true"><div class="o"></div><div class="m"></div><div class="d"></div></div>
     <div class="in wide">
       <div class="ends">
         <button type="button" class="stn-btn" data-gates><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}<br>GATE: {{ leg.dep_gate or '--' }}</div></button>
