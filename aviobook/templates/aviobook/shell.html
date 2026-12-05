@@ -33,7 +33,7 @@
 {% block body %}{% endblock %}
 {%- set NAV = [('ofp','OFP'),('briefing','BRIEFING'),('airports','AIRPORTS'),('wb','W&B'),('notes','NOTES'),('pairings','PAIRINGS'),('library','LIBRARY'),('checklists','CHECKLISTS'),('tools','TOOLS')] -%}
 <nav class="nav" aria-label="Modules">
-  <a class="home{% if module == 'flights' %} on{% endif %}" href="{{ url_for('aviobook.index') }}" aria-label="Flights">{{ ui.ic('plane') }}</a>
+  <a class="home{% if module == 'flights' %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=nav_leg) if nav_leg else url_for('aviobook.index') }}" aria-label="Flights">{{ ui.ic('plane') }}</a>
   {%- for key, label in NAV %}
   {%- if key == 'pairings' %}{% set href = url_for('aviobook.pairings') %}
   {%- elif key == 'ofp' and nav_leg %}{% set href = url_for('aviobook.ofp', leg_id=nav_leg) %}

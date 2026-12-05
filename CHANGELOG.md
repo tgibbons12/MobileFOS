@@ -1,3 +1,9 @@
+## 2026-12-05 — Aviobook plane icon opens current leg Preflight
+- Purpose: Toby asked the bottom-nav plane icon to open the current leg's Preflight (on its current phase tab) rather than Flights; falls back to Flights when there is no current leg.
+- Files: aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T0717Z
+- Validation: tests/test_aviobook_web.py; harness check of the nav link.
+
 ## 2026-12-05 — Aviobook lighter font weights on all pages
 - Purpose: Toby asked for the lighter Preflight weights everywhere: 700->600 and 800->700 across avio.css and Avio templates; b/strong/th 600.
 - Files: aviobook/static/avio.css, aviobook/templates/aviobook/* (shell.html avio.css v=39)
