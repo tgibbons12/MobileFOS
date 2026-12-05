@@ -125,9 +125,10 @@ window.toggleNotamSub = function (id) {
     pdfjsLib.getDocument({url: box.dataset.pdf, standardFontDataUrl: BASE + 'standard_fonts/'}).promise.then(function (pdf) {
       var count = document.querySelector('[data-pdf-pages]');
       if (count) count.textContent = pdf.numPages + (pdf.numPages === 1 ? ' page' : ' pages');
-      var width = Math.min(box.clientWidth - 24, 900);
+      var thumb = 'pdfThumb' in box.dataset;
+      var width = thumb ? box.clientWidth : Math.min(box.clientWidth - 24, 900);
       (function page(n) {
-        if (n > pdf.numPages) return;
+        if (n > (thumb ? 1 : pdf.numPages)) return;
         pdf.getPage(n).then(function (pg) {
           var vp = pg.getViewport({scale: width / pg.getViewport({scale: 1}).width});
           var c = document.createElement('canvas');
@@ -139,6 +140,31 @@ window.toggleNotamSub = function (id) {
             .then(function () { page(n + 1); });
         });
       })(1);
-    }).catch(function () { box.textContent = 'This document could not be opened.'; });
+    }).catch(function () { if (!('pdfThumb' in box.dataset)) box.textContent = 'This document could not be opened.'; });
   }
+})();
+
+// Flightbox: filter messages, mark everything read.
+(function () {
+  var q = document.getElementById('fb-search');
+  if (q) q.addEventListener('input', function () {
+    var t = q.value.trim().toLowerCase();
+    document.querySelectorAll('.fbm').forEach(function (m) {
+      m.hidden = t && m.textContent.toLowerCase().indexOf(t) < 0;
+    });
+  });
+  var all = document.getElementById('fb-read');
+  if (all) all.addEventListener('click', function () {
+    var urls = [].map.call(document.querySelectorAll('.fbm[data-ack]'), function (m) { return m.dataset.ack; });
+    all.disabled = true;
+    urls.reduce(function (p, u) { return p.then(function () { return avioPost(u); }); }, Promise.resolve())
+      .then(function () { location.reload(); }, function () { location.reload(); });
+  });
+  var route = document.getElementById('copy-route');
+  if (route) route.addEventListener('click', function () {
+    var text = document.getElementById('atc-route').textContent.trim();
+    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () {
+      route.classList.add('done'); setTimeout(function () { route.classList.remove('done'); }, 1200);
+    }, function () {});
+  });
 })();

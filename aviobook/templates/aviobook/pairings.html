@@ -10,7 +10,7 @@
     {% for s in sequences %}
     <a class="pr{{ ' on' if seq and s.seq == seq.seq }}" href="{{ url_for('aviobook.pairings', seq=s.seq) }}">
       {% if s.active %}<span class="tag act">ACTIVE</span>{% else %}<span class="tag">{{ s.days }}D</span>{% endif %}
-      <b>{{ s.seq }} {{ s.routing or ((s.origin or '') ~ ' - ' ~ (s.final_destination or '')) }}</b>
+      <b>{{ s.seq }} {{ s.routing|join('-') if s.routing else ((s.origin or '') ~ ' - ' ~ (s.final_destination or '')) }}</b>
       <div class="s">{% if s.start_date %}{{ s.start_date }} · {% endif %}Rpt {{ s.report }}</div>
     </a>
     {% else %}

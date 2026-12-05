@@ -10,30 +10,20 @@
   {% endif %}
 </div>
 <div class="msg"></div>
-<div class="cols">
+<div class="cols fw">
   <section>
     <h2 class="sec">Fuel</h2>
-    <table class="t"><thead><tr><th></th><th>PLND ({{ leg.units }})</th><th>TIME</th></tr></thead><tbody>
-    {% for r in fuel %}<tr class="{{ 'key' if r.key }}"><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td class="b">{{ r.time }}</td></tr>{% endfor %}
+    <table class="t"><thead><tr><th></th><th>PLND ({{ leg.units }})</th><th>RVSD ({{ leg.units }})</th><th>TIME</th></tr></thead><tbody>
+    {% for r in fuel %}<tr class="{{ 'key' if r.key }}"><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td></td><td class="tm">{{ r.time }}</td></tr>{% endfor %}
     </tbody></table>
   </section>
   <section>
     <h2 class="sec">Weights</h2>
-    <table class="t"><thead><tr><th></th><th>PLND ({{ leg.units }})</th><th>MAX ({{ leg.units }})</th></tr></thead><tbody>
-    {% for r in weights %}<tr><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td class="b">{{ r.max }}</td></tr>{% endfor %}
+    <table class="t"><thead><tr><th></th><th>PLND ({{ leg.units }})</th><th>RVSD ({{ leg.units }})</th><th>MAX ({{ leg.units }})</th></tr></thead><tbody>
+    {% for r in weights %}<tr><td class="k">{{ r.label }}</td><td>{{ r.plnd }}</td><td></td><td class="b">{{ r.max }}</td></tr>{% endfor %}
     </tbody></table>
   </section>
 </div>
 <h2 class="sec">Preflight Reference</h2>
-<div class="panel grid">
-  <div><div class="lbl">Plan</div><div class="val">{{ ofp.general.plan_number }}</div></div>
-  <div><div class="lbl">STE / ETE</div><div class="val">{{ ofp.general.ste|colon }} / {{ ofp.general.ete|colon }}</div></div>
-  <div><div class="lbl">Cruise</div><div class="val">FL{{ leg.fl }} · CI {{ ofp.general.cost_index }}</div></div>
-  <div><div class="lbl">Avg wind</div><div class="val">{{ ofp.general.avg_wind_dir }}/{{ ofp.general.avg_wind_spd }}</div></div>
-  <div><div class="lbl">ISA dev</div><div class="val">{{ ofp.general.avg_temp_dev }}</div></div>
-  <div><div class="lbl">Dep rwy</div><div class="val">{{ ofp.route.dep_rwy }}</div></div>
-  <div><div class="lbl">Arr rwy</div><div class="val">{{ ofp.route.arr_rwy }}</div></div>
-  {% for a in ofp.alternate %}<div><div class="lbl">{{ a.type }} altn</div><div class="val">{{ a.icao }} · {{ a.burn }}</div></div>{% endfor %}
-  <div style="grid-column:1/-1"><div class="lbl">Route</div><div class="val mono">{{ ofp.route.route or ofp.route.navlog }}</div></div>
-</div>
+<div class="panel ref">{{ reference }}</div>
 {% endblock %}
