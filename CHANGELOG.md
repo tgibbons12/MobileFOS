@@ -1,3 +1,7 @@
+## 2026-12-05 — Aviobook fuel and weights: roomier tables, MAX filled where SimBrief gives it
+
+- Fuel/Weights rows 38px with 15px values (were 23px/12px), wider gaps. MAX column: ZFW, TOW (structural max first), LGW, and FOB (max fuel capacity) from the flight plan; the local test plan had no max weights, which is why the column looked empty. Changed aviobook/views.py, avio.css (v=24). Backup: .backups/20261205T0315Z.
+
 ## 2026-12-05 — Aviobook fuel and weights use the internal release's own labels
 
 - When a flight has an internally generated release (JetPlan format, pinned for Aviobook), the Fuel and Weights tables label and order rows the way that release prints them: BURN, CONTNGNCY, ALTN, RESERVE, BRAKE RLS, EXTRA, TANKER, TAXI FUEL, RAMP FUEL; TXWT, SOW, PYLD, ZFW, FOB, TOW, BURN, LGW. Without a release the SimBrief labels stay. Briefing overview fuel follows the same rule. Changed aviobook/views.py (jetplan_fuel_rows, jetplan_weight_rows), aviobook/__init__.py, briefing.html. Backup: .backups/20261205T0315Z. Validation: tests/test_aviobook_web.py 13 passed; rendered in Chromium.

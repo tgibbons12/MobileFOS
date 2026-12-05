@@ -225,8 +225,8 @@ def jetplan_weight_rows(ofp):
     zfw, ramp = _num(w.get("zero_fuel")), _num(f.get("plan_ramp"))
     txwt = w.get("ramp") or (zfw + ramp if zfw is not None and ramp is not None else None)
     rows = [("TXWT", txwt, ""), ("SOW", w.get("oew"), ""), ("PYLD", w.get("payload"), ""),
-            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("FOB", f.get("plan_ramp"), ""),
-            ("TOW", w.get("takeoff"), w.get("max_tow")), ("BURN", f.get("enroute_burn"), ""),
+            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("FOB", f.get("plan_ramp"), w.get("max_fw")),
+            ("TOW", w.get("takeoff"), w.get("max_tow_struct") or w.get("max_tow")), ("BURN", f.get("enroute_burn"), ""),
             ("LGW", w.get("landing"), w.get("max_ldw"))]
     return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
 
