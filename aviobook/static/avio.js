@@ -341,3 +341,56 @@ window.toggleNotamSub = function (id) {
     }, function () {});
   });
 })();
+
+// Numeric keypad: iPad has no number-pad keyboard, so numeric fields get their own.
+(function () {
+  var pad = null, field = null;
+  function build() {
+    pad = document.createElement('div');
+    pad.className = 'numpad';
+    pad.innerHTML = ['1','2','3','4','5','6','7','8','9','.','0','del'].map(function (k) {
+      return '<button type="button" data-k="' + k + '">' + (k === 'del' ? '&#9003;' : k) + '</button>';
+    }).join('') + '<button type="button" class="done" data-k="done">Done</button>';
+    pad.addEventListener('pointerdown', function (e) { e.preventDefault(); });
+    pad.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b || !field) return;
+      var k = b.dataset.k, v = field.value;
+      if (k === 'done') { field.blur(); hide(); return; }
+      if (k === 'del') v = v.slice(0, -1);
+      else if (k === '.') { if (v.indexOf('.') < 0) v = (v || '0') + '.'; }
+      else v += k;
+      field.value = v;
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+    });
+  }
+  function show(input) {
+    if (!pad) build();
+    field = input;
+    var dlg = input.closest('dialog[open]');
+    (dlg || document.body).appendChild(pad);
+    if (dlg) dlg.classList.add('pad-up');
+    pad.hidden = false;
+  }
+  function hide() {
+    if (pad) { pad.hidden = true; var d = pad.closest('dialog'); if (d) d.classList.remove('pad-up'); }
+    field = null;
+  }
+  function numeric(el) { return el && el.matches && el.matches('input[inputmode="decimal"], input[data-numpad]'); }
+  document.addEventListener('focusin', function (e) {
+    if (!numeric(e.target)) return;
+    e.target.setAttribute('data-numpad', '');
+    e.target.setAttribute('inputmode', 'none');
+    show(e.target);
+  });
+  document.addEventListener('focusout', function (e) {
+    if (numeric(e.target)) setTimeout(function () { if (!numeric(document.activeElement)) hide(); }, 0);
+  });
+  function prep() {
+    document.querySelectorAll('input[inputmode="decimal"]').forEach(function (el) {
+      el.setAttribute('data-numpad', ''); el.setAttribute('inputmode', 'none');
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', prep); else prep();
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+  document.addEventListener('close', function () { hide(); }, true);
+})();

@@ -136,7 +136,7 @@ def leg_view(rec, airport_icao, ofp=None, release=None):
         "block": colon(rec.get("flight_time") or (ofp.get("times") or {}).get("est_block")),
         "fl": _fl(general.get("initial_altitude")),
         "distance": general.get("route_distance") or "",
-        "max_plnd": fmt_num(fuel.get("plan_ramp")),
+        "max_plnd": fmt_num((revised_weights(ofp) or {}).get("ramp") or fuel.get("plan_ramp")),
         "pill": pill,
         "signed_in": bool(rec.get("signed_in")),
         "ffd": bool(rec.get("fit_for_duty")),
@@ -239,6 +239,62 @@ def weight_rows(ofp):
             ("TOW", w.get("takeoff"), w.get("max_tow")),
             ("LGW", w.get("landing"), w.get("max_ldw"))]
     return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
+
+
+def revised_weights(ofp):
+    """Baseline after the crew's RVSD entries (ramp fuel, ZFW, payload).
+
+    Payload and ZFW move together through SOW; everything downstream (TXWT, TOW,
+    LGW, landing fuel) follows. Returns None when nothing has been revised."""
+    rev = ofp.get("revised") or {}
+    if not any(_num(rev.get(k)) is not None for k in ("ramp", "zfw", "payload")):
+        return None
+    w = ofp.get("weights") or {}
+    f = ofp.get("fuel") or {}
+    sow, zfw0, pyld0 = _num(w.get("oew")), _num(w.get("zero_fuel")), _num(w.get("payload"))
+    ramp0 = _num(f.get("plan_ramp"))
+    taxi, burn = _num(f.get("taxi_out")) or 0, _num(f.get("enroute_burn")) or 0
+    ramp = _num(rev.get("ramp")) if _num(rev.get("ramp")) is not None else ramp0
+    zfw, pyld = _num(rev.get("zfw")), _num(rev.get("payload"))
+    if zfw is not None and pyld is None:
+        pyld = zfw - sow if sow is not None else pyld0
+    elif pyld is not None and zfw is None:
+        zfw = sow + pyld if sow is not None else zfw0
+    elif zfw is None:
+        zfw, pyld = zfw0, pyld0
+    out = {"ramp": ramp, "zfw": zfw, "payload": pyld, "sow": sow,
+           "fuel_delta": (ramp - ramp0) if ramp is not None and ramp0 is not None else 0,
+           "zfw_delta": (zfw - zfw0) if zfw is not None and zfw0 is not None else 0,
+           "entered": {k: _num(rev.get(k)) for k in ("ramp", "zfw", "payload")}}
+    if zfw is not None and ramp is not None:
+        out.update(txwt=zfw + ramp, tow=zfw + ramp - taxi, lgw=zfw + ramp - taxi - burn)
+    out["takeoff_fuel"] = ramp - taxi if ramp is not None else None
+    landing = _num(f.get("plan_landing"))
+    out["landing_fuel"] = landing + out["fuel_delta"] if landing is not None else None
+    return out
+
+
+def add_revised(rows, ofp, kind):
+    """RVSD column values for the fuel or weight rows, and which rows take an entry."""
+    r = revised_weights(ofp) or {}
+    f = ofp.get("fuel") or {}
+    d = r.get("fuel_delta") or 0
+    plus = lambda v: _num(v) + d if _num(v) is not None else None
+    if kind == "fuel":
+        table = {"RAMP FUEL": ("ramp", r.get("ramp")), "MAX PLND": ("ramp", r.get("ramp")),
+                 "PLND T/O": (None, r.get("takeoff_fuel")), "ARR FUEL": (None, r.get("landing_fuel")),
+                 "EXTRA": (None, plus(f.get("extra") or 0)), "DISPATCH ADD": (None, plus(f.get("extra")))}
+    else:
+        table = {"PYLD": ("payload", r.get("payload")), "ZFW": ("zfw", r.get("zfw")),
+                 "FOB": (None, r.get("ramp")), "MAX PLND": (None, r.get("ramp")),
+                 "TXWT": (None, r.get("txwt")), "TOW": (None, r.get("tow")), "LGW": (None, r.get("lgw"))}
+    for row in rows:
+        edit, value = table.get(row["label"], (None, None))
+        row["edit"] = edit
+        row["rvsd"] = fmt_num(value) if r else ""
+        row["rvsd_n"] = value if r else None
+        row["entered"] = bool(edit and (r.get("entered") or {}).get(edit) is not None)
+    return rows
 
 
 def navlog_plan_key(ofp):
@@ -354,6 +410,12 @@ def navlog_progress(ofp, actual_takeoff=""):
     planned_off = takeoff // 60 % 1440 if takeoff and takeoff > 0 else None
     time_anchor = (0, _utc_minutes(actual_takeoff))
     next_time = fuel_delta = None
+    baseline = revised_weights(ofp)
+    shift = (baseline or {}).get("fuel_delta") or 0
+    if shift:  # revised ramp fuel is the new planned baseline
+        for _, row in fixes:
+            if _num(row.get("fob")) is not None:
+                row["fob"] = fmt_num(_num(row["fob"]) + shift)
 
     for position, (index, row) in enumerate(fixes):
         entry = entries.get(str(index)) or {}
@@ -397,7 +459,11 @@ def navlog_progress(ofp, actual_takeoff=""):
     if anchor_utc is not None and flight_minutes is not None and flight_minutes >= anchor_elapsed:
         landing_time = anchor_utc + flight_minutes - anchor_elapsed
     planned_landing_fuel = _num((ofp.get("fuel") or {}).get("plan_landing"))
+    if planned_landing_fuel is not None:
+        planned_landing_fuel += shift
     landing_weight = _num((ofp.get("weights") or {}).get("landing"))
+    if landing_weight is not None and baseline:
+        landing_weight += baseline["zfw_delta"] + shift
     landing_fuel = None
     if fuel_delta is not None and planned_landing_fuel is not None:
         landing_fuel = planned_landing_fuel + fuel_delta

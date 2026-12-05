@@ -61,10 +61,13 @@
   <div class="acc">{{ navydot() }}OFP RLS {{ leg.release.number or leg.release.generation }} ACCEPTED ON {{ leg.accepted_at }}{% if leg.release.number %}<span class="rid">RELEASE {{ leg.release.number }}</span>{% endif %}</div>
   {% endif %}
 {%- endmacro -%}
-{%- macro arc(leg, center=True, compact=False) -%}
-{%- set W = 620 if compact else 1090 -%}
-{%- set s = 0.6 if compact else 1.0 -%}
-{%- if compact -%}
+{%- macro arc(leg, center=True, compact=False, wide=False) -%}
+{%- set W = 1090 if wide else 620 if compact else 1090 -%}
+{%- set s = 0.72 if wide else 0.6 if compact else 1.0 -%}
+{%- if wide -%}
+  {%- set g, t, r0, r1, f0, f1 = 96, 44, 400, 470, 620, 690 -%}
+  {%- set xs = [24, 140, 256, 834, 950, 1066] -%}{%- set fy = 28 -%}{%- set H = 160 -%}
+{%- elif compact -%}
   {%- set g, t, r0, r1, f0, f1 = 78, 34, 200, 262, 358, 420 -%}
   {%- set xs = [12, 80, 148, 472, 540, 608] -%}{%- set fy = 22 -%}{%- set H = 150 -%}
 {%- else -%}

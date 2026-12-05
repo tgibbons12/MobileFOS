@@ -131,6 +131,13 @@
   // Numeric fields use the decimal keypad; accept "350", "350.5" or "350,5".
   const num = v => { const n = Number(String(v).replace(/,/g, ".").replace(/[^0-9.]/g, "")); return isNaN(n) ? null : n; };
 
+  // Fuel in thousands, the way it reads on the gauge: 23.3 means 23,300.
+  const fuelValue = v => {
+    const n = num(v);
+    const planned = num(current && current.dataset.plannedFuel ? current.dataset.plannedFuel.replace(/,/g, "") : (get("planned-fuel").textContent || "").replace(/,/g, ""));
+    return n !== null && n < 1000 && (planned === null || planned >= 1000) ? Math.round(n * 1000) : n;
+  };
+
   async function save(remove) {
     if (saving || !current) return;
     saving = true;
@@ -141,7 +148,7 @@
         flight_id: Number(dialog.dataset.flightId),
         plan: dialog.dataset.plan,
         fl: remove || fl.value.trim() === "" ? null : num(fl.value),
-        fuel: remove || fuel.value.trim() === "" ? null : num(fuel.value),
+        fuel: remove || fuel.value.trim() === "" ? null : fuelValue(fuel.value),
         utc: remove ? "" : utc.value,
         next_utc: remove || nextUtc.disabled ? "" : nextUtc.value
       });

@@ -631,3 +631,39 @@ input.jin{display:block}
 .tday.future .card.fl.unbuilt{opacity:.4}
 .card.fl.unbuilt{cursor:default}
 .turn.night{margin-top:6px}
+/* preflight strip: airports above the line, line full width */
+.strip .in.wide{display:block;position:relative;padding:12px 18px 6px}
+.strip .in.wide .ends{display:flex;justify-content:space-between;position:relative;z-index:1;margin-bottom:-44px}
+.strip .in.wide .arc{background:none;padding:0;margin:0}
+/* portrait: PDF title moves left of the tools; pairing flight number under the route */
+@media(max-width:1000px){
+  .pw-title{position:static;transform:none;flex:1;max-width:none;text-align:left;padding-left:8px}
+  .pr-rt{flex-wrap:wrap;row-gap:2px;min-width:0}
+  .pr-rt em{flex-basis:100%;margin-left:0}
+}
+/* navlog FIR boundary bar */
+.navlog-table tr.fir td{font-size:13px;padding:10px 14px;letter-spacing:.6px}
+/* navlog CONFIRM: FL, time and fuel boxes the same size */
+.fix-dialog input{display:block;box-sizing:border-box;min-width:0;height:36px;-webkit-appearance:none;appearance:none;font-size:16px;line-height:normal}
+.fix-dialog input[type=time]::-webkit-date-and-time-value{text-align:right;min-height:1.2em}
+.fix-dialog input[type=time]::-webkit-calendar-picker-indicator{display:none}
+.fix-fields label{min-width:0}
+/* numeric keypad */
+.numpad{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:300;width:min(360px,calc(100vw - 20px));
+  display:grid;grid-template-columns:repeat(3,1fr);gap:7px;padding:8px;background:rgba(40,52,62,.92);
+  -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.numpad[hidden]{display:none}
+.numpad button{height:50px;border:0;border-radius:8px;background:rgba(255,255,255,.16);color:#fff;font:500 24px -apple-system,system-ui,sans-serif}
+.numpad button:active{background:rgba(255,255,255,.34)}
+.numpad .done{grid-column:1/-1;height:44px;background:var(--accent);color:var(--chrome);font-size:17px;font-weight:600}
+dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:calc(100dvh - 340px)}
+/* fuel & weights: RVSD entry */
+.t td.rv input{display:block;margin-left:auto;text-align:right!important;width:100%;max-width:120px;height:30px;box-sizing:border-box;padding:2px 8px;font:inherit;text-align:inherit;color:var(--text);
+  background:var(--chrome);border:0;border-bottom:1px solid var(--accent);border-radius:0;-webkit-appearance:none;appearance:none}
+.t td.rv input::placeholder{color:var(--label);opacity:1}
+.t td.rv input:focus{outline:1px solid var(--accent)}
+/* navlog: headers stay, only the waypoint rows scroll */
+.main:has(> .navlog-scroll){overflow:hidden;padding-bottom:0}
+.main > .navlog-scroll{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;padding-bottom:20px}
+.navlog-table thead{position:sticky;top:0;z-index:5;background:var(--page);box-shadow:0 8px 0 var(--page)}
+.navlog-table thead th{background:var(--page)}
