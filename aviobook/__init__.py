@@ -313,7 +313,21 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         data = (flight.ofp if flight else None) or {}
         return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(data),
-                       has_wx=True, has_notams=bool(data.get("notams_html")))
+                       has_wx=True, has_notams=bool(data.get("notams_html")),
+                       widgets=[w for w in (current_user.avio_widgets or []) if w in views.WIDGETS],
+                       catalogue=views.WIDGETS)
+
+    @bp.post("/widgets")
+    def save_widgets():
+        """The pilot's optional Preflight widgets, kept on their profile."""
+        keys = (request.get_json(silent=True) or {}).get("widgets") or []
+        current_user.avio_widgets = [k for k in dict.fromkeys(keys) if k in views.WIDGETS]
+        db.session.commit()
+        return jsonify(widgets=current_user.avio_widgets)
+
+    @bp.get("/datis/<icao>")
+    def datis(icao):
+        return jsonify(icao=icao.upper(), atis=views.datis(icao))
 
     @bp.route("/leg/<int:leg_id>/oooi")
     def oooi(leg_id):

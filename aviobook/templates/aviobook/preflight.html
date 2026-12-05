@@ -52,10 +52,12 @@
 </script>
 {% endblock %}
 {% block body %}
-<main class="main" data-msg-scope>
-  <a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>
+<main class="main pf" data-msg-scope>
+  <div class="pf-top"><a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>{{ ui.tztoggle() }}</div>
   {%- set oo = leg.oooi -%}
   <section class="strip trio" data-at="{{ 'd' if oo['on'] else 'm' if oo['off'] else 'o' }}">
+    {%- if oo['out'] or leg.atd %}<span class="ontime {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
+    {%- elif leg.tz and leg.tz.std_ts %}<span class="ontime" data-std="{{ leg.tz.std_ts }}"></span>{% endif %}
     <div class="boxes" aria-hidden="true"><div class="o"></div><div class="m"></div><div class="d"></div></div>
     <div class="in wide">
       <div class="ends">
@@ -87,13 +89,67 @@
     {% for k, p in PHASES %}<a href="#{{ k }}" data-phase-tab="{{ k }}" class="{{ 'on' if k == phase }}">{{ p }}</a>{% endfor %}
   </nav>
 
-  <div class="tiles">
+  <div class="tiles" data-save="{{ url_for('aviobook.save_widgets') }}" data-datis="{{ url_for('aviobook.datis', icao='ICAO') }}">
     <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id) }}">{{ ui.ic('briefing') }}Briefing<br>cards</a>
     <a class="tile{{ ' off' if not has_wx }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
     <a class="tile{{ ' off' if not leg.release }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>
     <a class="tile" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">{{ ui.ic('ofp') }}OFP</a>
     <a class="tile" href="{{ url_for('aviobook.oooi', leg_id=leg.id) }}">{{ ui.ic('clock') }}OOOI<br>times</a>
+    {%- set wlinks = {
+      'wx_d': url_for('aviobook.briefing', leg_id=leg.id, tab='weather'),
+      'wb': url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wbr' if leg.release and 'wbr' in leg.release.docs|map(attribute='kind')|list else 'wb'),
+      'navlog': url_for('aviobook.navlog', leg_id=leg.id),
+      'airport_d': url_for('aviobook.airports', leg_id=leg.id, icao=leg.destination_icao)} %}
+    {%- for w in widgets %}{% set lab, icon = catalogue[w] %}{% set lab = lab.replace('{o}', leg.origin_icao or '').replace('{d}', leg.destination_icao or '') %}
+    {%- if w in wlinks %}
+    <a class="tile w" href="{{ wlinks[w] }}">{{ ui.ic(icon) }}{{ lab|safe }}</a>
+    {%- else %}
+    <button class="tile w" type="button" data-widget="{{ w }}" data-icao="{{ leg.destination_icao if w == 'datis_d' else leg.origin_icao }}">{{ ui.ic(icon) }}{{ lab|safe }}</button>
+    {%- endif %}{% endfor %}
+    <button class="tile add" type="button" data-widget="add" aria-label="Add widget">{{ ui.ic('plus') }}</button>
   </div>
+
+<dialog class="fix-dialog small ios wdlg" id="w-add">
+  <h2>WIDGETS</h2>
+  <div class="wpick">
+    {%- for k, (lab, icon) in catalogue.items() %}
+    <label><input type="checkbox" value="{{ k }}"{% if k in widgets %} checked{% endif %}>{{ ui.ic(icon) }}<span>{{ lab.replace('{o}', leg.origin_icao or '').replace('{d}', leg.destination_icao or '').replace('<br>', ' ')|safe }}</span></label>
+    {%- endfor %}
+  </div>
+  <div class="iosbtns"><button type="button" data-close>Cancel</button><button type="button" class="b" id="w-save">Save</button></div>
+</dialog>
+<dialog class="fix-dialog small ios wdlg" id="w-calc">
+  <h2>CALCULATOR</h2>
+  <div class="calc"><output id="calc-out">0</output>
+    <div class="calc-keys">{% for k in ['C','±','%','÷','7','8','9','×','4','5','6','−','1','2','3','+','0','.','⌫','='] %}<button type="button" data-k="{{ k }}"{% if k in '÷×−+=' %} class="op"{% endif %}>{{ k }}</button>{% endfor %}</div>
+  </div>
+  <div class="iosbtns"><button type="button" data-close>Done</button></div>
+</dialog>
+<dialog class="fix-dialog small ios wdlg" id="w-conv">
+  <h2>UNIT CONVERTER</h2>
+  <div class="fix-box conv">
+    {%- for a, b in [('KG','LB'),('L','USG'),('°C','°F'),('HPA','INHG'),('M','FT'),('KM','NM')] %}
+    <div class="crow" data-pair="{{ a }}|{{ b }}"><label><span class="lbl">{{ a }}</span><input inputmode="decimal" data-u="a" autocomplete="off"></label><label><span class="lbl">{{ b }}</span><input inputmode="decimal" data-u="b" autocomplete="off"></label></div>
+    {%- endfor %}
+  </div>
+  <div class="iosbtns"><button type="button" data-close>Done</button></div>
+</dialog>
+<dialog class="fix-dialog small ios wdlg" id="w-xwind">
+  <h2>CROSSWIND</h2>
+  <div class="fix-box"><div class="fix-fields">
+    <label><span class="lbl">RWY HDG</span><input inputmode="decimal" id="xw-rwy" autocomplete="off"></label>
+    <label><span class="lbl">WIND DIR</span><input inputmode="decimal" id="xw-dir" autocomplete="off"></label>
+    <label><span class="lbl">WIND KT</span><input inputmode="decimal" id="xw-spd" autocomplete="off"></label>
+    <label><span class="lbl">GUST KT</span><input inputmode="decimal" id="xw-gst" autocomplete="off"></label>
+  </div></div>
+  <div class="xw-out" id="xw-out"></div>
+  <div class="iosbtns"><button type="button" data-close>Done</button></div>
+</dialog>
+<dialog class="fix-dialog ios wdlg" id="w-datis">
+  <h2 id="datis-h">D-ATIS</h2>
+  <div class="datis" id="datis-body"></div>
+  <div class="iosbtns"><button type="button" data-close>Done</button></div>
+</dialog>
 
 {%- macro review(key, label, href, sub='', dead=false) -%}
   <a class="check{{ ' off' if dead }}" href="{{ href }}" data-tick="{{ leg.id }}:{{ key }}">{{ label }}{% if sub %}<span class="sub">{{ sub }}</span>{% endif %}<span class="st">{{ ui.ic('chev') }}</span><span class="st ok tick">{{ ui.okdot() }}</span></a>
@@ -165,4 +221,5 @@
   </section>
   <div class="msg"></div>
 </main>
+<script src="{{ url_for('aviobook.static', filename='widgets.js', v=1) }}"></script>
 {% endblock %}

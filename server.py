@@ -604,6 +604,10 @@ def _ensure_columns():
         with db.engine.begin() as conn:
             conn.execute(sa_text("ALTER TABLE users ADD COLUMN bid_layers JSON"))
         LOG.info("Migrated: added users.bid_layers")
+    if "avio_widgets" not in existing:
+        with db.engine.begin() as conn:
+            conn.execute(sa_text("ALTER TABLE users ADD COLUMN avio_widgets JSON"))
+        LOG.info("Migrated: added users.avio_widgets")
     if "timezone" not in existing:
         with db.engine.begin() as conn:
             conn.execute(sa_text("ALTER TABLE users ADD COLUMN timezone VARCHAR(64)"))

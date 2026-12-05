@@ -1,3 +1,21 @@
+## 2026-12-05 — Avio Preflight + widgets, header room, no dead space
+- Purpose: Toby asked for optional widgets behind a + tile, saved to the pilot's profile. + opens a picker: calculator, origin/destination D-ATIS (datis.clowd.io, 2 min cache), destination weather, unit converter (kg/lb, L/USG, C/F, hPa/inHg, m/ft, km/nm), crosswind, W&B, navlog, destination airport. Chosen widgets follow the default tiles, + sits in the next slot. Also: times no longer clip the bottom of the header boxes, less empty space under the checklist, portrait tiles wrap five to a row.
+- Files: models.py (users.avio_widgets), server.py (migration), aviobook/__init__.py (/avio/widgets, /avio/datis/<icao>), aviobook/views.py (WIDGETS, datis), aviobook/templates/aviobook/{preflight,_ui,shell}.html, aviobook/static/{avio.css v=42, widgets.js (new)}
+- Backup: .backups/20261205T0925Z
+- Validation: tests/test_aviobook_web.py; Playwright: picker saves and reloads with tiles, calculator 12x3=36, crosswind 27/300@20 = 10 kt from R, head 17; kg->lb. D-ATIS not reachable from the build container (shows "No D-ATIS" there).
+
+## 2026-12-05 — Avio Preflight tiles left, UTC/LT toggle, STD countdown, shorter header
+- Purpose: Toby's feedback on landscape Preflight. Tiles sit in a two-wide column at left with the checklist beside it; the three-box header is shorter (flatter swoop, tighter padding). UTC | LT pill on Preflight and Briefing swaps every leg time (header, swoop, Briefing ATC time), choice kept per device. Preflight gets the status pill in Briefing's spot: countdown to STD, +HH:MM past STD until OUT is recorded, then the usual ON TIME/DELAYED/ARRIVED.
+- Files: aviobook/views.py (dual_times, _tz, leg.tz), aviobook/templates/aviobook/{_ui,preflight,briefing,shell}.html, aviobook/static/avio.css (v=41), aviobook/static/avio.js (v=8)
+- Backup: .backups/20261205T0912Z
+- Validation: tests/test_aviobook_web.py 16 passed; harness screenshots 1158x798 and portrait; toggle checked in Playwright (KBNA 13:45 LT -> 19:45Z, kept after reload and on Briefing).
+
+## 2026-12-05 — Avio Preflight fits one landscape screen
+- Purpose: Toby reported Preflight ran across several pages in iPad landscape. In landscape the header, swoop, phase tabs and tiles stay fixed and only the checklist scrolls; tiles 84px, rows 48px, tighter swoop padding. Portrait unchanged.
+- Files: aviobook/templates/aviobook/preflight.html (main.pf), aviobook/static/avio.css (v=40), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T0912Z
+- Validation: harness at 1158x798 (iPad landscape): page height = viewport, checklist scrolls.
+
 ## 2026-12-05 — Pioneer PFT-117 manual zone report
 - Purpose: Toby supplied Pioneer's Passenger Load Manifest / Manual Aircraft Zone Report (PFT-117). PFT legs on the A320 family now get it as their Cabin Zone Report: the scanned form with GSA name/ID, date, flight, city pair, zone row ranges and seats for the A320 or A321 line, adult/child/total/infant per zone (passengers split by zone seats), jumpseat zone, totals, total onboard and WCOB, handwritten in the CZR pen.
 - Files: cabin_zone_report.py, server.py (_is_pioneer, _cabin_zone_allowed, CZR operator), assets/forms/pioneer-zone-report.jpg (new), tests/test_pioneer_zone_report.py

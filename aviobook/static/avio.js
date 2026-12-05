@@ -394,3 +394,31 @@ window.toggleNotamSub = function (id) {
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
   document.addEventListener('close', function () { hide(); }, true);
 })();
+
+/* UTC / LT toggle: swaps every [data-lt][data-z] time; choice kept per device */
+(function(){
+  function apply(m){
+    document.querySelectorAll('[data-lt][data-z]').forEach(function(e){ e.textContent = e.getAttribute(m === 'z' ? 'data-z' : 'data-lt'); });
+    document.querySelectorAll('.tztog button').forEach(function(b){ b.classList.toggle('on', b.dataset.tz === m); });
+  }
+  var m = 'lt'; try { m = localStorage.getItem('avio.tz') || 'lt'; } catch(e) {}
+  document.addEventListener('click', function(ev){
+    var b = ev.target.closest && ev.target.closest('.tztog button'); if (!b) return;
+    m = b.dataset.tz; try { localStorage.setItem('avio.tz', m); } catch(e) {}
+    apply(m);
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ apply(m); }); else apply(m);
+})();
+
+/* Preflight pill: countdown to STD, then +HH:MM past STD until OUT is recorded */
+(function(){
+  function pad(n){ return String(n).padStart(2, '0'); }
+  function tick(){
+    document.querySelectorAll('.ontime[data-std]').forEach(function(e){
+      var d = Math.round((Date.now() / 1000 - +e.dataset.std) / 60), a = Math.abs(d);
+      e.textContent = (d > 0 ? '+' : '\u2212') + pad(Math.floor(a / 60)) + ':' + pad(a % 60);
+      e.classList.toggle('late', d > 0);
+    });
+  }
+  tick(); setInterval(tick, 15000);
+})();

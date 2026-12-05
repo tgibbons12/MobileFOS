@@ -90,6 +90,64 @@ def _airport(icao):
     return _AIRPORTS.get((icao or "").upper()) or {}
 
 
+def _tz(icao):
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(_airport(icao).get("tz") or "UTC")
+    except Exception:
+        from datetime import timezone
+        return timezone.utc
+
+
+def dual_times(rec, origin_icao, destination_icao, std, sta, etd, eta, actual):
+    """Each leg time as {'lt': local, 'z': UTC}. Schedules are station-local; actuals are UTC instants."""
+    from datetime import timedelta, timezone
+    otz, dtz = _tz(origin_icao), _tz(destination_icao)
+    try:
+        day = datetime.strptime(rec.get("dep_date") or "", "%m/%d/%y").date()
+    except ValueError:
+        day = None
+
+    def local(hhmm, tz, after=None):
+        if not day or not hhmm or len(str(hhmm)) < 4:
+            return None
+        try:
+            digits = str(hhmm).replace(":", "")[:4]
+            h, m = int(digits[:2]), int(digits[2:4])
+        except ValueError:
+            return None
+        t = datetime(day.year, day.month, day.day, h, m, tzinfo=tz)
+        while after is not None and t < after:
+            t += timedelta(days=1)
+        return t
+
+    def pair(t, tz):
+        return {"lt": t.astimezone(tz).strftime("%H:%M"), "z": t.astimezone(timezone.utc).strftime("%H:%M")} if t else {"lt": "", "z": ""}
+
+    def inst(iso):
+        if not iso or len(str(iso)) <= 5:
+            return None
+        try:
+            return datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    t_std = local(std, otz)
+    t_etd = local(etd, otz)
+    t_sta = local(sta, dtz, t_std)
+    t_eta = local(eta, dtz, t_etd or t_std)
+    out = {"std": pair(t_std, otz), "etd": pair(t_etd, otz), "sta": pair(t_sta, dtz), "eta": pair(t_eta, dtz)}
+    out["std_ts"] = int(t_std.timestamp()) if t_std else 0
+    for k, src, tz in (("atd", "out", otz), ("atot", "off", otz), ("aldt", "on", dtz), ("ata", "in", dtz)):
+        t = inst(actual.get(src))
+        out[k] = pair(t, tz) if t else {"lt": clock(actual.get(src)), "z": clock(actual.get(src))}
+    # no date to anchor on: show what we have in both modes
+    for k, v in (("std", std), ("etd", etd), ("sta", sta), ("eta", eta)):
+        if not out[k]["lt"] and v:
+            out[k] = {"lt": v, "z": v}
+    return out
+
+
 def leg_view(rec, airport_icao, ofp=None, release=None):
     """One leg for the header, flights list and schedule arc."""
     ofp = ofp or {}
@@ -132,6 +190,8 @@ def leg_view(rec, airport_icao, ofp=None, release=None):
         "tail": rec.get("tail_number") or (ofp.get("aircraft") or {}).get("reg") or "",
         "fleet": rec.get("fleet_type") or rec.get("pairing_fleet_type") or "",
         "std": std, "sta": sta, "etd": etd, "eta": eta,
+        "tz": dual_times(rec, o.get("icao") or airport_icao(rec.get("origin") or ""),
+                         d.get("icao") or airport_icao(rec.get("destination") or ""), std, sta, etd, eta, actual),
         "atd": clock(actual.get("out")), "ata": clock(actual.get("in")),
         "atot": clock(actual.get("off")), "aldt": clock(actual.get("on")),
         "oooi": {k: actual.get(k) or "" for k in ("out", "off", "on", "in")},
@@ -830,4 +890,43 @@ def with_live_wx(stations):
                 s["taf"] = w["taf"]
             s["wx_live"] = True
         out.append(s)
+    return out
+
+
+# Optional Preflight widgets behind the + tile: key -> (label, icon). "{o}"/"{d}" = origin/destination ICAO.
+WIDGETS = {
+    "calc": ("Calculator", "calc"),
+    "datis_o": ("{o}<br>D-ATIS", "atis"),
+    "datis_d": ("{d}<br>D-ATIS", "atis"),
+    "wx_d": ("{d}<br>weather", "atis"),
+    "conv": ("Unit<br>converter", "conv"),
+    "xwind": ("Crosswind", "wind"),
+    "wb": ("Weight &amp;<br>balance", "scale"),
+    "navlog": ("Navlog", "route"),
+    "airport_d": ("{d}<br>airport", "pin"),
+}
+
+_DATIS_CACHE = {}
+_DATIS_URL = "https://datis.clowd.io/api/{icao}"
+
+
+def datis(icao, timeout=4):
+    """Digital ATIS for a US airport from datis.clowd.io, cached 2 min: [{'type','code','text'}]. Empty on failure."""
+    import time
+    import requests
+    icao = (icao or "").upper()
+    hit = _DATIS_CACHE.get(icao)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    try:
+        r = requests.get(_DATIS_URL.format(icao=icao), timeout=timeout, headers={"User-Agent": "aviobook-efb"})
+        r.raise_for_status()
+        rows = r.json()
+    except Exception:
+        return []
+    if not isinstance(rows, list):
+        return []
+    out = [{"type": (x.get("type") or "combined").upper(), "code": x.get("code") or "", "text": x.get("datis") or ""}
+           for x in rows if isinstance(x, dict) and x.get("datis")]
+    _DATIS_CACHE[icao] = (time.time(), out)
     return out
