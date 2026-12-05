@@ -1,3 +1,9 @@
+## 2026-12-05 — Aviobook live METAR/TAF
+- Purpose: Toby asked for live weather. views.live_wx pulls current METAR/TAF from aviationweather.gov (5 min cache, 4 s timeout); Airports and Briefing > Weather show it with the observation time, OFP copy kept as fallback and shown below on Briefing.
+- Files: aviobook/views.py, aviobook/__init__.py, aviobook/templates/aviobook/briefing.html, aviobook/templates/aviobook/airports.html, tests/test_aviobook_web.py
+- Backup: .backups/20261205T0732Z
+- Validation: tests/test_aviobook_web.py (new LiveWeather test); harness screenshots with mocked feed. Live feed itself unverifiable from the cloud container (proxy); check after deploy.
+
 ## 2026-12-05 — Aviobook plane icon opens current leg Preflight
 - Purpose: Toby asked the bottom-nav plane icon to open the current leg's Preflight (on its current phase tab) rather than Flights; falls back to Flights when there is no current leg.
 - Files: aviobook/templates/aviobook/shell.html

@@ -262,3 +262,31 @@ class GateCarrier(unittest.TestCase):
         from aviobook import views
         sb = views.simbrief_prefill({'flight_number': 'PFT4778', 'origin': 'TJSJ', 'destination': 'KBDL'}, lambda c: c)
         self.assertEqual((sb['airline'], sb['fltnum']), ('PFT', '4778'))
+
+
+class LiveWeather(unittest.TestCase):
+    def test_live_metar_replaces_ofp_copy_and_falls_back(self):
+        from unittest import mock
+        from aviobook import views
+        views._WX_CACHE.clear()
+
+        class R:
+            def __init__(self, rows): self.rows, self.text = rows, "x"
+            def raise_for_status(self): pass
+            def json(self): return self.rows
+
+        def get(url, params=None, **kw):
+            if url.endswith("metar"):
+                return R([{"icaoId": "KBNA", "rawOb": "KBNA 050653Z 18005KT 10SM CLR 08/02 A3012", "obsTime": 1796453580}])
+            return R([{"icaoId": "KBNA", "rawTAF": "TAF KBNA 050520Z 0506/0606 18006KT P6SM SKC"}])
+
+        st = [{"icao": "KBNA", "metar": "OLD", "taf": "OLDTAF"}, {"icao": "KCXO", "metar": "OFP KCXO"}]
+        with mock.patch("requests.get", side_effect=get):
+            out = views.with_live_wx(st)
+        self.assertTrue(out[0]["metar"].startswith("KBNA 050653Z"))
+        self.assertTrue(out[0]["taf"].startswith("TAF KBNA"))
+        self.assertTrue(out[0]["wx_live"])
+        self.assertEqual(out[1]["metar"], "OFP KCXO")
+        views._WX_CACHE.clear()
+        with mock.patch("requests.get", side_effect=OSError):
+            self.assertEqual(views.with_live_wx(st)[0]["metar"], "OLD")

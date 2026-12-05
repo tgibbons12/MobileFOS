@@ -764,3 +764,69 @@ def simbrief_prefill(rec, airport_icao, simbrief_user=""):
         "reg": (rec.get("tail_number") or "").upper(),
         "tz": _airport(orig).get("tz") or "",
     }
+
+
+# --- live weather ---------------------------------------------------------
+
+_WX_URL = "https://aviationweather.gov/api/data/{kind}"
+_WX_CACHE = {}
+_WX_TTL = 300
+
+
+def live_wx(icaos, timeout=4):
+    """Current METAR/TAF per ICAO from aviationweather.gov, cached 5 min. Empty on failure."""
+    import time
+    import requests
+    want = sorted({(i or "").upper() for i in icaos if i})
+    if not want:
+        return {}
+    now = time.time()
+    out, missing = {}, []
+    for i in want:
+        hit = _WX_CACHE.get(i)
+        if hit and now - hit[0] < _WX_TTL:
+            out[i] = hit[1]
+        else:
+            missing.append(i)
+    if missing:
+        got = {i: {} for i in missing}
+        for kind, raw in (("metar", "rawOb"), ("taf", "rawTAF")):
+            try:
+                r = requests.get(_WX_URL.format(kind=kind), params={"ids": ",".join(missing), "format": "json"},
+                                 timeout=timeout, headers={"User-Agent": "aviobook-efb"})
+                r.raise_for_status()
+                rows = r.json() if r.text.strip() else []
+            except Exception:
+                continue
+            for row in rows or []:
+                i = (row.get("icaoId") or "").upper()
+                if i in got and row.get(raw) and kind not in got[i]:
+                    got[i][kind] = row[raw].strip()
+                    if kind == "metar":
+                        t = row.get("obsTime")
+                        try:
+                            got[i]["obs"] = datetime.utcfromtimestamp(int(t)).strftime("%d%H%MZ")
+                        except (TypeError, ValueError):
+                            pass
+        for i, v in got.items():
+            if v:
+                _WX_CACHE[i] = (now, v)
+                out[i] = v
+    return out
+
+
+def with_live_wx(stations):
+    """Stations with live METAR/TAF swapped in where available (OFP copy kept otherwise)."""
+    live = live_wx([s.get("icao") for s in stations])
+    out = []
+    for s in stations:
+        w = live.get((s.get("icao") or "").upper())
+        if w:
+            s = dict(s)
+            if w.get("metar"):
+                s["metar"], s["category"], s["wx_obs"] = w["metar"], "", w.get("obs", "")
+            if w.get("taf"):
+                s["taf"] = w["taf"]
+            s["wx_live"] = True
+        out.append(s)
+    return out

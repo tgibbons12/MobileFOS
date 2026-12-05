@@ -313,7 +313,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         data = (flight.ofp if flight else None) or {}
         return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(data),
-                       has_wx=bool(data.get("weather_html")), has_notams=bool(data.get("notams_html")))
+                       has_wx=True, has_notams=bool(data.get("notams_html")))
 
     @bp.route("/leg/<int:leg_id>/oooi")
     def oooi(leg_id):
@@ -519,7 +519,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
     def _airports_screen(leg, stations, icao, tab):
         if tab not in ("info", "weather", "notams", "atc", "docs"):
             abort(404)
-        listed = [views.airport_view(s) for s in stations]
+        listed = [views.airport_view(s) for s in views.with_live_wx(stations)]
         q = (request.args.get("q") or "").strip().upper()
         found = []
         if q:
@@ -543,7 +543,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                               "elevation_ft": f"{round(a['elevation'])} ft" if a.get("elevation") is not None else ""})
         sel = next((a for a in listed if a["icao"] == (icao or "").upper()), None)
         if sel is None and icao:
-            sel = views.airport_view({"icao": icao.upper(), "role": ""}) if views._airport(icao) else None
+            sel = views.airport_view(views.with_live_wx([{"icao": icao.upper(), "role": ""}])[0]) if views._airport(icao) else None
         if sel is None and listed and not icao:
             sel = listed[0]
         return _screen("airports", "airports", leg=leg, stations=listed, sel=sel, tab=tab, q=q, found=found)
@@ -563,7 +563,12 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         docs = {d["kind"]: d for d in (leg["release"] or {}).get("docs", [])}
         marks = [docs[_BOOKMARK_KINDS[c]] for c in (row.data or {}).get("bookmarked_docs") or []
                  if _BOOKMARK_KINDS.get(c) in docs]
-        return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages,
+        wx = []
+        if tab == "weather":
+            st = views.flight_stations(data) or [x for x in ({"role": "DEP", "icao": leg.get("origin_icao")},
+                                                          {"role": "DEST", "icao": leg.get("destination_icao")}) if x["icao"]]
+            wx = [x for x in views.with_live_wx(st) if x.get("wx_live")]
+        return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages, wx=wx,
                        bookmarks=marks,
                        fuel=views.jetplan_fuel_rows(data) if leg.get("release") else views.fuel_rows(data))
 
