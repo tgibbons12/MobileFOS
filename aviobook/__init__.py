@@ -220,7 +220,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                 break
             except ValueError:
                 pass
-        prefix = next((r.get("airline_icao") for r in recs if r.get("airline_icao")), "")
+        prefix = next((views.airline_icao(r) for r in recs if views.airline_icao(r)), "")
         hhmm = lambda v: f"{str(v)[:2]}:{str(v)[2:4]}" if v and len(str(v)) >= 4 and ":" not in str(v) else (v or "")
         out, active_at, prev = [], None, None
         duty_days = seq.get("duty_days") or []

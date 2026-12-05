@@ -766,7 +766,8 @@ AUTH_TEMPLATE = """<!DOCTYPE html><html><head><meta charset="UTF-8">
      web view is laid out inside the safe area, so nothing is beneath
      the bar to blur. It also means env(safe-area-inset-*) reports 0,
      which every use here already handles by adding it to something. -->
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script>/* no pinch or double-tap zoom (iOS ignores user-scalable) */document.addEventListener("gesturestart",function(e){e.preventDefault()},{passive:false});document.addEventListener("touchmove",function(e){if(e.touches.length>1)e.preventDefault()},{passive:false});</script><style>html,body{touch-action:pan-x pan-y}</style>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <!-- NOT black-translucent. That asks iOS to draw its status bar OVER the
@@ -7437,7 +7438,8 @@ LAUNCHER_TEMPLATE = """<!DOCTYPE html><html><head><meta charset="UTF-8">
      web view is laid out inside the safe area, so nothing is beneath
      the bar to blur. It also means env(safe-area-inset-*) reports 0,
      which every use here already handles by adding it to something. -->
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script>/* no pinch or double-tap zoom (iOS ignores user-scalable) */document.addEventListener("gesturestart",function(e){e.preventDefault()},{passive:false});document.addEventListener("touchmove",function(e){if(e.touches.length>1)e.preventDefault()},{passive:false});</script><style>html,body{touch-action:pan-x pan-y}</style>
 <!-- ONE tag, no media attribute, and it is never removed or replaced —
      only its content is rewritten. iOS samples theme-color when a
      home-screen app launches; a tag that script deletes and recreates
@@ -8194,7 +8196,8 @@ FOS_TEMPLATE = """<!DOCTYPE html>
      web view is laid out inside the safe area, so nothing is beneath
      the bar to blur. It also means env(safe-area-inset-*) reports 0,
      which every use here already handles by adding it to something. -->
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script>/* no pinch or double-tap zoom (iOS ignores user-scalable) */document.addEventListener("gesturestart",function(e){e.preventDefault()},{passive:false});document.addEventListener("touchmove",function(e){if(e.touches.length>1)e.preventDefault()},{passive:false});</script><style>html,body{touch-action:pan-x pan-y}</style>
 <!-- ONE tag, no media attribute, and it is never removed or replaced —
      only its content is rewritten. iOS samples theme-color when a
      home-screen app launches; a tag that script deletes and recreates
