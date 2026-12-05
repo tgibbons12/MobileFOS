@@ -1,3 +1,11 @@
+## 2026-12-05 — Aviobook: PDF window, greyed dead links, roomier pairings and navlog
+
+- Tapping a PDF (release packet viewer, Flightbox attachments) opens it in a large window with zoom and Enter full screen; Escape or the backdrop closes it. Changed aviobook/static/avio.js, avio.css, shell.html, briefing.html.
+- Links with nothing behind them are greyed and inert: briefing tabs (weather, NOTAMs, ATC, bookmarks), OFP side rail without an OFP, preflight tiles and checklist rows (weather, takeoff data, ATC, navlog, NOTAMs). Changed aviobook/__init__.py, briefing.html, ofp_base.html, preflight.html, avio.css.
+- Pairings detail rebuilt as one card per leg (route, local times, block, equipment, Build/Open) under a day header with report/release, a stats strip, and more spacing in the pairing list. Changed pairings.html, avio.css; test needle updated to the new Open button.
+- Navlog: taller rows, wider gaps and padding, larger waypoint idents and summary values.
+- Backups: .backups/20261205T0242Z, .backups/20261205T0250Z. Validation: tests/test_aviobook_web.py 13 passed; screens rendered in Chromium at 1180x820.
+
 ## 2026-12-05 — Aviobook header clears the iPad status-bar blur
 
 - As a home-screen app the page runs under the iPad status bar, and its blur softened the first header line. The header now starts below it (safe-area inset plus 24px in standalone mode). Changed aviobook/static/avio.css, shell.html. Backup: .backups/20261205T0222Z/avio.css.

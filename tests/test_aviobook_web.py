@@ -218,7 +218,7 @@ class AviobookWeb(unittest.TestCase):
         self.assertIn('4127', page)
         self.assertIn('1288', page)
         self.assertEqual(page.count('>Build<'), 1)
-        self.assertIn('OPEN', page)
+        self.assertIn('>Open</a>', page)
         self.assertIn('[[1, 1]]', page)
         self.assertIn('1514', self.c.get('/avio/').get_data(as_text=True))
 

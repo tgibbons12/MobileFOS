@@ -4,7 +4,8 @@
 {% block tabs %}
 <nav class="tabs">
   {% for key, label in [('overview','Overview'),('flightbox','Flightbox'),('weather','Weather'),('notams','NOTAMs'),('atc','ATC'),('bookmarks','Bookmarks')] %}
-  <a href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab=key) }}" class="{{ 'on' if tab == key }}">{{ label }}</a>
+  {%- set dead = (key == 'weather' and not ofp.weather_html) or (key == 'notams' and not ofp.notams_html and not (leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list)) or (key == 'atc' and not ofp) or (key == 'bookmarks' and not bookmarks) %}
+  <a href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab=key) }}" class="{{ 'on' if tab == key }}{{ ' off' if dead and tab != key }}">{{ label }}</a>
   {% endfor %}
 </nav>
 {% endblock %}
@@ -75,7 +76,7 @@
     {% if leg.release %}
     <h2 class="sec plain">Attachments</h2>
     <div class="atts">
-    {% for d in leg.release.docs %}<a class="att" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">
+    {% for d in leg.release.docs %}<a class="att" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}">
       <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-pdf-thumb></div>
       <div class="nm">{{ ui.ic('pdf') }}<span>{{ d.title }}</span></div></a>{% endfor %}
     </div>

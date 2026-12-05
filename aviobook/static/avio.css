@@ -46,7 +46,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .nav a{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;padding:9px 0 10px;
   font-size:9px;font-weight:700;letter-spacing:.4px;color:var(--text);text-transform:uppercase}
 .nav a.on{color:var(--accent);background:var(--panel)}
-.nav a.off{opacity:.45;pointer-events:none}
+.nav a.off{opacity:.3;pointer-events:none}
 .nav a.home{flex:none;width:64px;justify-content:center;border-right:1px solid var(--bar)}
 .nav a.home svg.i{width:26px;height:26px}
 .nav a.me{flex:none;width:64px;justify-content:center}
@@ -374,3 +374,78 @@ table.oooi-t td.df.late{color:var(--late)}table.oooi-t td.df.ok{color:var(--ok)}
 /* Home-screen app on iPad: the page runs under the status bar and its blur. Start the header below it. */
 .hdr{padding-top:calc(10px + env(safe-area-inset-top))}
 @media (display-mode: standalone){.hdr{padding-top:calc(34px + env(safe-area-inset-top))}}
+
+/* document window */
+.pdf.tap{cursor:zoom-in}
+.pdfwin{position:fixed;inset:0;z-index:60;background:rgba(3,29,42,.72);display:none;align-items:center;justify-content:center}
+.pdfwin.open{display:flex}
+.pw{width:min(94vw,1100px);height:90vh;background:var(--bar);display:flex;flex-direction:column;border:1px solid var(--row);border-radius:6px;overflow:hidden;box-shadow:0 14px 48px rgba(0,0,0,.5)}
+.pdfwin.max{background:var(--chrome)}
+.pdfwin.max .pw,.pdfwin:fullscreen .pw{width:100vw;height:100vh;height:100dvh;border:0;border-radius:0}
+.pdfwin:fullscreen{background:var(--chrome)}
+.pw-bar{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--chrome)}
+.pw-title{flex:1;font-size:15px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pw-pages{font-size:12px;margin-right:6px}
+.pw-bar .sq{height:36px;width:40px;font-size:18px;font-family:inherit}
+.pw-bar .btn{height:36px}
+.pw-bar .btn svg.i{width:18px;height:18px}
+.pw-body{flex:1;overflow:auto;background:#566b78;-webkit-overflow-scrolling:touch}
+.pw-body canvas{max-width:none}
+body.pw-lock .main{overflow:hidden}
+.pw-body{align-items:flex-start}
+.pw-body canvas{margin:0 auto}
+/* anything with nothing behind it */
+.off{opacity:.35;pointer-events:none}
+.tabs a.off,.side a.off{opacity:.35}
+
+/* pairings: room to breathe */
+.plist{padding:16px 12px}
+.plist h3{margin-bottom:16px}
+.plist .grp{margin:20px 6px 8px}
+.pr{padding:14px 14px;margin-bottom:8px;border-radius:4px}
+.pr b{font-size:15px;letter-spacing:.2px}
+.pr .s{font-size:12px;margin-top:5px}
+.ptop{padding:24px 24px 20px}
+.ptop .h{font-size:26px;font-weight:800;letter-spacing:.5px}
+.ptop .rt{color:var(--label);font-size:13px;font-weight:700;letter-spacing:.6px;margin-top:4px}
+.ptop .stats{gap:0;margin:18px auto 0;max-width:640px;background:var(--panel);border-radius:4px}
+.ptop .stats>div{flex:1;padding:12px 0}
+.ptop .stats>div+div{border-left:1px solid var(--page)}
+.ptop .stats .val{font-size:18px;margin-top:3px}
+.pdays{padding:4px 24px 24px}
+.dd{display:flex;justify-content:space-between;align-items:baseline;background:none;color:var(--accent);font-size:12px;letter-spacing:.8px;
+  padding:0 4px 8px;margin-top:22px;border-bottom:1px solid var(--panel);margin-bottom:10px}
+.dd b{font-size:13px}
+.dd span{color:var(--label);font-weight:700}
+.dd i{display:inline-block;width:18px}
+.pleg{display:grid;grid-template-columns:minmax(0,1.6fr) 1.1fr .7fr .6fr 96px;align-items:center;gap:16px;background:var(--panel);
+  border-radius:4px;padding:14px 18px;margin-bottom:10px}
+.pleg .val{font-size:16px;margin-top:3px;font-variant-numeric:tabular-nums}
+.pr-rt{display:flex;align-items:center;gap:10px}
+.pr-rt b{font-size:20px;font-weight:700;letter-spacing:.5px}
+.pr-rt .arrow svg.i{width:18px;height:18px;color:var(--accent)}
+.pr-rt em{font-style:normal;color:var(--label);font-size:13px;margin-left:8px}
+.pleg .go{text-align:right}
+.pleg .go .btn{min-width:84px;justify-content:center}
+.lay{padding:4px 6px 0;font-size:13px}
+.lay .lbl{display:inline;margin-right:8px}
+.pfoot{padding:14px 24px;gap:14px}
+
+/* navlog: room to breathe */
+.navsum{gap:10px;margin-bottom:16px}
+.navsum>div,.navsum>.lbl{padding:10px 14px;border-radius:4px}
+.navsum .val{font-size:16px;margin-top:3px}
+.navlog-table{border-spacing:0 8px}
+.navlog-table th,.navlog-table td{padding:0 14px}
+.navlog-table thead th{padding:0 14px}
+.navlog-table tr.grp th{padding-top:4px}
+.navlog-table tr.sub th{padding-top:6px;padding-bottom:4px}
+.navlog-fix>td,.navlog-fix>th{height:58px;font-size:15px}
+.navlog-fix>th{padding-left:18px}
+.fix-expand{font-size:18px;font-weight:600;height:58px;letter-spacing:.3px}
+.fix-entry{height:58px}
+.fir td{padding:8px 18px;font-size:11px}
+.navlog-detail td{padding:0 0 4px 60px}
+.fix-info-grid{padding:16px 18px;gap:16px 20px}
+@media(max-width:940px){.navlog-table th,.navlog-table td{padding-inline:8px}.pleg{grid-template-columns:minmax(0,1.5fr) 1.1fr .7fr .6fr 84px;gap:10px;padding:12px 14px}}
+.navlog-table .navlog-fix>td.navlog-action{padding:0;width:6px}

@@ -249,7 +249,9 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         row = _leg_row(leg_id)
         _make_current(row)
         flight = _ofp_for(leg_id)
-        return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(flight and flight.ofp))
+        data = (flight.ofp if flight else None) or {}
+        return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(data),
+                       has_wx=bool(data.get("weather_html")), has_notams=bool(data.get("notams_html")))
 
     @bp.route("/leg/<int:leg_id>/oooi")
     def oooi(leg_id):

@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#031d2a">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=16) }}">
+<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=18) }}">
 </head>
 <body>
 <header class="hdr">
@@ -56,7 +56,19 @@
     </div>
   </div>
 </div>
-<script src="{{ url_for('aviobook.static', filename='avio.js', v=2) }}"></script>
+<div class="pdfwin" id="pdfwin" role="dialog" aria-modal="true" aria-label="Document">
+  <div class="pw">
+    <div class="pw-bar">
+      <span class="pw-title"></span><span class="muted pw-pages"></span>
+      <button class="sq" type="button" data-pw-out aria-label="Zoom out">−</button>
+      <button class="sq" type="button" data-pw-in aria-label="Zoom in">+</button>
+      <button class="btn" type="button" data-pw-fs>{{ ui.ic('expand') }}<span>Enter full screen</span></button>
+      <button class="sq" type="button" data-pw-close aria-label="Close">✕</button>
+    </div>
+    <div class="pw-body pdf"></div>
+  </div>
+</div>
+<script src="{{ url_for('aviobook.static', filename='avio.js', v=3) }}"></script>
 {% block script %}{% endblock %}
 </body>
 </html>
