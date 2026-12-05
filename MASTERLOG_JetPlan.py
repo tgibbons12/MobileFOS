@@ -373,6 +373,8 @@ def _build_frontier_flight_plan_page(root, p):
     # ── Route / plan numbers ──────────────────────────────────────────────────
     # plan_num = release version (RLS field), route_num always 001
     plan_num  = str(p.get("rls", "") or get_text("general/release", "001")).strip() or "001"
+    if plan_num.isdigit():
+        plan_num = f"{int(plan_num):03d}"
     route_num = "001"
 
     # ── Date field (day of month) ─────────────────────────────────────────────
@@ -386,6 +388,8 @@ def _build_frontier_flight_plan_page(root, p):
     # ── Distances & CI ────────────────────────────────────────────────────────
     dist_nm   = _si(get_text("general/route_distance", "0"))
     cost_idx  = get_text("general/costindex", "04")
+    if cost_idx.isdigit():
+        cost_idx = f"{int(cost_idx):02d}"
     altn_icao = (get_text("alternate/icao", "") or get_text("api_params/altn", "")).strip()
 
     # ── Engine type from SimBrief ─────────────────────────────────────────────
@@ -425,16 +429,18 @@ def _build_frontier_flight_plan_page(root, p):
     sow       = _si(get_text("weights/oew",         "0"))
     pyld      = _si(get_text("weights/payload",     "0"))
     zfw       = _si(get_text("weights/est_zfw",     "0"))
-    fob       = plan_ramp
+    fob       = _si(get_text("fuel/plan_takeoff", "0")) or plan_ramp
     tow       = _si(get_text("weights/est_tow",     "0"))
     lgw       = _si(get_text("weights/est_ldw",     "0"))
 
-    max_txwt  = txwt
-    max_sow   = sow
-    max_zfw   = _si(get_text("weights/max_zfw",  "0"))
-    max_fob   = fob
-    max_tow   = _si(get_text("weights/max_tow",  "0"))
-    max_ldw   = _si(get_text("weights/max_ldw",  "0"))
+    # LIMIT column: only real limits, blank where SimBrief gives none
+    max_txwt  = _si(get_text("weights/max_ramp", "0")) or None
+    max_sow   = None
+    max_zfw   = _si(get_text("weights/max_zfw",  "0")) or None
+    max_fob   = _si(get_text("fuel/max_tanks",   "0")) or None
+    max_tow   = (_si(get_text("weights/max_tow_struct", "0"))
+                 or _si(get_text("weights/max_tow", "0")) or None)
+    max_ldw   = _si(get_text("weights/max_ldw",  "0")) or None
 
     # ── Average wind (dir/spd) and temp dev ───────────────────────────────────
     avg_wind_dir = get_text("general/avg_wind_dir", "")
@@ -444,12 +450,31 @@ def _build_frontier_flight_plan_page(root, p):
     except Exception:
         avg_wind_s = "---/---"
 
-    avg_temp  = get_text("general/avg_temp_dev", "")
+    def _pm(v):
+        return f"M{abs(v):03d}" if v < 0 else f"P{v:03d}"
+
+    _comp = get_text("general/avg_wind_comp", "")
     try:
-        avg_temp_i = int(float(avg_temp))
-        avg_temp_s = f"M{abs(avg_temp_i):03d}" if avg_temp_i < 0 else f"P{avg_temp_i:03d}"
+        avg_comp_s = _pm(int(round(float(_comp))))
     except Exception:
-        avg_temp_s = "M000"
+        try:
+            import math as _m
+            _crs = _sf(get_text("general/avg_track", "")) if get_text("general/avg_track", "") else None
+            avg_comp_s = _pm(int(round(float(avg_wind_spd) * _m.cos(_m.radians(float(avg_wind_dir) - _crs + 180))))) \
+                if _crs is not None else "P000"
+        except Exception:
+            avg_comp_s = "P000"
+
+    _oats = [_si(f.findtext("oat", "")) for f in root.findall("navlog/fix")
+             if (f.findtext("stage", "") or "").upper() not in ("CLB", "DSC") and f.findtext("oat", "") not in ("", None)]
+    if _oats:
+        avg_temp_s = _pm(int(round(sum(_oats) / len(_oats))))
+    else:
+        avg_temp  = get_text("general/avg_temp_dev", "")
+        try:
+            avg_temp_s = _pm(int(float(avg_temp)))
+        except Exception:
+            avg_temp_s = "M000"
 
     # ── Build text ────────────────────────────────────────────────────────────
     SEP = "-" * 63
@@ -486,8 +511,8 @@ def _build_frontier_flight_plan_page(root, p):
             tf = _hhmm(time_s)
         return _cols((F_LBL, lbl, 12), (F_FUEL, f"{fuel:06d}", 6),
                      (F_TIME, tf, 5), (F_WLBL, wlbl, 5, ">"),
-                     (F_PLAN, "" if plan_w is None else f"{plan_w}", 6, ">"),
-                     (F_LIM,  "" if lim_w  is None else f"{lim_w}",  6, ">"))
+                     (F_PLAN, "" if plan_w is None else f"{plan_w:06d}" if isinstance(plan_w, int) else plan_w, 6, ">"),
+                     (F_LIM,  "" if lim_w  is None else f"{lim_w:06d}" if isinstance(lim_w, int) else lim_w,  6, ">"))
 
     L.append(_cols((F_FUEL, "FUEL", 6, ">"), (F_TIME, "TIME", 5),
                    (F_PLAN, "PLAN", 6, ">"), (F_LIM, "LIMIT", 6, ">")))
@@ -499,11 +524,11 @@ def _build_frontier_flight_plan_page(root, p):
     L.append(_fw("EXTRA",     extra_fuel,  None,     "TOW",  tow,   max_tow))
     L.append(_fw("TANKER",    tanker_fuel, None,     "BURN", enrt_burn))
     L.append(_fw("TAXI FUEL", taxi_fuel,   taxi_fmt, "LGW",  lgw,   max_ldw))
-    L.append(_fw("RAMP FUEL", plan_ramp,   None,     "---",  None))
+    L.append(_fw("RAMP FUEL", plan_ramp,   None,     "---",  "---", "---"))
     L.append("")
 
     # Fuel-remaining at destination
-    L.append(f"FUEL REMAINING AT DESTINATION {plan_ldg:06d} -INCL. PLANNED EXTRA-")
+    L.append(f"FUEL REMAINING AT DESTINATION {round(plan_ldg / 100):04d} -INCL. PLANNED EXTRA-")
     L.append("")
 
     # Burn-per-1000-lb
@@ -543,7 +568,7 @@ def _build_frontier_flight_plan_page(root, p):
         _orig_lon  = _sf(get_text("origin/pos_long", "0"))
         _lat_s = _dd_to_dmm(_orig_lat, is_lon=False)
         _lon_s = _dd_to_dmm(_orig_lon, is_lon=True)
-        L.append(f"APT ORG PT {_lat_s} /{_lon_s}  AVG WIND. {avg_wind_s}  AVG TEMP. {avg_temp_s}")
+        L.append(f"APT ORG PT {_lat_s} /{_lon_s} AVG W/COMP. {avg_comp_s} AVG TEMP. {avg_temp_s}")
     except Exception:
         L.append("")
     L.append("")
@@ -551,10 +576,11 @@ def _build_frontier_flight_plan_page(root, p):
     # ATC FPL block
     fpl_text = get_text("atc/flightplan_text", "")
     if fpl_text:
-        for _fl in fpl_text.splitlines():
-            _fl = _fl.strip()
-            if _fl:
-                L.append(_fl)
+        import re as _re
+        _flat = " ".join(fpl_text.split())
+        for _field in _re.split(r"\s+(?=-)", _flat):
+            _w = _tw.wrap(_field, width=63, subsequent_indent=" ", break_on_hyphens=False) or [_field]
+            L.extend(_w)
         L.append("")
 
     # ── Contingency alt-change FL comparison lines ────────────────────────────
@@ -590,17 +616,18 @@ def _build_frontier_flight_plan_page(root, p):
     # Line 1 (checkpoint line) and line 2 (leg-data line) share the same grid;
     # the three header lines are generated from these same constants so a column
     # can never be moved on one line without moving on the others.
-    N_CKPT, N_LAT, N_LON, N_TAS, N_BURN = 0, 8, 18, 28, 41
-    N_FREQ, N_FL, N_WIND, N_TEMP, N_MH  = 0, 8, 14, 21, 26
-    N_MC, N_ZND, N_GS, N_ZNT            = 30, 34, 38, 42
-    N_TIME, N_FRMG_P, N_FRMG_A          = 48, 54, 60
+    N_FREQ, N_FL, N_WIND, N_TEMP, N_MH  = 0, 8, 11, 18, 22
+    N_MC, N_ZND, N_GS, N_ZNT            = 26, 30, 34, 38
+    N_TIME, N_FRMG_P, N_FRMG_A          = 42, 48, 54
+    # Line 1: TAS sits over GS and the leg burn over FRMG, as on the dispatch OFP
+    N_CKPT, N_LAT, N_LON, N_TAS, N_BURN = 0, 8, 18, N_GS, N_FRMG_P
 
     # ── Navlog header ─────────────────────────────────────────────────────────
     L.append(_cols((N_FRMG_P, "PLAN"), (N_FRMG_A, "ACTUAL")))
     L.append(_cols((N_CKPT, "CKPT"), (N_LAT, "LAT"), (N_LON, "LONG"),
                    (N_TAS, "TAS"), (N_BURN, "BURN")))
     L.append(_cols((N_FREQ, "FREQ"), (N_FL, "FL"), (N_WIND, "WIND"),
-                   (N_TEMP, "TEMP"), (N_MH, "MH"), (N_MC, "MC"),
+                   (N_TEMP, "TEMP"), (N_MH + 1, "MH"), (N_MC, "MC"),
                    (N_ZND, "ZND"), (N_GS, "GS"), (N_ZNT, "ZNT"),
                    (N_TIME, "TIME"), (N_FRMG_P, "FRMG"), (N_FRMG_A, "FRMG")))
     L.append("")
@@ -626,7 +653,22 @@ def _build_frontier_flight_plan_page(root, p):
     # Cumulative time tracker
     cum_secs = 0
 
-    for idx, fix in enumerate(fixes):
+    # Origin row (the airport itself), then a rule, as on the dispatch OFP
+    _first = (fixes[0].findtext("ident") or "").strip().upper() if fixes else ""
+    if _first == origin.upper():
+        _o_lat, _o_lon, _skip = _fix_lat(fixes[0]), _fix_lon(fixes[0]), 1
+    else:
+        _o_lat = _dd_to_dmm(_sf(get_text("origin/pos_lat", "0")))
+        _o_lon = _dd_to_dmm(_sf(get_text("origin/pos_long", "0")), is_lon=True)
+        _skip = 0
+    _o_fob = _si(get_text("fuel/plan_takeoff", "0")) or plan_ramp
+    L.append(_cols((N_CKPT, origin, 6), (N_LAT, _o_lat, 9), (N_LON, _o_lon, 9),
+                   (N_ZND, "...", 3), (N_GS, "...", 3), (N_ZNT + 1, "ORIGIN", 6),
+                   (N_FRMG_P, f"{round(_o_fob / 100):05d}", 5), (N_FRMG_A, ".....", 5)))
+    L.append(" " * N_LAT + "-" * (N_FRMG_A + 5 - N_LAT))
+    L.append("")
+
+    for idx, fix in enumerate(fixes[_skip:], start=1):
         _ident   = (fix.findtext("ident") or "").strip().upper()
         _name    = (fix.findtext("name")  or "????").strip().upper()
         name_raw = _ident if _ident else _name
@@ -660,15 +702,14 @@ def _build_frontier_flight_plan_page(root, p):
 
         alt_raw = fix.findtext("altitude_feet", "")
         try:
-            alt_fl = f"FL{_si(alt_raw) // 100:03d}" if alt_raw else ""
+            alt_fl = f"{round(_si(alt_raw) / 1000):02d}" if alt_raw else ""
         except Exception:
             alt_fl = ""
-        # Climb/descent legs are flagged CL/DC but keep the altitude visible.
+        # Climb/descent legs show CL/DC in place of the level and the groundspeed.
         stage = (fix.findtext("stage", "") or "").upper()
-        if stage in ("CLB", "CLIMB", "C"):
-            alt_fl = f"CL{alt_fl[2:]}" if alt_fl else "CL"
-        elif stage in ("DSC", "DESCENT", "D"):
-            alt_fl = f"DC{alt_fl[2:]}" if alt_fl else "DC"
+        phase = "CL" if stage in ("CLB", "CLIMB", "C") else "DC" if stage in ("DSC", "DESCENT", "D") else ""
+        if phase:
+            alt_fl = phase
 
         wind_dir = _si(fix.findtext("wind_dir", "0"))
         wind_spd = _si(fix.findtext("wind_spd", "0"))
@@ -686,29 +727,25 @@ def _build_frontier_flight_plan_page(root, p):
         # ZND = zone (leg) distance, ZNT = zone (leg) TIME.  ZNT previously
         # repeated the distance, which made the two columns identical.
         dist = f"{_si(fix.findtext('distance',     '0')):03d}"
-        gs   = f"{_si(fix.findtext('groundspeed',  '0')):03d}"
-        znt  = _hhmm(leg_secs)
+        gs   = phase or f"{_si(fix.findtext('groundspeed',  '0')):03d}"
+        znt  = f"{round(leg_secs / 60):03d}"
 
         # Cumulative time display
         cum_min  = cum_secs // 60
         time_s   = f"{cum_min // 60:02d}.{cum_min % 60:02d}"
 
-        if idx == 0:
-            # Origin row — no leg data yet, only fuel on board
-            L.append(_cols((N_CKPT, name, 6), (N_LAT, lat_s, 9), (N_LON, lon_s, 9),
-                           (N_TAS, tas_s, 3, ">"), (N_BURN, "ORIGIN", 6),
-                           (N_FRMG_P, f"{frmg:05d}", 5)))
-            L.append(_cols((N_FREQ, freq_s, 6), (N_FL, alt_fl, 5)))
+        if False:
+            pass
         else:
             # Line 1: checkpoint, position, TAS, leg burn
             L.append(_cols((N_CKPT, name, 6), (N_LAT, lat_s, 9), (N_LON, lon_s, 9),
-                           (N_TAS, tas_s, 3, ">"), (N_BURN, f"{leg_burn:05d}", 5)))
+                           (N_TAS, tas_s, 3, ">"), (N_BURN, f"{round(leg_burn / 100):05d}", 5)))
             # Line 2: freq, FL, wind, temp, MH, MC, ZND, GS, ZNT, TIME, FRMG plan/actual
             L.append(_cols((N_FREQ, freq_s, 6), (N_FL, alt_fl, 5),
                            (N_WIND, wind_s, 6), (N_TEMP, oat_s, 3),
                            (N_MH, hdg, 3), (N_MC, mc, 3), (N_ZND, dist, 3),
-                           (N_GS, gs, 3), (N_ZNT, znt, 5), (N_TIME, time_s, 5),
-                           (N_FRMG_P, f"{frmg:05d}", 5), (N_FRMG_A, ".....", 5)))
+                           (N_GS, gs, 3), (N_ZNT, znt, 3), (N_TIME, time_s, 5),
+                           (N_FRMG_P, f"{round(frmg / 100):05d}", 5), (N_FRMG_A, ".....", 5)))
         L.append("")
 
     L.append("")
@@ -784,6 +821,17 @@ def _build_frontier_release_page(p):
         if r.upper().startswith(icao.upper()):
             r = r[len(icao):].lstrip("/").strip()
         return r or "---"
+
+    def _metar_qnh_temp(metar):
+        """(inHg string, temp string) from a METAR, or (None, None)."""
+        import re as _re
+        m = (metar or "").upper()
+        q = _re.search(r"\bA(\d{4})\b", m)
+        qh = _re.search(r"\bQ(\d{4})\b", m)
+        t = _re.search(r"\b(M?\d{2})/(M?\d{2})?\b", m)
+        qnh = f"{int(q.group(1)) / 100:.2f}" if q else (f"{int(qh.group(1)) / 33.8639:.2f}" if qh else None)
+        temp = _temp(t.group(1).replace("M", "-")) if t else None
+        return qnh, temp
 
     # ── Unpack ───────────────────────────────────────────────────────────────
     airline       = p["airline_display"]
@@ -862,15 +910,23 @@ def _build_frontier_release_page(p):
     # Normalise wind to 4-digit dir + 2-digit speed: "270/15" → "2715", "000/00" → "0000"
     try:
         _wdir, _wspd = dep_wind.split("/")
-        dep_wind_fmt = f"{int(_wdir):03d}{int(_wspd):02d}"
+        dep_wind_fmt = f"{int(_wdir):03d}{int(_wspd):02d}" if int(_wspd) else "0000"
     except Exception:
-        dep_wind_fmt = "00000"
+        dep_wind_fmt = "0000"
     dep_rwy    = _strip_icao(dep_rwy_raw, origin)
     arr_rwy    = _strip_icao(arr_rwy_raw, dest)
 
     # ── Arrival perf params ───────────────────────────────────────────────────
     arr_qnh_s  = _qnh(dest_qnh_raw)
     arr_temp_s = _temp(dest_temp_raw)
+
+    # No TLR conditions: take QNH/temp from the station METARs, as dispatch does
+    _oq, _ot = _metar_qnh_temp(p.get("orig_metar"))
+    if _oq and (not fi.get("qnh") or float(dep_qnh_s) < 20):
+        dep_qnh_s, dep_temp_s = _oq, _ot or dep_temp_s
+    _dq, _dt_ = _metar_qnh_temp(p.get("dest_metar"))
+    if _dq and str(dest_qnh_raw) in ("29.92", "", "None"):
+        arr_qnh_s, arr_temp_s = _dq, _dt_ or arr_temp_s
 
     # ── Alternate line ────────────────────────────────────────────────────────
     ac = (altn_icao or "").strip()
@@ -926,8 +982,8 @@ def _build_frontier_release_page(p):
     #   FUEL REMAINING AT DESTINATION 7.9 -INCL. PLANNED EXTRA
     L.append(f"FUEL {orig_iata:<3}  {ramp_k:<12}  SN {aircraft_reg}")
     L.append(f"BRAKE RLS {min_k}")
-    L.append(f"ENRT BURN {burn_k:<12}  SEATS- {seats}/{max_pax}")
-    L.append(f"TAXI BURN {taxi_k:<12}  CARGO- {cargo_lbs}")
+    L.append(f"ENRT BURN {burn_k:<12}  SEATS- {seats}")
+    L.append(f"TAXI BURN {int(float(taxi or 0)):>5}")
     L.append(f"FUEL REMAINING AT DESTINATION {ldg_k} -INCL. PLANNED EXTRA")
     L.append("")
 
@@ -980,8 +1036,8 @@ def _build_frontier_release_page(p):
     #   DESK D2              CAPTAIN .............................
     disp_name = str(dispatcher).strip() if dispatcher and str(dispatcher).strip() not in ("N/A", "", "0") else "DISPATCHER"
     L.append(f"{disp_name:<20} /RLSE TIME {rlse_time}")
-    L.append("")
     L.append(f"{'DESK D2':<20}  CAPTAIN .................................")
+    L.append(SEP)
     L.append(SEP)
     L.append("")
 
@@ -2272,6 +2328,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             "sched_out_ts":      get_text("times/sched_out", "0"),
             "dest_qnh":          _dest_qnh,
             "dest_temp":         _dest_temp,
+            "orig_metar":        get_text("weather/orig_metar", "") or get_text("origin/metar", ""),
+            "dest_metar":        get_text("weather/dest_metar", "") or get_text("destination/metar", ""),
         })
         # ── Frontier-style flight plan page (page 2, after dispatch release) ──
         _ffp_page = _build_frontier_flight_plan_page(root, {
