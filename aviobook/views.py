@@ -723,3 +723,34 @@ def flight_stations(ofp):
         if icao:
             out.append({"role": "ALTN", "icao": str(icao).upper()})
     return out
+
+
+def simbrief_prefill(rec, airport_icao, simbrief_user=""):
+    """What we already know about a leg, for SimBrief's dispatch page."""
+    import sys
+    rec = rec or {}
+    srv = sys.modules.get("server") or sys.modules.get("__main__")
+    decode = getattr(srv, "_fleet_type_icao", None) or (lambda c: (c or "").strip().upper())
+    orig = airport_icao(rec.get("origin") or "") or rec.get("origin") or ""
+    dest = airport_icao(rec.get("destination") or "") or rec.get("destination") or ""
+    iso = ""
+    try:
+        from datetime import datetime as _dt
+        iso = _dt.strptime(rec.get("dep_date") or "", "%m/%d/%y").strftime("%Y-%m-%d")
+    except ValueError:
+        pass
+    clock = rec.get("est_out") or rec.get("sched_out") or rec.get("pairing_sched_out") or ""
+    if len(clock) == 4 and clock.isdigit():
+        clock = clock[:2] + ":" + clock[2:]
+    number = str(rec.get("flight_number") or "")
+    airline = (rec.get("airline_icao") or "").strip().upper()
+    if airline and number.upper().startswith(airline):
+        number = number[len(airline):]
+    return {
+        "user": simbrief_user, "orig": orig, "dest": dest,
+        "type": decode(rec.get("fleet_type") or rec.get("equipment_type") or rec.get("pairing_fleet_type") or ""),
+        "route": " ".join(str(rec.get("route") or "").split()),
+        "airline": airline, "fltnum": number.split("-")[0], "date": iso, "time": clock[:5],
+        "reg": (rec.get("tail_number") or "").upper(),
+        "tz": _airport(orig).get("tz") or "",
+    }
