@@ -1,3 +1,11 @@
+## 2026-12-05 — Aviobook: Airports module, navlog waypoint tools, journey log, portrait tabs
+
+- Airports (bottom nav): flight-plan airports (DEP/DEST/ALTN with elevation, planned runway and VFR/MVFR/IFR/LIFR badge from the METAR) plus search over airportsdata. Detail shows ICAO - IATA, place, temperature/cloud/wind from the METAR, and INFO (local time with GMT offset, sunrise, sunset, curfew), WEATHER (METAR/TAF), NOTAMS (airport NOTAMs), ATC (planned runway, transition alt/level, ATIS). DOCS is greyed (no airport documents yet). New OFP loads keep per-airport weather/NOTAMs/ATIS (views.stations_from_xml); older OFPs fall back to the airport codes.
+- Navlog: long press opens Divert / Edit route / Direct to / Add note / Confirm waypoint. Swipe right adds up to three check dots (fourth clears); swipe left confirms. Notes, added waypoints, direct-to (skipped fixes dimmed) and divert (row appended, remaining fixes struck) are kept on the device per plan. Validation banners: USING CONT FUEL, EST LDG FUEL BELOW MIN DIVERSION FUEL AT DEST, EST LDG FUEL BELOW FRES FUEL, INSUFFICIENT FUEL, DELAY UPON LANDING EST hh:mm; estimated landing weight turns red above MLW.
+- Journey log (OFP rail, sample): navigation checks, rank IRS, altimeter check (flags >200 ft spread), compass check (deviation), two photo attachments, Clear and Final submit; kept on the device.
+- Portrait: the OFP side menu becomes a thin top tab bar; the airports list stacks above the detail.
+- Changed aviobook/__init__.py, views.py, templates (airports, ofp_journey new; shell, _ui, ofp_base, ofp_navlog), navlog-entry.js (v=5), avio.css (v=26); tests cover the new pages. Backup: .backups/20261205T0325Z.
+
 ## 2026-12-05 — Aviobook fuel and weights: roomier tables, MAX filled where SimBrief gives it
 
 - Fuel/Weights rows 38px with 15px values (were 23px/12px), wider gaps. MAX column: ZFW, TOW (structural max first), LGW, and FOB (max fuel capacity) from the flight plan; the local test plan had no max weights, which is why the column looked empty. Changed aviobook/views.py, avio.css (v=24). Backup: .backups/20261205T0315Z.

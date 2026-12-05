@@ -154,6 +154,9 @@ class AviobookWeb(unittest.TestCase):
             f'/avio/leg/{leg_id}/briefing/notams': ['NOTAM'],
             f'/avio/leg/{leg_id}/briefing/atc': ['ATC flight plan'],
             f'/avio/leg/{leg_id}/briefing/bookmarks': ['No bookmarks'],
+            f'/avio/leg/{leg_id}/airports': ['FLIGHT PLAN', 'KBNA', 'Local time'],
+            f'/avio/leg/{leg_id}/airports/KBNA/weather': ['METAR'],
+            f'/avio/leg/{leg_id}/journey': ['Altimeter check', 'Final<br>submit'],
             '/avio/pairings': ['PAIRINGS'],
             '/avio/': ['NO ACTIVE PAIRING', 'Load OFP'],
         }

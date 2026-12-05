@@ -577,3 +577,12 @@ input.jin{display:block}
 .jpic img{max-width:100%;max-height:320px}
 .jpic [hidden]{display:none}
 .jgrid>input.jin{width:auto;margin:8px 10px;min-height:42px}
+
+/* portrait: side menus turn into a thin top tab bar */
+@media (orientation:portrait){
+  .split:has(> .side){flex-direction:column}
+  .side{width:auto;flex-direction:row;border-bottom:1px solid var(--chrome)}
+  .side a{flex:1;padding:13px 6px 11px;border-left:0;border-bottom:3px solid transparent;font-size:12px;background:none}
+  .side a.on{background:none;border-bottom-color:var(--accent)}
+  .side a br{display:none}
+}
