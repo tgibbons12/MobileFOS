@@ -266,7 +266,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             if when:
                 label += " · " + when.strftime("%a %d %b").upper()
             rest = hhmm(day.get("hotel_rest"))
-            out.append({"label": label, "legs": legs, "report": hhmm(day.get("report")),
+            out.append({"label": label, "legs": legs, "report": hhmm(day.get("report")), "date": when,
                         "release": hhmm(day.get("release")),
                         "overnight": (legs[-1]["destination_iata"] or legs[-1]["destination"]) if legs and n < len(duty_days) - 1 else "",
                         "rest": rest})
@@ -313,10 +313,36 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         data = (flight.ofp if flight else None) or {}
         leg = _view(row, flight)
+        widgets = [w for w in (current_user.avio_widgets or []) if w in views.WIDGETS]
         return _screen("preflight", "flights", leg=leg, has_ofp=bool(data), brief_folder=_brief_folder(leg),
+                       duty=_duty_for(leg_id) if "duty" in widgets else None,
                        has_wx=True, has_notams=bool(data.get("notams_html")),
-                       widgets=[w for w in (current_user.avio_widgets or []) if w in views.WIDGETS],
-                       catalogue=views.WIDGETS)
+                       widgets=widgets, catalogue=views.WIDGETS)
+
+    def _duty_for(leg_id):
+        """Part 117 duty clock for the duty day holding this leg, or None."""
+        try:
+            active = current_user.active_seq
+            seq = next((item for item in sequences() if item.get("seq") == active), None) if active else None
+            if not seq:
+                return None
+            recs = sorted((r for r in archive_rows() if r.get("seq") == active), key=_leg_sort_key)
+            if not any(r.get("id") == leg_id for r in recs):
+                return None
+            rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
+            ofps = {f.leg_id: f for f in AvioFlight.query.filter(
+                AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None)).all()}
+            for d in _trip_days(seq, recs, rows, ofps):
+                if any(l.get("id") == leg_id for l in d["legs"]):
+                    first, last = d["legs"][0], d["legs"][-1]
+                    when = d.get("date")
+                    if when is None:
+                        when = datetime.strptime(first.get("dep_date") or "", "%m/%d/%y").date() if first.get("dep_date") else None
+                    return views.duty_clock(when, d.get("report"), first.get("origin_icao"), len(d["legs"]),
+                                            d.get("release"), last.get("destination_icao"))
+        except Exception:
+            logging.getLogger(__name__).exception("duty clock")
+        return None
 
     @bp.post("/widgets")
     def save_widgets():

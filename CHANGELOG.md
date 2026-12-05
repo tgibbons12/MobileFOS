@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio: Duty clock widget (Part 117 FDP)
+- Purpose: Toby asked for one surprise feature. New opt-in Preflight widget "Duty clock": report time of the leg's duty day, max FDP from 14 CFR 117 Table B (report hour x segments), FDP end (local + Z), scheduled release and margin, live remaining time. Tile itself shows the live remaining FDP (or time to report) and turns amber under one hour.
+- Files: aviobook/views.py (WIDGETS duty, fdp_limit, duty_clock), aviobook/__init__.py (_duty_for, day date in _trip_days), aviobook/templates/aviobook/preflight.html, aviobook/static/widgets.js (v=3), aviobook/static/avio.css (v=63), shell.html
+- Backup: .backups/20261205T1850Z
+- Validation: tests/test_aviobook_web.py; harness: KBNA report 06:45L, 3 seg -> 12:00 max, ends 18:45L/0045Z, release 2200Z, 2:45 margin.
+
 ## 2026-12-05 — Avio PDF: full markup bar
 - Purpose: Toby asked for a full markup tool. Bar at the bottom (in place of the page strip while marking up), modelled on iPad Markup: undo, redo, pen, smart highlighter, eraser, text, line, arrow, box, circle, three widths, six colours plus a custom colour picker, clear page. Undo history per open document; ink still saved per page on the device.
 - Files: aviobook/static/avio.js (v=21), aviobook/static/avio.css (v=61), aviobook/templates/aviobook/shell.html
