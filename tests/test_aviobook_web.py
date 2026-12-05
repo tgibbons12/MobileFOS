@@ -83,7 +83,7 @@ class AviobookWeb(unittest.TestCase):
 
     def test_open_cci_leg_in_aviobook(self):
         leg_id = self._leg('NJT101-1', 'KBNA', 'KCXO')
-        self.assertIn(f'href="/avio/leg/{leg_id}"', self.c.get('/avio/').get_data(as_text=True))
+        self.assertNotIn(f'href="/avio/leg/{leg_id}"', self.c.get('/avio/').get_data(as_text=True))
         with patch.object(render, 'fetch_xml_from_api', return_value=XML):
             r = self.post(f'/avio/leg/{leg_id}')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
@@ -156,7 +156,7 @@ class AviobookWeb(unittest.TestCase):
             f'/avio/leg/{leg_id}/briefing/atc': ['(FPL-'],
             f'/avio/leg/{leg_id}/briefing/bookmarks': ['No bookmarks'],
             '/avio/pairings': ['PAIRINGS'],
-            '/avio/': ['KBNA', 'Load OFP'],
+            '/avio/': ['NO ACTIVE PAIRING', 'Load OFP'],
         }
         for url, needles in pages.items():
             r = self.c.get(url)
@@ -208,6 +208,7 @@ class AviobookWeb(unittest.TestCase):
                    {'duty_day': 1, 'report': '0545', 'release': '1714', 'legs': [leg, dict(leg, flight_number='1288', origin='SFO', destination='SEA')]}]}
         with server.app.app_context():
             user = User.query.filter_by(username=self.name).one()
+            user.active_seq = seq["seq"]
             db.session.add(PbsImport(user_id=user.id, sequences=[seq]))
             db.session.add(Leg(user_id=user.id, flight_number='1514', dep_date='', data=dict(
                 server.DEFAULT_LEG, flight_number='1514', origin='PHX', destination='SFO', seq='4127',
@@ -219,6 +220,7 @@ class AviobookWeb(unittest.TestCase):
         self.assertEqual(page.count('>Build<'), 1)
         self.assertIn('OPEN', page)
         self.assertIn('[[1, 1]]', page)
+        self.assertIn('1514', self.c.get('/avio/').get_data(as_text=True))
 
 
 if __name__ == '__main__':

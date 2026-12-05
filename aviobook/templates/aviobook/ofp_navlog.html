@@ -1,31 +1,54 @@
 {% extends 'aviobook/ofp_base.html' %}
 {% block ofp %}
+{% set last = namespace(row=none, entry=none) %}
+{% for r in rows %}
+  {% set e = actuals.get(loop.index0|string, {}) %}
+  {% if e %}{% set last.row = r %}{% set last.entry = e %}{% endif %}
+{% endfor %}
 <div class="navsum">
-  <div><div class="lbl">All weights<br>in {{ leg.units }}</div></div>
+  <div><div class="lbl">Fuel units</div><div class="val">{{ leg.units }}</div></div>
   <div><div class="lbl">ETA</div><div class="val"><b>{{ leg.eta }}</b></div></div>
-  <div><div class="lbl">Est ldg fuel</div><div class="val"><b>{{ ldg_fuel }}</b></div></div>
-  <div><div class="lbl">Est ldg weight</div><div class="val"><b>{{ ldg_weight }}</b></div></div>
+  <div><div class="lbl">Planned ldg fuel</div><div class="val"><b>{{ ldg_fuel }}</b></div></div>
+  <div><div class="lbl">Last recorded fix</div><div class="val">{{ last.row.ident if last.row else '—' }}{% if last.entry and last.entry.utc %} · {{ last.entry.utc }}Z{% endif %}</div></div>
 </div>
 <table class="t">
-  <thead><tr><th>FIX</th><th>MORA</th><th>FL</th><th>ET</th><th>FOB</th><th></th></tr></thead>
+  <thead><tr><th>FIX</th><th>MORA</th><th>FL</th><th>ET / AT UTC</th><th>FOB PLAN / ACT</th><th></th></tr></thead>
   <tbody>
   {% for r in rows %}
   {% if r.fir %}<tr class="fir"><td colspan="6">{{ r.fir }}</td></tr>
   {% else %}
-  <tr class="fix" data-fix="{{ loop.index }}"><td>{{ r.ident }}</td><td>{{ r.mora }}</td><td>{{ r.fl }}</td><td>{{ r.et }}</td><td>{{ r.fob }}</td><td style="width:30px;color:var(--label)">&#9662;</td></tr>
-  <tr class="fixd" id="fix-{{ loop.index }}" hidden><td colspan="6"><div class="grid">
-    {% for k, v in r.detail if v %}<div><div class="lbl">{{ k }}</div><div class="val">{{ v }}</div></div>{% endfor %}
-  </div></td></tr>
+  {% set e = actuals.get(loop.index0|string, {}) %}
+  <tr class="fix" id="waypoint-{{ loop.index0 }}">
+    <td>{{ r.ident }}</td><td>{{ r.mora }}</td><td>{{ r.fl }}</td>
+    <td>{{ r.et }}{% if e.utc %}<span class="nav-actual">{{ e.utc }}Z</span>{% endif %}</td>
+    <td>{{ r.fob }}{% if e and e.fuel is not none %}
+      <span class="nav-actual">{{ '{:,}'.format(e.fuel) }}{% if r.fob %}
+        {% set delta = e.fuel - (r.fob|replace(',', '')|int) %} ({{ '%+d'|format(delta) }}){% endif %}</span>
+    {% endif %}</td>
+    <td><button class="btn fix-entry" type="button" data-fix="{{ loop.index0 }}" data-ident="{{ r.ident }}"
+      data-fuel="{{ e.fuel if e and e.fuel is not none else '' }}" data-utc="{{ e.utc or '' }}"
+      data-et="{{ r.et }}" data-planned-fuel="{{ r.fob }}" data-details='{{ r.detail|tojson }}'
+      data-url="{{ url_for('aviobook.save_navlog_fix', leg_id=leg.id, fix_index=loop.index0) }}"
+      aria-label="Enter actuals for {{ r.ident }}">{{ 'Edit' if e else 'Enter' }}</button></td>
+  </tr>
   {% endif %}
-  {% endfor %}
+  {% else %}<tr><td colspan="6">No fixes in this flight plan.</td></tr>{% endfor %}
   </tbody>
 </table>
+<dialog class="fix-dialog" id="fix-dialog" aria-labelledby="fix-title" data-flight-id="{{ flight_id }}" data-plan="{{ plan_key }}">
+  <h2 id="fix-title">Fix entry</h2>
+  <p id="fix-planned"></p>
+  <form id="fix-form">
+    <div class="grid">
+      <label>Actual crossing time (UTC)<input type="time" id="fix-utc"></label>
+      <label>Actual fuel on board ({{ leg.units }})<input type="number" min="0" max="9999999" step="1" id="fix-fuel"></label>
+    </div>
+    <details><summary>Planned fix details</summary><dl class="grid" id="fix-details"></dl></details>
+    <p class="msg" id="fix-status" role="status"></p>
+    <div class="row"><button class="btn pri" type="submit">Save entry</button><button class="btn" type="button" id="fix-clear">Clear entry</button><button class="btn" type="button" id="fix-cancel">Cancel</button></div>
+  </form>
+</dialog>
 {% endblock %}
 {% block script %}
-<script>
-document.addEventListener('click', function (e) {
-  var r = e.target.closest('tr.fix'); if (!r) return;
-  var d = document.getElementById('fix-' + r.dataset.fix); d.hidden = !d.hidden;
-});
-</script>
+<script src="{{ url_for('aviobook.static', filename='navlog-entry.js') }}" defer></script>
 {% endblock %}

@@ -5,6 +5,7 @@
 <div class="split">
   <aside class="plist">
     <h3>PAIRINGS</h3>
+    <a class="pr" href="{{ url_for('aviobook.pairing_library') }}">Browse full pairing library</a>
     <div class="grp">MY PAIRINGS</div>
     {% for s in sequences %}
     <a class="pr{{ ' on' if seq and s.seq == seq.seq }}" href="{{ url_for('aviobook.pairings', seq=s.seq) }}">
@@ -45,6 +46,8 @@
       <div class="msg"></div>
     </div>
     <div class="pfoot">
+      {% if not current_user.active_seq %}<button class="btn" type="button" data-post="{{ url_for('pick_up_sequence', seq_number=seq.seq) }}" data-then="{{ url_for('aviobook.index') }}">Pick up pairing</button>
+      {% elif current_user.active_seq == seq.seq %}<button class="btn" type="button" data-post="{{ url_for('close_sequence', seq_number=seq.seq) }}">Close active pairing</button>{% endif %}
       <button class="btn pri" type="button" id="build-all" data-seq="{{ seq.seq }}">Generate flights</button>
     </div>
     {% else %}

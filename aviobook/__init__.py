@@ -6,6 +6,7 @@ repo), carried over unchanged apart from where it is served from.
 """
 import importlib
 import logging
+import re
 from datetime import datetime, timezone
 
 import base64
@@ -71,6 +72,7 @@ def _home_button(html, href):
         '<span class="lbl">Home</span></a>'
     )
     html = html.replace("href='/manifest.json'", "href='/avio/manifest.json'", 1)
+    html = html.replace("black-translucent", "default")
     # The renderer's back chevron points at the Avio launcher, which was "/"
     # on its own server; here "/" is MobileCCI.
     html = html.replace("<a href='/' ", f"<a href='{href}' ")
@@ -206,11 +208,16 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flights = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=None)
                    .order_by(AvioFlight.created_at.desc()).all())
         rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
-        recs = sorted((r for r in archive_rows() if not r.get("completed_flight")), key=_leg_sort_key)
+        active = current_user.active_seq
+        seq = next((item for item in sequences() if item.get("seq") == active), None) if active else None
+        recs = sorted(
+            (r for r in archive_rows() if seq and r.get("seq") == active),
+            key=_leg_sort_key,
+        )
         ofps = {f.leg_id: f for f in AvioFlight.query.filter(
             AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None)).all()}
         days, prev = [], None
-        for rec in recs[:40]:
+        for rec in recs:
             leg = _view(rows[rec["id"]], ofps.get(rec["id"]))
             if prev and prev["seq"] and prev["seq"] == leg["seq"] and prev["dep_date"] == leg["dep_date"]:
                 a, b = _minutes(prev["eta"] or prev["sta"]), _minutes(leg["etd"] or leg["std"])
@@ -225,14 +232,13 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                 days.append((label, []))
             days[-1][1].append(leg)
             prev = leg
-        current = rows.get(current_user.current_leg_id)
-        header = _view(current, ofps.get(current.id)) if current else None
-        trip = None
-        if header and header["seq"]:
-            seq = next((s for s in sequences() if s.get("seq") == header["seq"]), None)
-            summary = summarize(seq) if seq else {}
-            trip = {"seq": header["seq"], "base": (current.data or {}).get("base") or summary.get("origin") or "",
-                    "report": summary.get("report") or ""}
+        active_ids = {rec["id"] for rec in recs}
+        current = rows.get(current_user.current_leg_id) if current_user.current_leg_id in active_ids else None
+        header = _view(current, ofps.get(current.id)) if current else next(
+            (leg for _, legs in days for leg in legs), None
+        )
+        summary = summarize(seq) if seq else {}
+        trip = {"seq": active, "base": summary.get("origin") or "", "report": summary.get("report") or ""} if seq else None
         return _screen("flights", "flights", leg=header, days=days, trip=trip,
                        current_leg=current_user.current_leg_id, flights=flights,
                        current_flight_id=_current_flight_id(),
@@ -270,8 +276,40 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         data = (flight.ofp if flight else None) or {}
         return _ofp_screen(leg_id, "navlog", "ofp_navlog", rows=views.navlog_rows(data),
+                           plan_key=views.navlog_plan_key(data), actuals=data.get("navlog_actuals") or {},
                            ldg_fuel=views.fmt_num((data.get("fuel") or {}).get("plan_landing")),
                            ldg_weight=views.fmt_num((data.get("weights") or {}).get("landing")))
+
+    @bp.post("/leg/<int:leg_id>/navlog/<int:fix_index>")
+    def save_navlog_fix(leg_id, fix_index):
+        _leg_row(leg_id)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or type(body.get("flight_id")) is not int:
+            return jsonify(error="Reload the navlog and try again."), 400
+        flight = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=leg_id)
+                  .order_by(AvioFlight.opened_at.desc()).with_for_update().first())
+        if not flight or flight.id != body["flight_id"]:
+            return jsonify(error="The OFP changed. Reload the navlog before editing."), 409
+        data = dict(flight.ofp or {})
+        rows = views.navlog_rows(data)
+        if not 0 <= fix_index < len(rows) or rows[fix_index].get("fir"):
+            abort(404)
+        if body.get("plan") != views.navlog_plan_key(data):
+            return jsonify(error="The OFP changed. Reload the navlog before editing."), 409
+        fuel, utc = body.get("fuel"), body.get("utc")
+        if fuel is not None and (type(fuel) is not int or not 0 <= fuel <= 9999999):
+            return jsonify(error="Enter fuel as a whole number in the displayed units."), 400
+        if not isinstance(utc, str) or (utc and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", utc)):
+            return jsonify(error="Enter the actual crossing time in UTC."), 400
+        entries = dict(data.get("navlog_actuals") or {})
+        key = str(fix_index)
+        if fuel is None and not utc:
+            entries.pop(key, None)
+        else:
+            entries[key] = {"fuel": fuel, "utc": utc}
+        flight.ofp = {**data, "navlog_actuals": entries}
+        db.session.commit()
+        return jsonify(ok=True)
 
     @bp.route("/leg/<int:leg_id>/packet")
     @bp.route("/leg/<int:leg_id>/packet/<doc>")
@@ -339,6 +377,29 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
                        sequences=listed, seq=seq, summary=summarize(seq) if seq else {},
                        built=built, todo=todo)
 
+    @bp.get("/pairings/library")
+    def pairing_library():
+        packs = app.view_functions["list_packs"]().get_json()
+        chosen = next((p for p in packs if [p["opr"], p["base"], p["fleet"]] ==
+                       [request.args.get("opr"), request.args.get("base"), request.args.get("fleet")]), None)
+        if not chosen and packs:
+            chosen = packs[0]
+        matches, trip = [], None
+        if chosen:
+            key = {k: chosen[k] for k in ("opr", "base", "fleet")}
+            result = app.view_functions["list_pack_sequences"](**key)
+            matches = result.get_json() if not isinstance(result, tuple) else []
+            seq_number = request.args.get("seq")
+            if seq_number and any(str(item["seq"]) == seq_number for item in matches):
+                result = app.view_functions["get_pack_sequence"](**key, seq_number=seq_number)
+                if not isinstance(result, tuple):
+                    trip = result.get_json()
+        page = max(1, request.args.get("page", default=1, type=int))
+        page = min(page, max(1, (len(matches) + 49) // 50))
+        return _screen("pairing_library", "pairings", packs=packs, selected=chosen,
+                       matches=matches[(page - 1) * 50:page * 50], total=len(matches),
+                       page=page, trip=trip, saved_sequences={seq.get('seq') for seq in sequences()})
+
     @bp.route("/ofp")
     def current_ofp():
         fid = _current_flight_id()
@@ -393,10 +454,14 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
         # Reloading the same OFP refreshes it in place rather than stacking duplicates.
         f = AvioFlight.query.filter_by(user_id=current_user.id, orig=orig, dest=dest,
-                                       flight_no=flt, sched_time=sched_time).first()
+                                       flight_no=flt, sched_time=sched_time, sched_date=sched_date,
+                                       leg_id=leg_id).with_for_update().first()
         now = datetime.now(timezone.utc)
         if f:
             f.html = html
+            prior = f.ofp or {}
+            if prior.get("navlog_actuals") and views.navlog_plan_key(prior) == views.navlog_plan_key(data):
+                data = {**data, "navlog_actuals": prior["navlog_actuals"]}
             f.ofp = data
             f.opened_at = now
             if leg_id:

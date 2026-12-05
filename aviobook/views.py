@@ -182,6 +182,15 @@ def weight_rows(ofp):
     return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
 
 
+def navlog_plan_key(ofp):
+    """Identify the ordered fixes and calculations that the actuals describe."""
+    import hashlib
+    import json
+    fixes = ofp.get("fixes") or (ofp.get("navlog") or {}).get("fixes") or []
+    payload = json.dumps(fixes, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def navlog_rows(ofp):
     if ofp.get("fixes"):
         return _full_navlog(ofp["fixes"])

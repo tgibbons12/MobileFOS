@@ -3,10 +3,8 @@
 {% block title %}Aviobook · Flights{% endblock %}
 {% block body %}
 <main class="main" data-msg-scope>
-  {% if trip %}
-  <div class="trip">{{ ui.ic('clock') }}<span class="grow">SEQ {{ trip.seq }}{% if trip.base %} · {{ trip.base }}{% endif %}{% if trip.report %} · REPORT {{ trip.report }}{% endif %}</span>
-    <a href="{{ url_for('aviobook.pairings') }}">+ ADD PAIRING</a></div>
-  {% endif %}
+  <div class="trip">{{ ui.ic('clock') }}<span class="grow">{% if trip %}SEQ {{ trip.seq }}{% if trip.base %} · {{ trip.base }}{% endif %}{% if trip.report %} · REPORT {{ trip.report }}{% endif %}{% else %}NO ACTIVE PAIRING{% endif %}</span>
+    <a href="{{ url_for('aviobook.pairing_library') }}">+ ADD PAIRING</a></div>
   {% for day, rows in days %}
   <div class="day">{{ day }}</div>
   {% for leg in rows %}
@@ -35,9 +33,10 @@
   {% endfor %}
   {% endfor %}
   {% if not days %}
-  <div class="empty">No flights. Build them from a pairing in <a href="{{ url_for('aviobook.pairings') }}">Pairings</a>, or load a SimBrief OFP below.</div>
+  <div class="empty">{% if trip %}No flights built for this pairing. <a href="{{ url_for('aviobook.pairings', seq=trip.seq) }}">Open pairing</a>.{% else %}<a href="{{ url_for('aviobook.pairings') }}">Pick up a pairing</a> to show its flights here.{% endif %}</div>
   {% endif %}
 
+  <details class="standalone-ofps"><summary>Standalone SimBrief OFPs</summary>
   {% if flights %}
   <div class="day">SIMBRIEF OFPS</div>
   {% for f in flights %}
@@ -57,6 +56,7 @@
     <button class="btn" id="go" type="button" onclick="loadOfp()">Load OFP</button>
   </div>
   <div class="msg" id="hint"></div>
+  </details>
 </main>
 {% endblock %}
 {% block script %}
