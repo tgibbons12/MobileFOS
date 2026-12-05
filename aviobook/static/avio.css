@@ -258,14 +258,19 @@ table.t tr.key td:last-child{box-shadow:inset -1px 1px 0 var(--text),inset 0 -1p
 .fix-info-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px 16px;margin:0;padding:7px 12px}
 .fix-info-grid dt,.fix-fields small{color:var(--label);font-size:11px}
 .fix-info-grid dd{margin:2px 0 0;overflow-wrap:anywhere}
-.fix-dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(100%,390px);height:100%;
-  max-height:none;box-sizing:border-box;overflow:auto;background:var(--bar);color:var(--text);
-  border:0;border-left:1px solid var(--row);padding:22px}
+.fix-dialog{position:fixed;inset:0;margin:auto;width:min(calc(100% - 24px),560px);
+  max-height:calc(100dvh - 24px);overflow:auto;background:var(--bar);color:var(--text);
+  border:1px solid var(--row);border-radius:12px;padding:22px;
+  box-shadow:0 12px 40px rgba(0,0,0,.4)}
 .fix-dialog::backdrop{background:rgba(0,0,0,.56)}
 .fix-dialog h2{margin:0 0 18px}
 .fix-dialog label{display:grid;gap:4px}
 .fix-dialog label[hidden]{display:none}
 .fix-fields{display:grid;gap:13px}
+@media(min-width:560px){
+  .fix-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .fix-fields #fix-next-field{grid-column:1/-1}
+}
 .fix-fields input{width:100%;min-height:42px;padding:8px;font:inherit;background:var(--chrome);
   border:1px solid var(--label);border-radius:4px;color:var(--text);color-scheme:dark}
 .fix-dialog .row{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
