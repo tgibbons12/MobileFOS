@@ -233,14 +233,26 @@ table.t tr.key td:last-child{box-shadow:inset -1px 1px 0 var(--text),inset 0 -1p
 .navlog-table thead tr:first-child th{font-size:12px;color:var(--accent)}
 .navlog-table th[scope=colgroup]{text-align:center}
 .navlog-table th:first-child,.navlog-table th[scope=row]{text-align:left}
-.navlog-fix{background:var(--panel);scroll-margin-top:8px}
+.navlog-fix{background:var(--panel);scroll-margin-top:8px;cursor:pointer}
+.navlog-fix>td,.navlog-fix>th{touch-action:pan-y pinch-zoom}
 .navlog-fix:target,.navlog-fix:focus-within{background:var(--row)}
 .navlog-fix th,.navlog-fix td{font-size:13px}
 .navlog-fix td:nth-child(2),.navlog-fix td:nth-child(5),.navlog-fix td:nth-child(8){border-left:1px solid var(--page)}
 .fix-expand{background:none;border:0;color:inherit;font:inherit;padding:8px 4px;cursor:pointer}
 .fix-chevron{display:inline-block;margin-right:5px;color:var(--accent);font-size:19px;line-height:13px}
 .fix-expand[aria-expanded=true] .fix-chevron{transform:rotate(90deg)}
-.fix-entry{min-height:34px}
+.navlog-table .navlog-action,.navlog-action-heading{padding:0;width:40px}
+.navlog-sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.fix-entry{display:grid;place-items:center;width:100%;min-width:36px;min-height:44px;
+  background:transparent;border:0;border-right:3px solid var(--accent);color:var(--label);cursor:pointer}
+.fix-entry:hover,.fix-entry:focus-visible,.is-swiping .fix-entry{color:var(--accent);background:var(--chrome)}
+.is-swiping .fix-entry{box-shadow:inset 3px 0 0 var(--accent)}
+.navlog-ahead{color:#83e1ae}.navlog-behind{color:#ffb49f}
+@media(max-width:940px){
+  .navlog-table{min-width:565px}
+  .navlog-table th,.navlog-table td{padding-inline:5px}
+  .navlog-table .navlog-action{padding:0}
+}
 .fix-reading-type{display:block;color:var(--label);font-size:10px}
 .navlog-detail td{background:var(--bar);text-align:left;white-space:normal}
 .fix-info-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px 16px;margin:0;padding:7px 12px}
