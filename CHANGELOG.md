@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio PDF scrubber: smaller, cyan current page
+- Purpose: Toby: the page scrubber took too much of the page and the current-page outline should be cyan. Strip about 40% smaller (thumbnails 22x30, current 44 tall), outline cyan #7bdaff, bubble smaller; pages fit the extra height.
+- Files: aviobook/static/avio.css (v=60), aviobook/static/avio.js (v=20), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1837Z
+- Validation: harness scrub to 24 of 39 screenshot.
+
 ## 2026-12-05 — Avio PDF viewer: iPad-style scrubber, markup tools
 - Purpose: Toby showed the iPad's own PDF scrubber and asked for a better pen: smart highlighter, colour selector, eraser. The page bar is a floating dark pill of small thumbnails sampled across the document, the current page raised and outlined, with an "n of N" bubble while dragging. The pen button opens a tools pill: Pen (red, blue, black, green), Highlight (yellow, green, pink, blue; snaps to the text line under the stroke using the PDF's text positions, or to a straight bar on scanned pages when the stroke is level), Eraser. Tool and colours are remembered on the device.
 - Files: aviobook/static/avio.js (v=15), aviobook/static/avio.css (v=52), aviobook/templates/aviobook/shell.html

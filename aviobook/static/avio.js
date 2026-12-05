@@ -198,7 +198,7 @@ window.toggleNotamSub = function (id) {
     var h = document.querySelector('.hdr');
     win.style.top = isFs() ? '0' : (h ? h.getBoundingClientRect().bottom : 0) + 'px';
   }
-  function fitScale(v1) { return Math.min((body.clientWidth - 32) / v1.width, (body.clientHeight - 124) / v1.height); }
+  function fitScale(v1) { return Math.min((body.clientWidth - 32) / v1.width, (body.clientHeight - 88) / v1.height); }
   function pageInto(n, z) {
     var slide = body.children[n - 1], my = gen;
     if (!doc || !slide) return Promise.resolve();
@@ -236,7 +236,7 @@ window.toggleNotamSub = function (id) {
   var MAX_T = 22, slots = [];
   function slotFor(n) { var best = 0; slots.forEach(function (p, i) { if (Math.abs(p - n) < Math.abs(slots[best] - n)) best = i; }); return best; }
   function thumbs() {
-    var my = gen, k = Math.max(1, Math.min(total, MAX_T, Math.floor((body.clientWidth - 120) / 42)));
+    var my = gen, k = Math.max(1, Math.min(total, MAX_T, Math.floor((body.clientWidth - 80) / 25)));
     slots = [];
     for (var i = 0; i < k; i++) slots.push(k === 1 ? 1 : Math.round(1 + i * (total - 1) / (k - 1)));
     var lane = document.createElement('div'); lane.className = 'lane'; strip.appendChild(lane);
@@ -247,7 +247,7 @@ window.toggleNotamSub = function (id) {
     (function t(i) {
       if (my !== gen || i >= slots.length) return;
       doc.getPage(slots[i]).then(function (pg) {
-        var c = lane.children[i], v1 = pg.getViewport({scale: 1}), vp = pg.getViewport({scale: 64 / v1.height});
+        var c = lane.children[i], v1 = pg.getViewport({scale: 1}), vp = pg.getViewport({scale: 40 / v1.height});
         c.width = vp.width; c.height = vp.height;
         pg.render({canvasContext: c.getContext('2d'), viewport: vp}).promise.then(function () { t(i + 1); });
       });
