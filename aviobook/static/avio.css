@@ -470,3 +470,4 @@ body.pw-lock .main{overflow:hidden}
 .pw-bar{position:relative}
 .pw-title{position:absolute;left:50%;transform:translateX(-50%);max-width:34%;text-align:center;padding:0;pointer-events:none}
 [data-pw-pen]{margin-left:auto}
+.hdr .info{display:grid;justify-content:center;align-content:center}

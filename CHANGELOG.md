@@ -1,3 +1,7 @@
+## 2026-12-05 — Aviobook header: flight info centred
+
+- The flight info block (flight, tail, route, times) sits centred in the header; its two lines stay left-aligned with each other. Changed avio.css, shell.html (css v=22).
+
 ## 2026-12-05 — Aviobook viewer: title centred in the bar
 
 - Document title sits centred in the viewer bar (per device photo). Changed avio.css, shell.html (css v=21).
