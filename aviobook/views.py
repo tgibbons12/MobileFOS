@@ -918,6 +918,11 @@ def with_live_wx(stations):
 
 # Optional Preflight widgets behind the + tile: key -> (label, icon). "{o}"/"{d}" = origin/destination ICAO.
 WIDGETS = {
+    "brief": ("Briefing<br>cards", "briefing"),
+    "wx_o": ("{o}<br>weather", "atis"),
+    "tod": ("Takeoff<br>data", "scale"),
+    "ofp": ("OFP", "ofp"),
+    "oooi": ("OOOI<br>times", "clock"),
     "calc": ("Calculator", "calc"),
     "datis_o": ("{o}<br>D-ATIS", "atis"),
     "datis_d": ("{d}<br>D-ATIS", "atis"),
@@ -929,6 +934,18 @@ WIDGETS = {
     "airport_d": ("{d}<br>airport", "pin"),
     "duty": ("Duty<br>clock", "clock"),
 }
+
+# Tiles every pilot starts with; saved lists carry "_v2" once they include these.
+DEFAULT_WIDGETS = ["brief", "wx_o", "tod", "ofp", "oooi"]
+
+
+def pilot_widgets(saved):
+    """The pilot's Preflight tiles in order; lists saved before the defaults became removable get them prepended."""
+    saved = list(saved or [])
+    if "_v2" not in saved:
+        saved = DEFAULT_WIDGETS + [k for k in saved if k not in DEFAULT_WIDGETS]
+    return [k for k in saved if k in WIDGETS]
+
 
 # 14 CFR 117 Table B: max flight duty period (hours) by scheduled report hour
 # (acclimated, local) and number of flight segments 1..7+.

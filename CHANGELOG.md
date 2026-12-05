@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio: every Preflight tile is a removable widget
+- Purpose: Toby couldn't delete all widgets: Briefing cards, origin weather, Takeoff data, OFP and OOOI were fixed tiles. They are now widgets (default set for every pilot), so any tile can be removed, re-added or reordered, down to none. Saved lists get a "_v2" marker; older lists get the defaults put in front once.
+- Files: aviobook/views.py (WIDGETS, DEFAULT_WIDGETS, pilot_widgets), aviobook/__init__.py, aviobook/templates/aviobook/preflight.html
+- Backup: .backups/20261205T1858Z
+- Validation: tests/test_aviobook_web.py; harness: defaults shown, remove all -> only +, re-add OFP + Duty clock.
+
 ## 2026-12-05 — Avio: Duty clock widget (Part 117 FDP)
 - Purpose: Toby asked for one surprise feature. New opt-in Preflight widget "Duty clock": report time of the leg's duty day, max FDP from 14 CFR 117 Table B (report hour x segments), FDP end (local + Z), scheduled release and margin, live remaining time. Tile itself shows the live remaining FDP (or time to report) and turns amber under one hour.
 - Files: aviobook/views.py (WIDGETS duty, fdp_limit, duty_clock), aviobook/__init__.py (_duty_for, day date in _trip_days), aviobook/templates/aviobook/preflight.html, aviobook/static/widgets.js (v=3), aviobook/static/avio.css (v=63), shell.html
