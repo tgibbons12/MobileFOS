@@ -49,6 +49,9 @@ class User(UserMixin, db.Model):
     # {"id","name","opr","base","fleet","properties":{...}} — see
     # _layer_matches() in server.py for what "properties" supports.
     bid_layers = db.Column(db.JSON, default=list)
+    # Optional Aviobook Preflight widgets this pilot added with the + tile,
+    # in order, e.g. ["calc", "datis_o"]. See aviobook.views.WIDGETS.
+    avio_widgets = db.Column(db.JSON, default=list)
     # IANA timezone name (e.g. "America/Phoenix") — controls what clock
     # face MOT is displayed in; blank means "show it as computed" (the
     # bid pack's own local time, no conversion).

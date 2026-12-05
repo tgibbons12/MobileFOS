@@ -891,3 +891,42 @@ def with_live_wx(stations):
             s["wx_live"] = True
         out.append(s)
     return out
+
+
+# Optional Preflight widgets behind the + tile: key -> (label, icon). "{o}"/"{d}" = origin/destination ICAO.
+WIDGETS = {
+    "calc": ("Calculator", "calc"),
+    "datis_o": ("{o}<br>D-ATIS", "atis"),
+    "datis_d": ("{d}<br>D-ATIS", "atis"),
+    "wx_d": ("{d}<br>weather", "atis"),
+    "conv": ("Unit<br>converter", "conv"),
+    "xwind": ("Crosswind", "wind"),
+    "wb": ("Weight &amp;<br>balance", "scale"),
+    "navlog": ("Navlog", "route"),
+    "airport_d": ("{d}<br>airport", "pin"),
+}
+
+_DATIS_CACHE = {}
+_DATIS_URL = "https://datis.clowd.io/api/{icao}"
+
+
+def datis(icao, timeout=4):
+    """Digital ATIS for a US airport from datis.clowd.io, cached 2 min: [{'type','code','text'}]. Empty on failure."""
+    import time
+    import requests
+    icao = (icao or "").upper()
+    hit = _DATIS_CACHE.get(icao)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    try:
+        r = requests.get(_DATIS_URL.format(icao=icao), timeout=timeout, headers={"User-Agent": "aviobook-efb"})
+        r.raise_for_status()
+        rows = r.json()
+    except Exception:
+        return []
+    if not isinstance(rows, list):
+        return []
+    out = [{"type": (x.get("type") or "combined").upper(), "code": x.get("code") or "", "text": x.get("datis") or ""}
+           for x in rows if isinstance(x, dict) and x.get("datis")]
+    _DATIS_CACHE[icao] = (time.time(), out)
+    return out

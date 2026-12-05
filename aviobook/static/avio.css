@@ -732,7 +732,30 @@ b,strong,th{font-weight:600}
 .strip.trio>.ontime.done{color:var(--label)}
 @media (orientation:landscape){.main.pf>.tiles{grid-auto-rows:80px;gap:6px}}
 @media (orientation:landscape){
-  .main.pf .strip.trio .in.wide{padding:8px 22px 2px}
+  .main.pf .strip.trio .in.wide{padding:8px 22px 14px}
   .main.pf .strip.trio .in.wide .c{font-size:24px}
   .main.pf .strip.trio .in.wide .ends{margin-bottom:-80px}
 }
+@media (orientation:landscape){.main.pf{padding-bottom:8px}.main.pf>section[data-phase]>.check:last-child{margin-bottom:0}}
+
+/* Preflight widgets */
+button.tile{font:inherit;color:inherit;cursor:pointer;text-transform:uppercase}
+.tiles .tile.add{border:1px dashed var(--accent);background:none;color:var(--accent)}
+.wpick{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px}
+.wpick label{display:flex!important;align-items:center;gap:10px;background:var(--row);border-radius:5px;padding:10px 12px;font-size:13px;font-weight:600;text-transform:uppercase;cursor:pointer}
+.wpick input{width:18px!important;height:18px!important;accent-color:var(--accent);margin:0}
+.wpick svg.i{width:20px;height:20px;flex:none}
+.calc{padding:12px}
+.calc output{display:block;text-align:right;font-size:40px;font-weight:300;padding:8px 6px 12px;font-variant-numeric:tabular-nums;overflow:hidden}
+.calc-keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.calc-keys button{height:54px;border:0;border-radius:6px;background:var(--row);color:var(--text);font:inherit;font-size:22px;cursor:pointer}
+.calc-keys button.op{background:var(--accent);color:var(--chrome)}
+.conv .crow{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:10px}
+.xw-out{padding:12px 16px;font-size:16px;font-weight:600;display:grid;gap:8px}
+.xw-out .lbl{display:inline-block;width:70px;color:var(--label);font-size:11px}
+.datis{padding:8px 14px;max-height:60vh;overflow:auto}
+.datis .ai p{margin:4px 0 14px;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.5;white-space:pre-wrap}
+#w-add{width:min(calc(100% - 24px),560px)}
+.wpick label{justify-content:flex-start;text-align:left;line-height:1.25}
+#w-calc{width:min(calc(100% - 24px),340px)}
+@media (orientation:portrait){.main.pf>.tiles{flex-wrap:wrap}.main.pf>.tiles .tile{flex:0 0 calc((100% - 40px) / 5);max-width:none}}

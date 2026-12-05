@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio Preflight + widgets, header room, no dead space
+- Purpose: Toby asked for optional widgets behind a + tile, saved to the pilot's profile. + opens a picker: calculator, origin/destination D-ATIS (datis.clowd.io, 2 min cache), destination weather, unit converter (kg/lb, L/USG, C/F, hPa/inHg, m/ft, km/nm), crosswind, W&B, navlog, destination airport. Chosen widgets follow the default tiles, + sits in the next slot. Also: times no longer clip the bottom of the header boxes, less empty space under the checklist, portrait tiles wrap five to a row.
+- Files: models.py (users.avio_widgets), server.py (migration), aviobook/__init__.py (/avio/widgets, /avio/datis/<icao>), aviobook/views.py (WIDGETS, datis), aviobook/templates/aviobook/{preflight,_ui,shell}.html, aviobook/static/{avio.css v=42, widgets.js (new)}
+- Backup: .backups/20261205T0925Z
+- Validation: tests/test_aviobook_web.py; Playwright: picker saves and reloads with tiles, calculator 12x3=36, crosswind 27/300@20 = 10 kt from R, head 17; kg->lb. D-ATIS not reachable from the build container (shows "No D-ATIS" there).
+
 ## 2026-12-05 — Avio Preflight tiles left, UTC/LT toggle, STD countdown, shorter header
 - Purpose: Toby's feedback on landscape Preflight. Tiles sit in a two-wide column at left with the checklist beside it; the three-box header is shorter (flatter swoop, tighter padding). UTC | LT pill on Preflight and Briefing swaps every leg time (header, swoop, Briefing ATC time), choice kept per device. Preflight gets the status pill in Briefing's spot: countdown to STD, +HH:MM past STD until OUT is recorded, then the usual ON TIME/DELAYED/ARRIVED.
 - Files: aviobook/views.py (dual_times, _tz, leg.tz), aviobook/templates/aviobook/{_ui,preflight,briefing,shell}.html, aviobook/static/avio.css (v=41), aviobook/static/avio.js (v=8)
