@@ -218,6 +218,13 @@ window.toggleNotamSub = function (id) {
                         transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null}).promise.then(function () {
         if (my !== gen) return;
         slide.innerHTML = ''; slide.appendChild(w); loadInk(ink, current, n);
+        // Text line boxes (ink-canvas pixels) for the smart highlighter; scanned pages have none.
+        pg.getTextContent().then(function (tc) {
+          w._text = tc.items.filter(function (it) { return it.str && it.str.trim(); }).map(function (it) {
+            var t = pdfjsLib.Util.transform(vp.transform, it.transform), h = Math.hypot(t[2], t[3]);
+            return {x: t[4] * dpr, y: (t[5] - h) * dpr, w: it.width * vp.scale * dpr, h: h * 1.15 * dpr};
+          });
+        }).catch(function () {});
       });
     });
   }
@@ -394,24 +401,81 @@ window.toggleNotamSub = function (id) {
     lastTap = now;
   });
 
-  // Pen: draw on the page's ink layer; strokes stay on this device.
-  function setPen(on) { pen = on; press(penBtn, on); body.classList.toggle('inking', on); }
+  // Markup: pen, smart highlighter (snaps to the text line under it), eraser, colours.
+  // Ink stays on this device, per document page.
+  var tools = document.createElement('div');
+  tools.className = 'pw-tools'; tools.hidden = true;
+  var PEN_C = ['#e8453c', '#1f6fe5', '#111111', '#1f9d55'], HI_C = ['#ffe14d', '#7cf27c', '#ff8ad8', '#7cd3ff'];
+  var mk = store.get('avio-markup', {tool: 'pen', pen: PEN_C[0], hi: HI_C[0]});
+  tools.innerHTML =
+    '<button type="button" data-tool="pen">Pen</button><button type="button" data-tool="hi">Highlight</button>' +
+    '<button type="button" data-tool="erase">Eraser</button><span class="sep"></span><span class="sw"></span>';
+  win.querySelector('.pw').appendChild(tools);
+  function paintTools() {
+    tools.querySelectorAll('[data-tool]').forEach(function (b) { b.classList.toggle('on', b.dataset.tool === mk.tool); });
+    var list = mk.tool === 'hi' ? HI_C : mk.tool === 'pen' ? PEN_C : [], cur = mk.tool === 'hi' ? mk.hi : mk.pen;
+    tools.querySelector('.sw').innerHTML = list.map(function (c) {
+      return '<button type="button" class="c' + (c === cur ? ' on' : '') + '" data-c="' + c + '" style="background:' + c + '" aria-label="Colour"></button>';
+    }).join('');
+    store.set('avio-markup', mk);
+  }
+  tools.addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.tool) mk.tool = b.dataset.tool;
+    if (b.dataset.c) { if (mk.tool === 'hi') mk.hi = b.dataset.c; else mk.pen = b.dataset.c; }
+    paintTools();
+  });
+  function setPen(on) { pen = on; press(penBtn, on); body.classList.toggle('inking', on); tools.hidden = !on; if (on) paintTools(); }
+
   var stroke = null;
+  function pt(e) { return {x: (e.clientX - stroke.r.left) * stroke.k, y: (e.clientY - stroke.r.top) * stroke.k}; }
   body.addEventListener('pointerdown', function (e) {
     if (!pen || !e.target.classList.contains('ink')) return;
     var c = e.target, r = c.getBoundingClientRect(), k = c.width / r.width, g = c.getContext('2d');
-    g.strokeStyle = '#e8453c'; g.lineWidth = 2.5 * k; g.lineCap = g.lineJoin = 'round';
-    g.beginPath(); g.moveTo((e.clientX - r.left) * k, (e.clientY - r.top) * k);
-    stroke = {c: c, r: r, k: k, g: g};
+    stroke = {c: c, r: r, k: k, g: g, tool: mk.tool, pts: []};
+    stroke.pts.push(pt(e));
+    if (mk.tool === 'hi') stroke.snap = g.getImageData(0, 0, c.width, c.height);
     c.setPointerCapture(e.pointerId); e.preventDefault();
   });
+  function drawPath(g, pts, k, tool) {
+    g.save();
+    g.lineCap = g.lineJoin = 'round';
+    if (tool === 'erase') { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = '#000'; g.lineWidth = 22 * k; }
+    else if (tool === 'hi') { g.globalAlpha = .38; g.strokeStyle = mk.hi; g.lineWidth = 14 * k; g.lineCap = 'butt'; }
+    else { g.strokeStyle = mk.pen; g.lineWidth = 2.5 * k; }
+    g.beginPath(); g.moveTo(pts[0].x, pts[0].y);
+    for (var i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+    if (pts.length === 1) g.lineTo(pts[0].x + .1, pts[0].y);
+    g.stroke(); g.restore();
+  }
   body.addEventListener('pointermove', function (e) {
     if (!stroke) return;
-    stroke.g.lineTo((e.clientX - stroke.r.left) * stroke.k, (e.clientY - stroke.r.top) * stroke.k);
-    stroke.g.stroke();
+    var p = pt(e), s = stroke;
+    if (s.tool === 'hi') { s.pts.push(p); s.g.putImageData(s.snap, 0, 0); drawPath(s.g, s.pts, s.k, 'hi'); return; }
+    drawPath(s.g, [s.pts[s.pts.length - 1], p], s.k, s.tool);
+    s.pts.push(p);
   });
+  // Smart highlight: text under the stroke gets an exact box per line; with no text
+  // (scanned pages) a mostly level stroke becomes a straight bar.
+  function finishHighlight(s) {
+    s.g.putImageData(s.snap, 0, 0);
+    var xs = s.pts.map(function (p) { return p.x; }), ys = s.pts.map(function (p) { return p.y; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var text = s.c.parentNode._text || [], boxes = [];
+    text.forEach(function (t) {
+      var mid = t.y + t.h / 2;
+      if (mid >= y0 - t.h * .6 && mid <= y1 + t.h * .6 && t.x < x1 && t.x + t.w > x0)
+        boxes.push({x: Math.max(t.x, x0), y: t.y, w: Math.min(t.x + t.w, x1) - Math.max(t.x, x0), h: t.h});
+    });
+    s.g.save(); s.g.globalAlpha = .38; s.g.fillStyle = mk.hi;
+    if (boxes.length) boxes.forEach(function (b) { s.g.fillRect(b.x, b.y, b.w, b.h); });
+    else if (y1 - y0 < Math.max(18 * s.k, (x1 - x0) * .25)) { var h = 14 * s.k, cy = (y0 + y1) / 2; s.g.fillRect(x0, cy - h / 2, x1 - x0, h); }
+    else { s.g.restore(); drawPath(s.g, s.pts, s.k, 'hi'); s.g.save(); }
+    s.g.restore();
+  }
   function endStroke() {
     if (!stroke) return;
+    if (stroke.tool === 'hi') finishHighlight(stroke);
     try { localStorage.setItem(inkKey(current, stroke.c.parentNode.dataset.page), stroke.c.toDataURL()); } catch (e) {}
     stroke = null;
   }

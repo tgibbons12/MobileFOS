@@ -821,3 +821,12 @@ html,body{touch-action:pan-x pan-y}
 .fixmenu [hidden]{display:none!important}
 .pw-body.night~.pw-strip canvas{filter:invert(.92) hue-rotate(180deg)}
 .pw-body .slide{padding-bottom:112px}
+/* markup tools: pen, smart highlighter, eraser, colours */
+.pw-tools{position:absolute;top:58px;left:50%;transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:6px;padding:6px 8px;background:rgba(28,30,34,.9);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+.pw-tools[hidden]{display:none}
+.pw-tools [data-tool]{background:none;border:0;color:#fff;font:inherit;font-size:13px;font-weight:600;padding:8px 12px;border-radius:8px;cursor:pointer}
+.pw-tools [data-tool].on{background:var(--accent);color:var(--chrome)}
+.pw-tools .sep{width:1px;height:24px;background:rgba(255,255,255,.2);margin:0 4px}
+.pw-tools .sw{display:flex;gap:8px}
+.pw-tools .c{width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);cursor:pointer;padding:0}
+.pw-tools .c.on{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}

@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio PDF viewer: iPad-style scrubber, markup tools
+- Purpose: Toby showed the iPad's own PDF scrubber and asked for a better pen: smart highlighter, colour selector, eraser. The page bar is a floating dark pill of small thumbnails sampled across the document, the current page raised and outlined, with an "n of N" bubble while dragging. The pen button opens a tools pill: Pen (red, blue, black, green), Highlight (yellow, green, pink, blue; snaps to the text line under the stroke using the PDF's text positions, or to a straight bar on scanned pages when the stroke is level), Eraser. Tool and colours are remembered on the device.
+- Files: aviobook/static/avio.js (v=15), aviobook/static/avio.css (v=52), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1815Z (avio.js.pre-pen)
+- Validation: tests/test_aviobook_web.py; harness: scrub to 24 of 39 with bubble; highlight over the release's first line snapped to the text; blue pen line; eraser cut through it.
+
 ## 2026-12-05 — Avio: PDF page scrubber, SEQ labels, navlog Undo Direct
 - Purpose: Toby: the PDF preview bar should be a slim scroller of small page icons, pairings should read "SEQ", and navlog directs need an undo. PDF strip is now one small page icon per page (current page enlarged with its number); tap or drag along it to move. Pairing headers and cards show "SEQ <n>". Navlog long-press menu shows Undo Direct while a direct is active; it restores the skipped waypoints.
 - Files: aviobook/static/{avio.js v=13, avio.css v=50, navlog-entry.js v=8}, aviobook/templates/aviobook/{_ui,pairings,pairing_library,ofp_navlog,shell}.html
