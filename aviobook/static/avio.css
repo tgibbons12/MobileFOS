@@ -633,7 +633,7 @@ input.jin{display:block}
 .turn.night{margin-top:6px}
 /* preflight strip: airports above the line, line full width */
 .strip .in.wide{display:block;position:relative;padding:12px 18px 6px}
-.strip .in.wide .ends{display:flex;justify-content:space-between;position:relative;z-index:1;margin-bottom:-44px}
+.strip .in.wide .ends{display:flex;justify-content:space-between;position:relative;z-index:1;margin-bottom:-60px}
 .strip .in.wide .arc{background:none;padding:0;margin:0}
 /* portrait: PDF title moves left of the tools; pairing flight number under the route */
 @media(max-width:1000px){
@@ -682,3 +682,5 @@ dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:cal
 .stn-btn{background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .stn-btn.r{text-align:right}
 #gate-dlg h2{background:none}
+.strip .in.wide .n{font-size:12px;font-weight:700;color:var(--text);line-height:1.45}
+.strip .in.wide .c{font-size:28px}
