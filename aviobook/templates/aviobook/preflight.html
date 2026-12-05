@@ -90,19 +90,19 @@
   </nav>
 
   <div class="tiles" data-save="{{ url_for('aviobook.save_widgets') }}" data-datis="{{ url_for('aviobook.datis', icao='ICAO') }}">
-    <a class="tile" href="{{ url_for('aviobook.library', f=brief_folder) if brief_folder else url_for('aviobook.library') }}">{{ ui.ic('briefing') }}Briefing<br>cards</a>
-    <a class="tile{{ ' off' if not has_wx }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
-    <a class="tile{{ ' off' if not leg.release }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>
-    <a class="tile" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">{{ ui.ic('ofp') }}OFP</a>
-    <a class="tile" href="{{ url_for('aviobook.oooi', leg_id=leg.id) }}">{{ ui.ic('clock') }}OOOI<br>times</a>
     {%- set wlinks = {
+      'brief': url_for('aviobook.library', f=brief_folder) if brief_folder else url_for('aviobook.library'),
+      'wx_o': url_for('aviobook.briefing', leg_id=leg.id, tab='weather'),
+      'tod': url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wb'),
+      'ofp': url_for('aviobook.ofp', leg_id=leg.id),
+      'oooi': url_for('aviobook.oooi', leg_id=leg.id),
       'wx_d': url_for('aviobook.briefing', leg_id=leg.id, tab='weather'),
       'wb': url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wbr' if leg.release and 'wbr' in leg.release.docs|map(attribute='kind')|list else 'wb'),
       'navlog': url_for('aviobook.navlog', leg_id=leg.id),
       'airport_d': url_for('aviobook.airports', leg_id=leg.id, icao=leg.destination_icao)} %}
     {%- for w in widgets %}{% set lab, icon = catalogue[w] %}{% set lab = lab.replace('{o}', leg.origin_icao or '').replace('{d}', leg.destination_icao or '') %}
     {%- if w in wlinks %}
-    <a class="tile w" href="{{ wlinks[w] }}">{{ ui.ic(icon) }}{{ lab|safe }}</a>
+    <a class="tile w{{ ' off' if (w == 'wx_o' and not has_wx) or (w == 'tod' and not leg.release) }}" href="{{ wlinks[w] }}">{{ ui.ic(icon) }}{{ lab|safe }}</a>
     {%- else %}
     {%- if w == 'duty' %}
     <button class="tile w duty" type="button" data-widget="duty"{% if duty %} data-end="{{ duty.end }}" data-report="{{ duty.report }}"{% endif %}>{{ ui.ic(icon) }}<span class="dl">{{ lab|safe }}</span></button>
