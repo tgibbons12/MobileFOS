@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio PDF viewer: page per screen, swipe, page strip, pinch zoom, fit to screen
+- Purpose: Toby: PDFs load fitted to the screen, swipe side to side with a preview bar below, and allow pinch zoom inside PDFs only. Pages fit the viewer (width and height), one per screen with scroll snap; a thumbnail strip below jumps to a page and follows the current one; pinch zooms the page in view (1-5x, sharp re-render), one finger pans while zoomed, double tap returns to fit. The rest of the app still never zooms.
+- Files: aviobook/static/avio.js (v=12), aviobook/static/avio.css (v=45), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1815Z (avio.js.pre-pdf)
+- Validation: harness 1180x820 with touch: 39-page release fits (468x605 in 1180x629), strip tap -> 3/39, prev -> 2/39, CDP two-finger pinch -> page 1375x1779.
+
 ## 2026-12-05 — Avio: navlog entry sits just above the keypad, delete key keeps the keypad, navlog header gap
 - Purpose: Toby: the navlog entry box jumped to the top with dead space above the keypad, delete made the keypad vanish, and scrolled navlog rows showed through a gap above the column headers on iPad. Number-entry dialogs now sit just above the keypad (bottom-anchored, never move). Keypad keys act on press with touch default prevented (no focus loss, callouts or zoom); delete repeats when held. Navlog headers are sticky per cell with opaque fill over the row gaps (iPad Safari left a sticky thead's gaps see-through).
 - Files: aviobook/static/avio.js (v=10), aviobook/static/avio.css (v=44), aviobook/templates/aviobook/shell.html

@@ -141,7 +141,10 @@ window.toggleNotamSub = function (id) {
       (function page(n) {
         if (box._run !== run || n > (thumb ? 1 : pdf.numPages)) return;
         pdf.getPage(n).then(function (pg) {
-          var vp = pg.getViewport({scale: width / pg.getViewport({scale: 1}).width});
+          var v1 = pg.getViewport({scale: 1});
+          // width: a CSS width, or {w, h, zoom}: fit the whole page in w x h, then zoom.
+          var sc = typeof width === 'object' ? Math.min(width.w / v1.width, width.h / v1.height) * width.zoom : width / v1.width;
+          var vp = pg.getViewport({scale: sc});
           var c = document.createElement('canvas');
           c.className = 'pdfc';
           c.width = vp.width * dpr; c.height = vp.height * dpr;
@@ -184,28 +187,85 @@ window.toggleNotamSub = function (id) {
       pages = win.querySelector('.pw-pages'), exportBtn = win.querySelector('[data-pw-export]'),
       penBtn = win.querySelector('[data-pw-pen]'), markBtn = win.querySelector('[data-pw-mark]'),
       nightBtn = win.querySelector('[data-pw-night]');
-  var current = null, total = 0, at = 1, pen = false, want = 1, pending = false;
+  var current = null, total = 0, at = 1, pen = false, zoom = 1, doc = null, gen = 0;
+  // One page per screen, swiped side to side, with a page strip below.
+  var strip = document.createElement('div');
+  strip.className = 'pw-strip';
+  body.parentNode.insertBefore(strip, body.nextSibling);
 
   function press(b, on) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', !!on); }
   function place() {
     var h = document.querySelector('.hdr');
     win.style.top = isFs() ? '0' : (h ? h.getBoundingClientRect().bottom : 0) + 'px';
   }
+  function fitScale(v1) { return Math.min((body.clientWidth - 32) / v1.width, (body.clientHeight - 24) / v1.height); }
+  function pageInto(n, z) {
+    var slide = body.children[n - 1], my = gen;
+    if (!doc || !slide) return Promise.resolve();
+    var dpr = window.devicePixelRatio || 1;
+    return doc.getPage(n).then(function (pg) {
+      if (my !== gen) return;
+      var vp = pg.getViewport({scale: fitScale(pg.getViewport({scale: 1})) * z});
+      var c = document.createElement('canvas');
+      c.className = 'pdfc'; c.width = vp.width * dpr; c.height = vp.height * dpr;
+      var w = document.createElement('div');
+      w.className = 'pg'; w.dataset.page = n;
+      w.style.width = vp.width + 'px'; w.style.height = vp.height + 'px';
+      var ink = document.createElement('canvas');
+      ink.className = 'ink'; ink.width = c.width; ink.height = c.height;
+      w.appendChild(c); w.appendChild(ink);
+      return pg.render({canvasContext: c.getContext('2d'), viewport: vp,
+                        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null}).promise.then(function () {
+        if (my !== gen) return;
+        slide.innerHTML = ''; slide.appendChild(w); loadInk(ink, current, n);
+      });
+    });
+  }
+  function thumbs() {
+    var my = gen;
+    (function t(n) {
+      if (my !== gen || n > total) return;
+      doc.getPage(n).then(function (pg) {
+        var v1 = pg.getViewport({scale: 1}), vp = pg.getViewport({scale: 144 / v1.height});
+        var c = document.createElement('canvas');
+        c.width = vp.width; c.height = vp.height; c.dataset.page = n;
+        c.classList.toggle('on', n === at);
+        strip.appendChild(c);
+        pg.render({canvasContext: c.getContext('2d'), viewport: vp}).promise.then(function () { t(n + 1); });
+      });
+    })(1);
+  }
   function draw() {
     if (!current) return;
     place();
-    if (!pending) want = at;
-    pending = want > 1;
-    render(body, current, Math.min(body.clientWidth - 32, 1100), false, function (n) { total = n; label(); },
-           function (n, el) { if (pending && n === want) { body.scrollTop = el.offsetTop - 12; pending = false; } });
+    var my = ++gen, url = current;
+    body.innerHTML = ''; strip.innerHTML = '';
+    lib().then(function (L) {
+      return L.getDocument({url: url, standardFontDataUrl: BASE + 'standard_fonts/'}).promise;
+    }).then(function (pdf) {
+      if (my !== gen) return;
+      doc = pdf; total = pdf.numPages; at = Math.min(at, total);
+      for (var i = 0; i < total; i++) { var sl = document.createElement('div'); sl.className = 'slide'; body.appendChild(sl); }
+      body.scrollLeft = (at - 1) * body.clientWidth;
+      label();
+      var order = [at];
+      for (var n = 1; n <= total; n++) if (n !== at) order.push(n);
+      (function next(i) { if (i < order.length && my === gen) pageInto(order[i], order[i] === at ? zoom : 1).then(function () { next(i + 1); }); })(0);
+      thumbs();
+    }).catch(function () { if (my === gen) body.textContent = 'This document could not be opened.'; });
   }
   function label() {
     pages.textContent = total ? at + ' / ' + total : '';
     var marks = store.get('avio-marks', {})[current] || [];
     press(markBtn, marks.indexOf(at) >= 0);
+    strip.querySelectorAll('canvas').forEach(function (c) {
+      var on = +c.dataset.page === at;
+      c.classList.toggle('on', on);
+      if (on) c.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    });
   }
   function open(url, name, from) {
-    current = url; total = 0; at = 1; pending = false;
+    current = url; total = 0; at = 1; zoom = 1; body.classList.remove('zoomed');
     title.textContent = name;
     pages.textContent = '';
     var ex = from && from.dataset.export, leg = from && from.dataset.exportLeg;
@@ -218,13 +278,13 @@ window.toggleNotamSub = function (id) {
     press(nightBtn, store.get('avio-night', false));
     body.classList.toggle('night', store.get('avio-night', false));
     setPen(false);
-    requestAnimationFrame(function () { body.scrollTop = 0; draw(); });
+    requestAnimationFrame(draw);
   }
   function close() {
     if (document.fullscreenElement || document.webkitFullscreenElement) exitFs();
     win.classList.remove('open', 'max');
     document.body.classList.remove('pw-lock');
-    body.innerHTML = ''; current = null;
+    body.innerHTML = ''; strip.innerHTML = ''; current = null; doc = null; gen++;
   }
   function isFs() { return !!(document.fullscreenElement || document.webkitFullscreenElement) || win.classList.contains('max'); }
   function exitFs() {
@@ -247,17 +307,62 @@ window.toggleNotamSub = function (id) {
     document.addEventListener(ev, fsState);
   });
 
-  // Page tools: track the page in view, step with < >.
+  // Page tools: the page in view follows the swipe; < >, arrows and the strip step pages.
   body.addEventListener('scroll', function () {
-    if (pending) return;
-    var mid = body.scrollTop + body.clientHeight / 3, n = 1;
-    body.querySelectorAll('.pg').forEach(function (p) { if (p.offsetTop <= mid) n = +p.dataset.page; });
-    if (n !== at) { at = n; label(); }
+    if (zoom > 1 || !body.clientWidth) return;
+    var n = Math.round(body.scrollLeft / body.clientWidth) + 1;
+    if (n !== at && n >= 1 && n <= total) { at = n; label(); }
   });
-  function go(d) {
-    var p = body.querySelector('.pg[data-page="' + Math.max(1, Math.min(total, at + d)) + '"]');
-    if (p) { body.scrollTo({top: p.offsetTop - 12, behavior: 'smooth'}); at = +p.dataset.page; label(); }
+  function show(n, smooth) {
+    n = Math.max(1, Math.min(total, n));
+    if (zoom > 1) { var was = at; zoom = 1; body.classList.remove('zoomed'); pageInto(was, 1); }
+    at = n; label();
+    body.scrollTo({left: (n - 1) * body.clientWidth, behavior: smooth ? 'smooth' : 'auto'});
   }
+  function go(d) { show(at + d, true); }
+  strip.addEventListener('click', function (e) { if (e.target.dataset && e.target.dataset.page) show(+e.target.dataset.page, false); });
+
+  // Pinch to zoom the page in view (the rest of the app never zooms): live preview, then a sharp re-render.
+  // Zoomed, one finger pans the page; double tap returns to fit and swiping resumes.
+  var pinch = null, lastTap = 0;
+  function gap(t) { return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY); }
+  function slideNow() { return body.children[at - 1]; }
+  body.addEventListener('touchstart', function (e) {
+    if (e.touches.length !== 2 || pen) return;
+    var sl = slideNow(), g = sl && sl.querySelector('.pg'); if (!g) return;
+    var r = sl.getBoundingClientRect();
+    pinch = {d: gap(e.touches), r: 1, sl: sl, g: g,
+             mx: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
+             my: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top,
+             sx: sl.scrollLeft, sy: sl.scrollTop};
+    body.classList.add('zoomed');
+  }, {passive: true});
+  body.addEventListener('touchmove', function (e) {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    var z = Math.max(1, Math.min(5, zoom * gap(e.touches) / pinch.d));
+    pinch.r = z / zoom;
+    pinch.g.style.zoom = pinch.r;
+    pinch.sl.scrollLeft = (pinch.sx + pinch.mx) * pinch.r - pinch.mx;
+    pinch.sl.scrollTop = (pinch.sy + pinch.my) * pinch.r - pinch.my;
+  }, {passive: false});
+  body.addEventListener('touchend', function (e) {
+    if (pinch) {
+      if (e.touches.length) return;
+      var p = pinch; pinch = null;
+      var z = Math.max(1, Math.min(5, zoom * p.r));
+      if (Math.abs(z - zoom) < 0.02) { p.g.style.zoom = ''; body.classList.toggle('zoomed', zoom > 1); return; }
+      zoom = z; body.classList.toggle('zoomed', zoom > 1);
+      var left = p.sl.scrollLeft, top = p.sl.scrollTop;
+      pageInto(at, zoom).then(function () { p.sl.scrollLeft = left; p.sl.scrollTop = top; });
+      lastTap = 0;
+      return;
+    }
+    if (pen || e.changedTouches.length !== 1 || e.touches.length) return;
+    var now = Date.now();
+    if (now - lastTap < 300 && zoom !== 1) { zoom = 1; body.classList.remove('zoomed'); pageInto(at, 1); lastTap = 0; return; }
+    lastTap = now;
+  });
 
   // Pen: draw on the page's ink layer; strokes stay on this device.
   function setPen(on) { pen = on; press(penBtn, on); body.classList.toggle('inking', on); }
