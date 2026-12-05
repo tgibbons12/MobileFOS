@@ -8,6 +8,7 @@ from datetime import datetime
 PACKET = (
     ("rls", "Dispatch Release", "RLS"),
     ("wb", "Takeoff & Landing Report", "TLR"),
+    ("wbr", "Weight & Balance", "WB"),
     ("fi", "Flight Information", "FI"),
     ("fil", "Filed Flight Plan", "FPL"),
     ("weather", "Weather", "WX"),

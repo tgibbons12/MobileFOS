@@ -56,3 +56,17 @@ class AircraftStatusAndMetw(unittest.TestCase):
         w, fix, alt = oei_driftdown.metw(root, 161100, None, -5)
         self.assertEqual((fix, alt), ("TOC", 25000))
         self.assertLess(w, 161100)
+
+
+class SeparateWeightBalance(unittest.TestCase):
+    def test_jetplan_writes_wb_report_outside_the_release(self):
+        import io
+        from pypdf import PdfReader
+        extras = {}
+        rls, _, _ = release_engine.generate_release_pdfs(
+            "123", ofp_format="jetplan", report_type="TLR", ofp_xml=open(FIXTURE).read(), extras=extras)
+        text = lambda b: "".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(b)).pages)
+        self.assertNotIn("WEIGHT AND BALANCE DATA", text(rls))
+        wbr = text(extras["wbr"])
+        self.assertIn("WEIGHT AND BALANCE DATA", wbr)
+        self.assertIn("LIMITED BY ZFW", wbr)

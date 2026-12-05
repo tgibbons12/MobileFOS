@@ -2774,9 +2774,38 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
         except (ValueError, TypeError):
             total_pax_wt_s = "0"
 
+        # Weight & balance is its own report (-WBR.pdf), not a release page.
+        try:
+            _wb_lim = lambda plan, lim: (int(float(lim or 0)) - int(float(plan or 0))) if float(lim or 0) else None
+            _margins = [("ZFW", _wb_lim(est_zfw, max_zfw)), ("TOW", _wb_lim(est_tow, max_tow_struct)),
+                        ("LDW", _wb_lim(get_text("weights/est_ldw", "0"), get_text("weights/max_ldw", "0")))]
+            _margins = [(k, v) for k, v in _margins if v is not None]
+            _lim_k, _lim_v = min(_margins, key=lambda kv: kv[1]) if _margins else ("---", 0)
+        except Exception:
+            _margins, _lim_k, _lim_v = [], "---", 0
+        try:
+            _wbr_date = datetime.utcfromtimestamp(int(get_text("times/sched_out", "0") or 0)).strftime("%d%b%y").upper()
+        except Exception:
+            _wbr_date = "--"
+        _wbr_head = (
+            f"{_airline_display} - WEIGHT AND BALANCE - FLT {flight_number}\n"
+            f"DATE {_wbr_date}   {origin}/{origin_iata} - {destination}/{destination_iata}\n"
+            f"A/C {aircraft_reg}  TYPE {get_text('aircraft/name', '') or get_text('aircraft/icaocode', '')}"
+            f"   RLS {RLS}\n\n"
+        )
+        _wbr_margin = (
+            "\n-----MARGINS---------PLAN-----LIMIT----MARGIN--\n"
+            + "".join(f"{k:<5}          {_wb_int(p):>7}  {_wb_int(l):>7}  {_wb_int(int(float(l or 0)) - int(float(p or 0))):>7}\n"
+                      for k, p, l in (("ZFW", est_zfw, max_zfw), ("TOW", est_tow, max_tow_struct),
+                                      ("LDW", get_text("weights/est_ldw", "0"), get_text("weights/max_ldw", "0")))
+                      if float(l or 0))
+            + f"\nLIMITED BY {_lim_k}   UNDERLOAD {_wb_int(_lim_v)}\n"
+            + f"TRIP BURN {_wb_int(get_text('fuel/enroute_burn', '0'))}   "
+              f"LDG FUEL {_wb_int(get_text('fuel/plan_landing', '0'))}\n"
+        )
         howgozit += (
-            "[PAGEBREAK]\n"
-            + "\n" * 4
+            "[WBR_START]\n"
+            + _wbr_head
             + "******************** WEIGHT AND BALANCE DATA ******************\n\n"
             "------LOAD----------TOTALS-------LIMITS-----CMPT MAX--AS LDED--\n"
             f"EOW     {oew_s}  ZFW  {est_zfw_s}  MZFW {max_zfw_s}       F1 {fwd_max:<5}    {fwd_actual:<5}\n"
@@ -2787,7 +2816,9 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             f"                        {'CNFIG':<8}F {config.get('F',0):<3} C {config.get('C',0):<3} W {config.get('W',0):<3} Y {config.get('Y',0):<3} CAP {max_seats:<3}\n"
             f"                        {'PSGRS':<8}F {distributed_pax.get('F',0):<3} C {distributed_pax.get('C',0):<3} W {distributed_pax.get('W',0):<3} Y {distributed_pax.get('Y',0):<3} TOT {total_assigned:<3}\n"
             f"CRT ADDRESS L036   AGENT {random_name():<20}PHONE 614-454-5685\n"
-            + "*" * 63 + "\n\n"
+            + "*" * 63 + "\n"
+            + _wbr_margin
+            + "[WBR_END]\n"
         )
 
         # --- Normalize line endings ---
@@ -5894,6 +5925,13 @@ def generate_enhanced_howgozit(user_id, output_path=None):
         rls_path = os.path.join(folder, f"{_base_name}-RLS.pdf")
         wb_path  = os.path.join(folder, f"{_base_name}-WB.pdf")
 
+        # Weight & balance report: lift it out of the release into its own file
+        _wbr_text = ""
+        _ws, _we = howgozit_text.find("[WBR_START]\n"), howgozit_text.find("[WBR_END]\n")
+        if _ws != -1 and _we > _ws:
+            _wbr_text = howgozit_text[_ws + len("[WBR_START]\n"):_we]
+            howgozit_text = howgozit_text[:_ws] + howgozit_text[_we + len("[WBR_END]\n"):]
+
         # --- Slice TPS and TLR blocks using explicit markers ---
         # Layout of howgozit_text:
         #   ... OFP body ...
@@ -5923,6 +5961,7 @@ def generate_enhanced_howgozit(user_id, output_path=None):
 
         _report_type = get_report_type()   # "TLR" or "TPS"
 
+
         if _report_type == "TPS":
             # Standalone file = TPS only (with WBD header), no TLR
             _standalone_path = os.path.join(folder, f"{_base_name}-WB.pdf")
@@ -5938,6 +5977,8 @@ def generate_enhanced_howgozit(user_id, output_path=None):
         # --- Save PDFs ---
         save_as_pdf(rls_path,         howgozit_text)    # full OFP (always)
         save_as_pdf(_standalone_path, _standalone_text) # TLR -or- TPS, never both
+        if _wbr_text.strip():
+            save_as_pdf(os.path.join(folder, f"{_base_name}-WBR.pdf"), _wbr_text)
         print(f"RLS saved: {rls_path}")
         print(f"{_report_type} saved: {_standalone_path}")
 

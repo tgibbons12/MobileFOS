@@ -87,7 +87,7 @@ def _norm_flight(value):
 # MobileCCI's bookmark codes for packet documents.
 _BOOKMARK_KINDS = {"EFLIGHT PLAN": "rls", "WBD": "wb", "FI": "fi", "FIL": "fil",
                    "WX*": "weather", "AL*": "notams", "LOADPLAN": "loadplan",
-                   "FR": "field_report", "CZR": "cabin_zone"}
+                   "FR": "field_report", "CZR": "cabin_zone", "WB": "wbr"}
 
 
 def _leg_sort_key(rec):

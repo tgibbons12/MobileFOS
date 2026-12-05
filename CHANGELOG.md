@@ -1,3 +1,9 @@
+## 2026-12-05 — Weight & balance as its own report (JetPlan)
+- Purpose: Toby asked to drop the WEIGHT AND BALANCE DATA page from the JetPlan release and add an equivalent W&B report separately. JetPlan now writes it to -WBR.pdf (header with airline/flight/date/route/tail/type/RLS, the same load/limits/compartment/cabin table, plus ZFW/TOW/LDW margins, limiting weight and underload, trip burn and landing fuel). release_engine returns it through a new extras dict; the release payload stores wbr_pdf_b64; CCI's All Commands list shows it as WB "Weight & Balance" (download kind wbr); Avio's Flightbox lists it and the W&B nav item opens it.
+- Files: MASTERLOG_JetPlan.py, release_engine.py, server.py, aviobook/views.py, aviobook/__init__.py, aviobook/templates/aviobook/shell.html, tests/test_jetplan_frontier_layout.py
+- Backup: .backups/20261205T0850Z
+- Validation: new test (release has no W&B page, WBR has it with margins); aviobook/delta/pdf_spacing/release_studio/northjet/calendar tests pass. test_release_leak and test_release_fmc_isolation fail identically without this change.
+
 ## 2026-12-05 — JetPlan flight plan: ATC FPL under fuel remaining
 - Purpose: Toby asked the ATC flight plan block to sit directly under FUEL REMAINING AT DESTINATION on the JetPlan flight plan page.
 - Files: MASTERLOG_JetPlan.py
