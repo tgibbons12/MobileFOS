@@ -53,9 +53,11 @@
 {% endblock %}
 {% block body %}
 <main class="main pf" data-msg-scope>
-  <a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>
+  <div class="pf-top"><a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>{{ ui.tztoggle() }}</div>
   {%- set oo = leg.oooi -%}
   <section class="strip trio" data-at="{{ 'd' if oo['on'] else 'm' if oo['off'] else 'o' }}">
+    {%- if oo['out'] or leg.atd %}<span class="ontime {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
+    {%- elif leg.tz and leg.tz.std_ts %}<span class="ontime" data-std="{{ leg.tz.std_ts }}"></span>{% endif %}
     <div class="boxes" aria-hidden="true"><div class="o"></div><div class="m"></div><div class="d"></div></div>
     <div class="in wide">
       <div class="ends">

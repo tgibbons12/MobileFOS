@@ -707,15 +707,32 @@ dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:cal
 .check .sub{font-weight:400}
 .tabs.phases a{font-weight:500}
 b,strong,th{font-weight:600}
-/* Preflight in landscape: one screen; header, swoop, tabs and tiles stay put, the checklist scrolls */
+/* Preflight in landscape: one screen. Tiles in a column on the left, checklist beside them scrolls */
 @media (orientation:landscape){
-  .main.pf{display:flex;flex-direction:column;overflow:hidden}
-  .main.pf>*{flex:none}
-  .main.pf>section[data-phase]{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}
+  .main.pf{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);column-gap:12px;overflow:hidden}
+  .main.pf>.backlink,.main.pf>.strip,.main.pf>.tabs,.main.pf>.pf-top{grid-column:1/-1}
+  .main.pf>.tiles{grid-column:1;grid-row:4;display:grid;grid-template-columns:repeat(2,96px);grid-auto-rows:88px;gap:8px;margin:10px 0 0;align-content:start;overflow:auto}
+  .main.pf>.tiles .tile{width:auto;max-width:none;height:auto;font-size:11.5px;gap:5px;padding:6px 4px}
+  .main.pf>.tiles .tile svg.i{width:26px;height:26px}
+  .main.pf>section[data-phase]{grid-column:2;grid-row:4;min-height:0;overflow:auto;margin-top:10px;-webkit-overflow-scrolling:touch}
   .main.pf .strip.trio .in.wide{padding:10px 24px 4px}
   .main.pf .tabs.phases{margin-top:12px!important}
-  .main.pf .tiles{margin:10px 0}
-  .main.pf .tiles .tile{height:84px;font-size:13px;gap:6px}
-  .main.pf .tiles .tile svg.i{width:28px;height:28px}
   .main.pf .check{min-height:48px;margin-bottom:8px}
+}
+
+/* UTC | LT pill */
+.pf-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.main.brief>.pf-top{justify-content:flex-end;margin-bottom:8px}
+.tztog{display:inline-flex;border:1px solid var(--accent);border-radius:16px;overflow:hidden;flex:none}
+.tztog button{background:none;border:0;color:var(--accent);font:inherit;font-size:12px;font-weight:600;letter-spacing:.5px;padding:5px 14px;cursor:pointer}
+.tztog button.on{background:var(--accent);color:var(--chrome,#031d2a)}
+
+.strip.trio>.ontime{position:absolute;left:166px;top:-14px;z-index:2;background:var(--chrome);font-size:16px;font-weight:700;padding:3px 10px;border-radius:12px;color:var(--ok)}
+.strip.trio>.ontime.late{color:var(--late)}
+.strip.trio>.ontime.done{color:var(--label)}
+@media (orientation:landscape){.main.pf>.tiles{grid-auto-rows:80px;gap:6px}}
+@media (orientation:landscape){
+  .main.pf .strip.trio .in.wide{padding:8px 22px 2px}
+  .main.pf .strip.trio .in.wide .c{font-size:24px}
+  .main.pf .strip.trio .in.wide .ends{margin-bottom:-80px}
 }

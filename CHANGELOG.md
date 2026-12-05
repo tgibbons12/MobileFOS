@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio Preflight tiles left, UTC/LT toggle, STD countdown, shorter header
+- Purpose: Toby's feedback on landscape Preflight. Tiles sit in a two-wide column at left with the checklist beside it; the three-box header is shorter (flatter swoop, tighter padding). UTC | LT pill on Preflight and Briefing swaps every leg time (header, swoop, Briefing ATC time), choice kept per device. Preflight gets the status pill in Briefing's spot: countdown to STD, +HH:MM past STD until OUT is recorded, then the usual ON TIME/DELAYED/ARRIVED.
+- Files: aviobook/views.py (dual_times, _tz, leg.tz), aviobook/templates/aviobook/{_ui,preflight,briefing,shell}.html, aviobook/static/avio.css (v=41), aviobook/static/avio.js (v=8)
+- Backup: .backups/20261205T0912Z
+- Validation: tests/test_aviobook_web.py 16 passed; harness screenshots 1158x798 and portrait; toggle checked in Playwright (KBNA 13:45 LT -> 19:45Z, kept after reload and on Briefing).
+
 ## 2026-12-05 — Avio Preflight fits one landscape screen
 - Purpose: Toby reported Preflight ran across several pages in iPad landscape. In landscape the header, swoop, phase tabs and tiles stay fixed and only the checklist scrolls; tiles 84px, rows 48px, tighter swoop padding. Portrait unchanged.
 - Files: aviobook/templates/aviobook/preflight.html (main.pf), aviobook/static/avio.css (v=40), aviobook/templates/aviobook/shell.html

@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#031d2a">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=40) }}">
+<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=41) }}">
 </head>
 <body>
 <header class="hdr">
@@ -20,7 +20,7 @@
   <div class="info">
     {% if leg %}
     <div>{{ ui.ic('plane') }}{{ leg.flight }}{% if leg.tail or leg.fleet %} {{ ui.ic('tail') }}{{ leg.tail }}{% if leg.tail and leg.fleet %} - {% endif %}{{ leg.fleet }}{% endif %}</div>
-    <div>{{ ui.ic('dep') }}{{ leg.origin_icao }} {{ ui.ic('arr') }}{{ leg.destination_icao }}{% if leg.dep_date %} {{ ui.ic('cal') }}{{ leg.dep_date }}{% endif %} {{ leg.std }} {{ ui.ic('chev') }}{{ leg.sta }}</div>
+    <div>{{ ui.ic('dep') }}{{ leg.origin_icao }} {{ ui.ic('arr') }}{{ leg.destination_icao }}{% if leg.dep_date %} {{ ui.ic('cal') }}{{ leg.dep_date }}{% endif %} {{ ui.tm(leg, 'std') }} {{ ui.ic('chev') }}{{ ui.tm(leg, 'sta') }}</div>
     {% endif %}
   </div>
   <div class="acts">
@@ -76,7 +76,7 @@
     <div class="pw-body pdf"></div>
   </div>
 </div>
-<script src="{{ url_for('aviobook.static', filename='avio.js', v=6) }}"></script>
+<script src="{{ url_for('aviobook.static', filename='avio.js', v=8) }}"></script>
 {% block script %}{% endblock %}
 </body>
 </html>

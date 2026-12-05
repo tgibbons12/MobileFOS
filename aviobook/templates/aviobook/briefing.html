@@ -11,6 +11,7 @@
 {% endblock %}
 {% block body %}
 <main class="main brief" data-msg-scope>
+  <div class="pf-top">{{ ui.tztoggle() }}</div>
   {{ ui.banners(leg) }}
   {% if tab == 'overview' %}
     <h2 class="sec">{{ ui.ic('clock') }}Schedule</h2>
@@ -116,7 +117,7 @@
       <div><div class="lbl">Equipment</div><div class="val">{{ r.equipment or '-' }}</div></div>
       <div><div class="lbl">ATC SSR</div><div class="val">{{ r.transponder or '-' }}</div></div>
       <div><div class="lbl">Dep</div><div class="val">{{ leg.origin_icao or '-' }}</div></div>
-      <div><div class="lbl">Time</div><div class="val">{{ r.dep_time_atc|colon or leg.std or '-' }}</div></div>
+      <div><div class="lbl">Time</div><div class="val">{% if r.dep_time_atc %}{{ r.dep_time_atc|colon }}Z{% else %}{{ ui.tm(leg, 'std') }}{% endif %}</div></div>
       <div><div class="lbl">Speed</div><div class="val">{{ r.speed_atc or '-' }}</div></div>
       <div><div class="lbl">Level</div><div class="val">{{ r.level_atc or '-' }}</div></div>
     </div>
