@@ -1,28 +1,25 @@
-// OOOI page: times saved through MobileCCI's /fos/<id>/completion.
+// OOOI page: one tap per event; saved through MobileCCI's /fos/<id>/completion.
 (() => {
   const page = document.getElementById("oooi");
   if (!page) return;
   const KEYS = ["out", "off", "on", "in"];
   const $ = id => document.getElementById("oooi-" + id);
-  const status = $("status");
+  const status = $("status"), next = $("next");
   const saved = JSON.parse(page.dataset.oooi || "{}");
   const pad = n => String(n).padStart(2, "0");
-  const ymd = d => d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
   const hm = d => pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
   const mins = v => v ? +v.slice(0, 2) * 60 + +v.slice(3, 5) : null;
   const dur = m => pad(Math.floor(m / 60)) + ":" + pad(m % 60);
+  const span = (a, b) => (a == null || b == null) ? null : ((b - a) % 1440 + 1440) % 1440;
 
-  const first = KEYS.map(k => saved[k] && new Date(saved[k])).find(d => d && !isNaN(d));
-  $("date").value = first ? ymd(first) : (page.dataset.date || ymd(new Date()));
+  const outSaved = saved.out && new Date(saved.out);
+  // Times count from the OUT date (today if OUT isn't logged), rolling past midnight.
+  const baseDay = outSaved && !isNaN(outSaved) ? outSaved.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
   KEYS.forEach(k => {
     const d = saved[k] && new Date(saved[k]);
     $(k).value = d && !isNaN(d) ? hm(d) : "";
   });
   $("clear").disabled = !KEYS.some(k => saved[k]);
-
-  // Minutes from a to b, across midnight.
-  const span = (a, b) => (a == null || b == null) ? null : ((b - a) % 1440 + 1440) % 1440;
-  const diff = (ref, v) => { if (ref == null || v == null) return null; const d = span(ref, v); return d > 720 ? d - 1440 : d; };
 
   function paint() {
     const v = Object.fromEntries(KEYS.map(k => [k, mins($(k).value)]));
@@ -31,35 +28,21 @@
       const m = span(v[a], v[b]);
       el.textContent = m == null ? "-" : dur(m);
     });
-    [["out", page.dataset.std], ["in", page.dataset.sta]].forEach(([k, ref]) => {
-      const pill = page.querySelector(`[data-key="${k}"] .pill`);
-      const d = diff(mins(ref), v[k]);
-      pill.hidden = d == null;
-      if (d == null) return;
-      const m = Math.abs(d), txt = m >= 60 ? dur(m) : String(m);
-      pill.textContent = d > 0 ? "LATE +" + txt : d < 0 ? "EARLY -" + txt : "ON TIME";
-      pill.className = "pill " + (d > 0 ? "late" : "ok");
+    page.querySelectorAll("tr[data-key]").forEach(tr => {
+      const cell = tr.querySelector(".df"), ref = mins(tr.dataset.ref), val = v[tr.dataset.key];
+      if (ref == null || val == null) { cell.textContent = "-"; cell.className = "df"; return; }
+      let d = span(ref, val); if (d > 720) d -= 1440;
+      cell.textContent = d === 0 ? "0" : (d > 0 ? "+" : "-") + (Math.abs(d) >= 60 ? dur(Math.abs(d)) : Math.abs(d));
+      cell.className = "df " + (d > 0 ? "late" : "ok");
     });
-    KEYS.forEach(k => {
-      page.querySelector(`[data-key="${k}"]`).classList.toggle("set", v[k] != null);
-      page.querySelector(`[data-step="${k}"]`).classList.toggle("done", v[k] != null);
-    });
+    const todo = KEYS.find(k => v[k] == null);
+    next.hidden = !todo;
+    if (todo) next.textContent = todo.toUpperCase() + " NOW";
   }
-  KEYS.forEach(k => $(k).addEventListener("input", paint));
-  page.querySelectorAll("[data-now]").forEach(b => b.addEventListener("click", () => {
-    const now = new Date();
-    if (!KEYS.some(k => $(k).value)) $("date").value = ymd(now);
-    $(b.dataset.now).value = hm(now);
-    paint();
-  }));
-  const sched = span(mins(page.dataset.std), mins(page.dataset.sta));
-  if (sched != null) $("sched").textContent = dur(sched);
-  paint();
 
-  // Each time is on the OUT date, rolling to the next day past midnight.
   function instants() {
     const out = {};
-    let day = new Date($("date").value + "T00:00:00Z"), last = null;
+    let day = new Date(baseDay + "T00:00:00Z"), last = null;
     for (const k of KEYS) {
       const val = $(k).value;
       if (!val) { out[k] = ""; continue; }
@@ -73,8 +56,7 @@
 
   async function send(method, body) {
     status.textContent = "";
-    const buttons = page.querySelectorAll("button");
-    buttons.forEach(b => { b.disabled = true; });
+    page.querySelectorAll("button,input").forEach(b => { b.disabled = true; });
     try {
       const r = await fetch(page.dataset.url, {method, headers: {"Content-Type": "application/json"},
                                                body: body ? JSON.stringify(body) : undefined});
@@ -83,12 +65,24 @@
       location.reload();
     } catch (e) {
       status.textContent = e.message;
-      buttons.forEach(b => { b.disabled = false; });
+      page.querySelectorAll("button,input").forEach(b => { b.disabled = false; });
     }
   }
-  $("save").addEventListener("click", () => {
-    if (!$("out").value) { status.textContent = "OUT is required."; return; }
-    send("POST", instants());
+  const save = () => { if (!$("out").value) { status.textContent = "OUT is required."; return; } send("POST", instants()); };
+
+  next.addEventListener("click", () => {
+    const k = KEYS.find(key => !$(key).value);
+    if (!k) return;
+    if (k === "out") {
+      // A fresh OUT starts the day now.
+      const now = new Date();
+      send("POST", {out: now.toISOString(), off: "", on: "", in: ""});
+      return;
+    }
+    $(k).value = hm(new Date());
+    save();
   });
+  KEYS.forEach(k => $(k).addEventListener("change", () => { paint(); save(); }));
   $("clear").addEventListener("click", () => send("DELETE"));
+  paint();
 })();

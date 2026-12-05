@@ -1,8 +1,8 @@
 ## 2026-12-05 — Aviobook preflight: FLIGHTS back link above the flight card
 
 - The "‹ FLIGHTS" link was a column inside the preflight flight card. It is now a small link above the card, as in AvioBook, so the card runs full width. Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html (stylesheet version). Backups: .backups/20261205T0201Z.
-- The OOOI TIMES tile opened MobileCCI's FOS page. It now opens an OOOI page inside /avio (/avio/leg/<id>/oooi: OUT date, OUT/OFF/ON/IN cards in UTC with NOW buttons, late/early against STD and STA, taxi out, flight, taxi in and block times, progress line, Clear and Submit) that saves through MobileCCI's /fos/<id>/completion, so the arc and flight cards pick up the actuals. New aviobook/templates/aviobook/oooi.html and aviobook/static/oooi.js; aviobook/views.py passes the saved actual times.
-- Validation: tests/test_aviobook_web.py 13 passed; preflight rendered in Chromium at 1180×820, OUT/OFF/ON saved through the page and shown on the arc as ATD/ATOT.
+- The OOOI TIMES tile opened MobileCCI's FOS page. It now opens an OOOI page inside /avio (/avio/leg/<id>/oooi): one row per event with SCHED, ACTUAL and DIFF, a single button for the next event (OUT NOW, OFF NOW, ...) that saves in one tap, editable times that save on change, a totals line and Clear that saves through MobileCCI's /fos/<id>/completion, so the arc and flight cards pick up the actuals. New aviobook/templates/aviobook/oooi.html and aviobook/static/oooi.js; aviobook/views.py passes the saved actual times.
+- Validation: tests/test_aviobook_web.py 13 passed; preflight rendered in Chromium at 1180×820, OUT and OFF saved with the next-event button and shown on the arc as ATD/ATOT.
 
 ## 2026-12-05 — Aviobook screens matched to the AvioBook reference shots
 
