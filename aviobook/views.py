@@ -193,6 +193,44 @@ def fuel_rows(ofp):
             for l, v, tm in rows if _num(v) is not None]
 
 
+def _mins(t):
+    t = str(t or "").replace(":", "").strip()
+    return int(t[:-2] or 0) * 60 + int(t[-2:]) if t.isdigit() and len(t) >= 3 else 0
+
+
+def _hm(m):
+    return f"{m // 60:02d}:{m % 60:02d}" if m else ""
+
+
+def jetplan_fuel_rows(ofp):
+    """Fuel lines as the internally generated (JetPlan-format) release prints them."""
+    f = ofp.get("fuel") or {}
+    br = sum(_mins(f.get(k)) for k in ("t_enroute", "t_contingency", "t_reserve"))
+    rows = [("BURN", f.get("enroute_burn"), colon(f.get("t_enroute"))),
+            ("CONTNGNCY", f.get("contingency"), colon(f.get("t_contingency"))),
+            ("ALTN", f.get("alternate_burn"), colon(f.get("t_alternate"))),
+            ("RESERVE", f.get("reserve"), colon(f.get("t_reserve"))),
+            ("BRAKE RLS", f.get("min_takeoff"), _hm(br)),
+            ("EXTRA", f.get("extra") or 0, ""),
+            ("TANKER", f.get("tanker") or 0, ""),
+            ("TAXI FUEL", f.get("taxi_out"), colon(f.get("t_taxi"))),
+            ("RAMP FUEL", f.get("plan_ramp"), "")]
+    return [{"label": l, "plnd": fmt_num(v), "time": tm, "key": l == "RAMP FUEL"}
+            for l, v, tm in rows if _num(v) is not None]
+
+
+def jetplan_weight_rows(ofp):
+    w = ofp.get("weights") or {}
+    f = ofp.get("fuel") or {}
+    zfw, ramp = _num(w.get("zero_fuel")), _num(f.get("plan_ramp"))
+    txwt = w.get("ramp") or (zfw + ramp if zfw is not None and ramp is not None else None)
+    rows = [("TXWT", txwt, ""), ("SOW", w.get("oew"), ""), ("PYLD", w.get("payload"), ""),
+            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("FOB", f.get("plan_ramp"), w.get("max_fw")),
+            ("TOW", w.get("takeoff"), w.get("max_tow_struct") or w.get("max_tow")), ("BURN", f.get("enroute_burn"), ""),
+            ("LGW", w.get("landing"), w.get("max_ldw"))]
+    return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
+
+
 def weight_rows(ofp):
     w = ofp.get("weights") or {}
     f = ofp.get("fuel") or {}
@@ -363,6 +401,7 @@ def navlog_progress(ofp, actual_takeoff=""):
     landing_fuel = None
     if fuel_delta is not None and planned_landing_fuel is not None:
         landing_fuel = planned_landing_fuel + fuel_delta
+    raw_landing_fuel, raw_landing_time = landing_fuel, landing_time
     if landing_fuel is None or landing_fuel < 0:
         landing_fuel = landing_weight = None
     elif landing_weight is not None:
@@ -370,7 +409,34 @@ def navlog_progress(ofp, actual_takeoff=""):
     return {
         "rows": rows, "landing_time": _utc_label(landing_time),
         "landing_fuel": fmt_num(landing_fuel), "landing_weight": fmt_num(landing_weight),
+        "landing_fuel_n": raw_landing_fuel, "landing_time_n": raw_landing_time,
+        "landing_weight_n": landing_weight,
     }
+
+
+def navlog_validations(ofp, progress, sta=None):
+    """AvioBook navlog checks against the estimated landing fuel, weight and time."""
+    f, w = ofp.get("fuel") or {}, ofp.get("weights") or {}
+    fuel = progress.get("landing_fuel_n")
+    cont, altn, resv = (_num(f.get(k)) or 0 for k in ("contingency", "alternate_burn", "reserve"))
+    out = []
+    if fuel is not None:
+        if fuel < 0:
+            out.append("INSUFFICIENT FUEL")
+        elif fuel < resv:
+            out.append("EST LDG FUEL BELOW FRES FUEL")
+        elif fuel < altn + resv:
+            out.append("EST LDG FUEL BELOW MIN DIVERSION FUEL AT DEST")
+        elif fuel < cont + altn + resv:
+            out.append("USING CONT FUEL")
+    eta, sched = progress.get("landing_time_n"), _minutes(sta) if sta else None
+    if eta is not None and sched is not None:
+        late = (eta - sched + 720) % 1440 - 720
+        if late > 0:
+            out.append(f"DELAY UPON LANDING EST {late // 60:02d}:{late % 60:02d}")
+    mlw = _num(w.get("max_ldw"))
+    heavy = progress.get("landing_weight_n") is not None and mlw is not None and progress["landing_weight_n"] > mlw
+    return {"messages": out, "heavy": heavy}
 
 
 def preflight_reference(ofp, leg):
@@ -420,3 +486,174 @@ def preflight_reference(ofp, leg):
     if g.get("mel_cdl"):
         lines += ["MEL/CDL:", g.get("mel_cdl")]
     return "\n".join(lines).rstrip()
+
+
+# --- airports -------------------------------------------------------------
+
+def stations_from_xml(root):
+    """DEP / DEST / alternates with weather, ATIS and NOTAMs, from the SimBrief XML."""
+    from aviobook.render import _render_notam_html
+    out = []
+
+    def one(node, role):
+        if node is None:
+            return
+        t = lambda *tags: next(((node.findtext(x) or "").strip() for x in tags if (node.findtext(x) or "").strip()), "")
+        icao = t("icao_code", "icao").upper()
+        if not icao:
+            return
+        atis = {}
+        for a in node.findall("atis"):
+            msg = (a.findtext("message") or a.text or "").strip()
+            kind = "ARR" if "ARR" in (a.findtext("type") or "").upper() else "DEP"
+            if msg and kind not in atis:
+                atis[kind] = msg
+        notams = []
+        for n in node.findall("notam"):
+            try:
+                html, expired = _render_notam_html(n)
+            except Exception:
+                continue
+            if not expired:
+                notams.append(html)
+        out.append({"role": role, "icao": icao, "iata": t("iata_code", "iata").upper(), "name": t("name"),
+                    "elevation": t("elevation"), "metar": t("metar"), "taf": t("taf"),
+                    "category": t("metar_category").upper(), "plan_rwy": t("plan_rwy"),
+                    "trans_alt": t("trans_alt"), "trans_level": t("trans_level"),
+                    "atis": atis, "notams": notams})
+
+    one(root.find("origin"), "DEP")
+    one(root.find("destination"), "DEST")
+    one(root.find("takeoff_altn"), "T/O ALTN")
+    for a in root.findall("alternate"):
+        one(a, "ALTN")
+    for a in root.findall("enroute_altn"):
+        one(a, "ERA")
+    return out
+
+
+def _metar_parts(metar):
+    import re
+    m = (metar or "").upper()
+    wind = re.search(r"\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?KT\b", m)
+    temp = re.search(r"\b(M?\d{2})/(M?\d{2})?\b", m)
+    layers = re.findall(r"\b(FEW|SCT|BKN|OVC|VV)(\d{3})", m)
+    vis = re.search(r"\b(\d+(?:/\d+)?|\d+ \d/\d)SM\b", m)
+    meters = re.search(r"\s(\d{4})\s", f" {m} ")
+    return wind, temp, layers, vis, meters, ("CAVOK" in m or "SKC" in m or "CLR" in m or "NCD" in m)
+
+
+def metar_summary(metar):
+    """Temperature, first cloud layer, wind and flight category from a METAR."""
+    if not metar:
+        return {}
+    wind, temp, layers, vis, meters, clear = _metar_parts(metar)
+    out = {}
+    if temp:
+        c = int(temp.group(1).replace("M", "-"))
+        out["temp_c"], out["temp_f"] = c, round(c * 9 / 5 + 32)
+    if layers:
+        cov, h = layers[0]
+        out["cloud"], out["cloud_ft"] = cov, int(h) * 100
+    elif clear:
+        out["cloud"] = "CLR"
+    if wind:
+        d, s, gst = wind.groups()
+        out["wind"] = f"{d}/{int(s)}" + (f"G{int(gst)}" if gst else "")
+    ceiling = min([int(h) * 100 for c, h in layers if c in ("BKN", "OVC", "VV")] or [99999])
+    sm = None
+    if vis:
+        v = vis.group(1)
+        try:
+            if " " in v:
+                w, fr = v.split(" ")
+                a, b = fr.split("/")
+                sm = int(w) + int(a) / int(b)
+            elif "/" in v:
+                a, b = v.split("/")
+                sm = int(a) / int(b)
+            else:
+                sm = float(v)
+        except (ValueError, ZeroDivisionError):
+            sm = None
+    elif meters:
+        sm = int(meters.group(1)) / 1609
+    elif clear:
+        sm = 10
+    if sm is not None or ceiling < 99999:
+        sm = 10 if sm is None else sm
+        out["category"] = ("LIFR" if ceiling < 500 or sm < 1 else "IFR" if ceiling < 1000 or sm < 3
+                           else "MVFR" if ceiling <= 3000 or sm <= 5 else "VFR")
+    return out
+
+
+def sun_times(lat, lon, day, tz):
+    """Local sunrise and sunset (NOAA approximation), as HH:MM."""
+    import math
+    from datetime import datetime, timedelta, timezone
+    n = day.timetuple().tm_yday
+    out = []
+    for rising in (True, False):
+        lng_hour = lon / 15
+        t = n + ((6 if rising else 18) - lng_hour) / 24
+        m = 0.9856 * t - 3.289
+        l = (m + 1.916 * math.sin(math.radians(m)) + 0.020 * math.sin(math.radians(2 * m)) + 282.634) % 360
+        ra = math.degrees(math.atan(0.91764 * math.tan(math.radians(l)))) % 360
+        ra = (ra + (math.floor(l / 90) * 90 - math.floor(ra / 90) * 90)) / 15
+        sin_dec = 0.39782 * math.sin(math.radians(l))
+        cos_dec = math.cos(math.asin(sin_dec))
+        cos_h = (math.cos(math.radians(90.833)) - sin_dec * math.sin(math.radians(lat))) / (cos_dec * math.cos(math.radians(lat)))
+        if not -1 <= cos_h <= 1:
+            out.append("-")
+            continue
+        h = (360 - math.degrees(math.acos(cos_h)) if rising else math.degrees(math.acos(cos_h))) / 15
+        ut = (h + ra - 0.06571 * t - 6.622 - lng_hour) % 24
+        dt = datetime(day.year, day.month, day.day, tzinfo=timezone.utc) + timedelta(hours=ut)
+        out.append(dt.astimezone(tz).strftime("%H:%M"))
+    return out
+
+
+def airport_view(st):
+    """Everything the airports screen shows for one station."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    ref = _airport(st.get("icao"))
+    elev = st.get("elevation") or ref.get("elevation")
+    view = dict(st)
+    view["iata"] = st.get("iata") or ref.get("iata") or ""
+    view["name"] = (ref.get("name") or st.get("name") or "").upper()
+    place = [ref.get("name"), ref.get("city"), ref.get("subd"), ref.get("country")]
+    view["place"] = ", ".join(p for p in place if p).upper() or view["name"]
+    view["elevation_ft"] = f"{round(float(elev))} ft" if elev not in (None, "") else ""
+    view["wx"] = metar_summary(st.get("metar"))
+    view["category"] = st.get("category") or view["wx"].get("category") or ""
+    view["local_time"] = view["sunrise"] = view["sunset"] = ""
+    if ref.get("tz"):
+        try:
+            tz = ZoneInfo(ref["tz"])
+            now = datetime.now(timezone.utc).astimezone(tz)
+            off = now.utcoffset().total_seconds() / 3600
+            view["local_time"] = f"{now:%H:%M} (GMT{'+' if off >= 0 else '-'}{abs(off):g})"
+            if ref.get("lat") is not None:
+                view["sunrise"], view["sunset"] = sun_times(ref["lat"], ref["lon"], now.date(), tz)
+        except Exception:
+            pass
+    return view
+
+
+def flight_stations(ofp):
+    """Stations from a stored OFP; older OFPs (no stations) fall back to the airport codes."""
+    if ofp.get("stations"):
+        return ofp["stations"]
+    ap = ofp.get("airports") or {}
+    out = []
+    for key, role in (("origin", "DEP"), ("destination", "DEST")):
+        a = ap.get(key) or {}
+        if a.get("icao"):
+            out.append({"role": role, "icao": a["icao"].upper(), "iata": a.get("iata", ""), "name": a.get("name", ""),
+                        "elevation": a.get("elevation", ""), "plan_rwy": a.get("gate", "")})
+    alts = ap.get("alternate") or []
+    for icao in (alts if isinstance(alts, list) else [alts]):
+        if icao:
+            out.append({"role": "ALTN", "icao": str(icao).upper()})
+    return out

@@ -7,15 +7,18 @@
   {%- elif delta == 0 %}{{ '00:00' if clock else '0' }}{% else %}-{% endif -%}
 {%- endmacro %}
 {% block ofp %}
+{% for m in checks.messages %}<div class="nvwarn">{{ m }}</div>{% endfor %}
 <div class="navsum" aria-label="Landing estimates">
-  <div class="lbl">All weights<br>in {{ leg.units }}</div>
-  <div><div class="lbl">Est ldg time</div><div class="val">{{ navlog.landing_time or '-' }}</div></div>
-  <div><div class="lbl">Est ldg fuel</div><div class="val">{{ navlog.landing_fuel or '-' }}</div></div>
-  <div><div class="lbl">Est ldg weight</div><div class="val">{{ navlog.landing_weight or '-' }}</div></div>
+  <div class="cells">
+    <div class="lbl">All weights<br>in {{ leg.units }}</div>
+    <div><div class="lbl">Est ldg time</div><div class="val">{{ navlog.landing_time or '-' }}</div></div>
+    <div><div class="lbl">Est ldg fuel</div><div class="val">{{ navlog.landing_fuel or '-' }}</div></div>
+    <div><div class="lbl">Est ldg weight</div><div class="val{{ ' heavy' if checks.heavy }}">{{ navlog.landing_weight or '-' }}</div></div>
+  </div>
   <button class="sq" type="button" id="fix-all" aria-label="Expand or collapse all waypoints">{{ ui.ic('expand') }}</button>
 </div>
 <div class="navlog-scroll" role="region" aria-label="Navlog waypoint table" tabindex="0">
-  <table class="navlog-table">
+  <table class="navlog-table" data-alternates="{{ alternates|join(',') }}">
     <colgroup><col class="c-wp"><col span="9"><col class="c-act"></colgroup>
     <thead>
       <tr class="grp">
@@ -39,7 +42,7 @@
       {% else %}
       {% set e = r.entry %}
       <tr id="waypoint-{{ i }}" class="navlog-fix{{ ' logged' if e }}">
-        <th scope="row"><button class="fix-expand" type="button" aria-controls="fix-info-{{ i }}" aria-expanded="false">{{ r.ident }}</button></th>
+        <th scope="row"><button class="fix-expand" type="button" aria-controls="fix-info-{{ i }}" aria-expanded="false"><span class="fx-id">{{ r.ident }}</span><span class="fx-dots"></span></button><div class="fx-note"></div></th>
         <td>{{ r.mora or '-' }}</td><td>{{ r.fl or '-' }}</td>
         <td>{{ e.fl if e.fl is defined and e.fl is not none else '-' }}</td>
         <td>{{ r.et or '-' }}</td>
@@ -70,6 +73,21 @@
     </tbody>
   </table>
 </div>
+<div class="fixmenu" id="fix-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-act="divert"><span>Divert</span>{{ ui.ic('route') }}</button>
+  <button type="button" role="menuitem" data-act="edit"><span>Edit Route</span>{{ ui.ic('penplus') }}</button>
+  <button type="button" role="menuitem" data-act="direct"><span>Direct To</span>{{ ui.ic('send') }}</button>
+  <button type="button" role="menuitem" data-act="note"><span>Add Note</span>{{ ui.ic('notes') }}</button>
+  <div class="sep"></div>
+  <button type="button" role="menuitem" data-act="confirm"><span>Confirm Waypoint</span>{{ ui.ic('clock') }}</button>
+</div>
+<dialog class="fix-dialog small ios" id="fix-ask">
+  <h2 id="ask-title"></h2>
+  <form id="ask-form" method="dialog">
+    <div class="fix-box"><label><span class="lbl" id="ask-label"></span><input id="ask-input" autocomplete="off"><select id="ask-select" hidden></select></label></div>
+    <div class="iosbtns"><button type="button" id="ask-cancel">Cancel</button><button type="submit" class="b">Done</button></div>
+  </form>
+</dialog>
 <dialog class="fix-dialog" id="fix-dialog" aria-labelledby="fix-title" data-flight-id="{{ flight_id }}" data-plan="{{ plan_key }}">
   <h2 id="fix-title">CONFIRM<span id="fix-ident"></span></h2>
   <div class="fix-units">ALL WEIGHTS IN {{ leg.units }}</div>
@@ -79,9 +97,9 @@
         <div><div class="lbl">PLND FL</div><div class="val" id="fix-planned-fl"></div></div>
         <div><div class="lbl">PLND TIME</div><div class="val" id="fix-planned-utc"></div></div>
         <div><div class="lbl">PLND FUEL</div><div class="val" id="fix-planned-fuel"></div></div>
-        <label><span class="lbl">ACTUAL FL</span><input id="fix-fl" type="number" inputmode="numeric" min="0" max="600" step="1"></label>
+        <label><span class="lbl">ACTUAL FL</span><input id="fix-fl" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"></label>
         <label><span class="lbl">ACTUAL TIME</span><input id="fix-utc" type="time"></label>
-        <label><span class="lbl">ACTUAL FUEL</span><input id="fix-fuel" type="number" inputmode="numeric" min="0" max="9999999" step="1"></label>
+        <label><span class="lbl">ACTUAL FUEL</span><input id="fix-fuel" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"></label>
       </div>
     </div>
     <label class="fix-box fix-next" id="fix-next-field"><span class="lbl" id="fix-next-label">EST TIME AT NEXT WP</span><input id="fix-next-utc" type="time"></label>
@@ -95,5 +113,5 @@
 </dialog>
 {% endblock %}
 {% block script %}
-<script src="{{ url_for('aviobook.static', filename='navlog-entry.js', v=4) }}" defer></script>
+<script src="{{ url_for('aviobook.static', filename='navlog-entry.js', v=6) }}" defer></script>
 {% endblock %}

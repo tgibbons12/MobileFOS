@@ -148,13 +148,15 @@ class AviobookWeb(unittest.TestCase):
             f'/avio/leg/{leg_id}': ['Fit for duty', 'Generate release', 'FLIGHTS'],
             f'/avio/leg/{leg_id}/ofp': ['Fuel', 'Weights', 'MAX PLND', 'Preflight Reference'],
             f'/avio/leg/{leg_id}/navlog': ['Fuel on board', 'Waypoint'],
-            f'/avio/leg/{leg_id}/packet': ['No release for'],
             f'/avio/leg/{leg_id}/briefing': ['Schedule', 'Dispatch', 'Route', 'Crew'],
-            f'/avio/leg/{leg_id}/briefing/flightbox': ['No messages'],
+            f'/avio/leg/{leg_id}/briefing/flightbox': ['No messages', 'Generate release'],
             f'/avio/leg/{leg_id}/briefing/weather': ['notam-sub-section'],
             f'/avio/leg/{leg_id}/briefing/notams': ['NOTAM'],
             f'/avio/leg/{leg_id}/briefing/atc': ['ATC flight plan'],
             f'/avio/leg/{leg_id}/briefing/bookmarks': ['No bookmarks'],
+            f'/avio/leg/{leg_id}/airports': ['FLIGHT PLAN', 'KBNA', 'Local time'],
+            f'/avio/leg/{leg_id}/airports/KBNA/weather': ['METAR'],
+            f'/avio/leg/{leg_id}/journey': ['Altimeter check', 'Final<br>submit'],
             '/avio/pairings': ['PAIRINGS'],
             '/avio/': ['NO ACTIVE PAIRING', 'Load OFP'],
         }
@@ -192,11 +194,15 @@ class AviobookWeb(unittest.TestCase):
         self.assertEqual(r.mimetype, 'application/pdf')
         self.assertTrue(r.headers['Content-Disposition'].startswith('inline'))
         self.assertEqual(self.c.get(f'/avio/leg/{leg_id}/doc/fi').status_code, 404)
-        page = self.c.get(f'/avio/leg/{leg_id}/packet/wb').get_data(as_text=True)
+        r = self.c.get(f'/avio/leg/{leg_id}/packet/wb')
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(f'/avio/leg/{leg_id}/briefing/flightbox?open=wb', r.headers['Location'])
+        page = self.c.get(r.headers['Location']).get_data(as_text=True)
         self.assertIn('Dispatch Release', page)
         self.assertIn('Takeoff &amp; Landing Report', page)
         self.assertIn(f'/avio/leg/{leg_id}/doc/wb', page)
-        self.assertIn('data-sign="ffd"', page)
+        self.assertIn('data-export-leg=', page)
+        self.assertIn('data-autoopen="wb"', page)
 
 
     def test_pairings_lists_sequences_and_built_legs(self):
@@ -218,7 +224,7 @@ class AviobookWeb(unittest.TestCase):
         self.assertIn('4127', page)
         self.assertIn('1288', page)
         self.assertEqual(page.count('>Build<'), 1)
-        self.assertIn('OPEN', page)
+        self.assertIn('>Open</a>', page)
         self.assertIn('[[1, 1]]', page)
         self.assertIn('1514', self.c.get('/avio/').get_data(as_text=True))
 

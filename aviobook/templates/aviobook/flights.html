@@ -5,18 +5,19 @@
 <main class="main" data-msg-scope>
   <div class="trip">{{ ui.ic('clock') }}<span class="grow">{% if trip %}SEQ {{ trip.seq }}{% if trip.base %} · {{ trip.base }}{% endif %}{% if trip.report %} · REPORT {{ trip.report }}{% endif %}{% else %}NO ACTIVE PAIRING{% endif %}</span>
     <a href="{{ url_for('aviobook.pairing_library') }}">+ ADD PAIRING</a></div>
-  {% for day, rows in days %}
-  <div class="day">{{ day }}</div>
-  {% for leg in rows %}
-  {% if leg.turn %}<div class="turn">{{ ui.ic('clock') }}<div>TURNAROUND TIME<b>{{ leg.turn }}</b></div></div>{% endif %}
+  {% for day in days %}
+  <section class="tday{% if day.future %} future{% endif %}{% if day.active %} active{% endif %}">
+  <div class="day"><span>{{ day.label }}</span>{% if day.report %}<small>RPT {{ day.report }}{% if day.release %} · RLS {{ day.release }}{% endif %}</small>{% endif %}</div>
+  {% for leg in day.legs %}
+  {% if leg.turn %}<div class="turn">{{ ui.ic('clock') }}<div>GROUND TIME<b>{{ leg.turn }}</b></div></div>{% endif %}
   {%- set dep2 = leg.atd or leg.etd -%}{%- set arr2 = leg.ata or leg.eta -%}
-  <a class="card fl{% if leg.id == current_leg %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">
-    <span class="pill {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
+  {% if leg.unbuilt %}<div class="card fl unbuilt">{% else %}<a class="card fl{% if leg.id == current_leg %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">
+    <span class="pill {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>{% endif %}
     <div class="body">
       <div class="end">
         <div class="stn">{{ leg.origin_icao }}{% if leg.origin_iata %} - {{ leg.origin_iata }}{% endif %}</div>
         <div class="nm">{{ leg.origin_name|title }}</div>
-        <div class="tms">{{ ui.ic('dep') }}<span>{{ leg.std }}</span>{% if dep2 %}<span class="{{ 'late' if dep2 > leg.std else 'ok' }}">{{ dep2 }}</span>{% endif %}</div>
+        <div class="tms">{{ ui.ic('dep') }}<span>{{ leg.std }}</span>{% if dep2 and not leg.unbuilt %}<span class="{{ 'late' if dep2 > leg.std else 'ok' }}">{{ dep2 }}</span>{% endif %}</div>
       </div>
       <div class="ln"></div>
       <div class="mid">
@@ -29,12 +30,14 @@
       <div class="end r">
         <div class="stn">{% if leg.destination_iata %}{{ leg.destination_iata }} - {% endif %}{{ leg.destination_icao }}</div>
         <div class="nm">{{ leg.destination_name|title }}</div>
-        <div class="tms">{{ ui.ic('arr') }}<span>{{ leg.sta }}</span>{% if arr2 %}<span class="{{ 'late' if arr2 > leg.sta else 'ok' }}">{{ arr2 }}</span>{% endif %}</div>
+        <div class="tms">{{ ui.ic('arr') }}<span>{{ leg.sta }}</span>{% if arr2 and not leg.unbuilt %}<span class="{{ 'late' if arr2 > leg.sta else 'ok' }}">{{ arr2 }}</span>{% endif %}</div>
       </div>
     </div>
     <div class="go">{{ ui.ic('chev') }}</div>
-  </a>
+  {% if leg.unbuilt %}</div>{% else %}</a>{% endif %}
   {% endfor %}
+  {% if day.overnight %}<div class="turn night">{{ ui.ic('moon') }}<div>OVERNIGHT · {{ day.overnight }}<b>{{ day.rest }}</b></div></div>{% endif %}
+  </section>
   {% endfor %}
   {% if not days %}
   <div class="empty">{% if trip %}No flights built for this pairing. <a href="{{ url_for('aviobook.pairings', seq=trip.seq) }}">Open pairing</a>.{% else %}<a href="{{ url_for('aviobook.pairings') }}">Pick up a pairing</a> to show its flights here.{% endif %}</div>
@@ -81,6 +84,7 @@ function delFlight(id, btn) {
     .then(function (r) { if (!r.ok) throw new Error(); btn.closest('.card').remove(); })
     .catch(function () { btn.disabled = false; });
 }
+(function () { var a = document.querySelector('.card.fl.on') || document.querySelector('.tday.active'); a = a && (a.closest('.tday') || a); if (a && a.previousElementSibling && a.previousElementSibling.classList.contains('tday')) a.scrollIntoView({block: 'start'}); })();
 document.getElementById('sb').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadOfp(); });
 </script>
 {% endblock %}

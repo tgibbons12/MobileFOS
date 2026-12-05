@@ -46,14 +46,14 @@
 
   <div class="tiles">
     <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id) }}">{{ ui.ic('briefing') }}Briefing<br>cards</a>
-    <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
-    {% if leg.release %}<a class="tile" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>{% endif %}
+    <a class="tile{{ ' off' if not has_wx }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
+    <a class="tile{{ ' off' if not leg.release }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>
     <a class="tile" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">{{ ui.ic('ofp') }}OFP</a>
     <a class="tile" href="{{ url_for('aviobook.oooi', leg_id=leg.id) }}">{{ ui.ic('clock') }}OOOI<br>times</a>
   </div>
 
-{%- macro review(key, label, href, sub='') -%}
-  <a class="check" href="{{ href }}" data-tick="{{ leg.id }}:{{ key }}">{{ label }}{% if sub %}<span class="sub">{{ sub }}</span>{% endif %}<span class="st">{{ ui.ic('chev') }}</span><span class="st ok tick">{{ ui.okdot() }}</span></a>
+{%- macro review(key, label, href, sub='', dead=false) -%}
+  <a class="check{{ ' off' if dead }}" href="{{ href }}" data-tick="{{ leg.id }}:{{ key }}">{{ label }}{% if sub %}<span class="sub">{{ sub }}</span>{% endif %}<span class="st">{{ ui.ic('chev') }}</span><span class="st ok tick">{{ ui.okdot() }}</span></a>
 {%- endmacro -%}
 {%- macro event(k, label) -%}
   {%- set t = {'out': leg.atd, 'off': leg.atot, 'on': leg.aldt, 'in': leg.ata}[k] -%}
@@ -75,14 +75,14 @@
   <button class="check" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING OFP…">Flight plan - load from SimBrief<span class="st">{{ ui.ic('chev') }}</span></button>
   {% endif %}
 
-  {{ review('wx', 'Weather - review', url_for('aviobook.briefing', leg_id=leg.id, tab='weather')) }}
-  {{ review('notam', 'NOTAM - review', url_for('aviobook.briefing', leg_id=leg.id, tab='notams')) }}
-  {{ review('atc', 'ATC - review', url_for('aviobook.briefing', leg_id=leg.id, tab='atc')) }}
+  {{ review('wx', 'Weather - review', url_for('aviobook.briefing', leg_id=leg.id, tab='weather'), dead=not has_wx) }}
+  {{ review('notam', 'NOTAM - review', url_for('aviobook.briefing', leg_id=leg.id, tab='notams'), dead=not has_notams and not leg.release) }}
+  {{ review('atc', 'ATC - review', url_for('aviobook.briefing', leg_id=leg.id, tab='atc'), dead=not has_ofp) }}
 
   {% if leg.release %}
-  <a class="check" href="{{ url_for('aviobook.packet', leg_id=leg.id) }}">Generate release<span class="sub">RLS {{ leg.release.number or leg.release.generation }} · {{ leg.release.generated_at }}</span><span class="st ok">{{ ui.okdot() }}</span></a>
+  <a class="check" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox') }}">Generate release<span class="sub">RLS {{ leg.release.number or leg.release.generation }} · {{ leg.release.generated_at }}</span><span class="st ok">{{ ui.okdot() }}</span></a>
   {% else %}
-  <button class="check" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-then="{{ url_for('aviobook.packet', leg_id=leg.id) }}" data-busy="GENERATING RELEASE…">Generate release<span class="st">{{ ui.ic('chev') }}</span></button>
+  <button class="check" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-then="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox') }}" data-busy="GENERATING RELEASE…">Generate release<span class="st">{{ ui.ic('chev') }}</span></button>
   {% endif %}
 
   {% if leg.accepted_at %}
@@ -93,25 +93,25 @@
   </section>
 
   <section data-phase="push"{% if phase != 'push' %} hidden{% endif %}>
-  {% if leg.release %}{{ review('tlr', 'Takeoff data - review', url_for('aviobook.packet', leg_id=leg.id, doc='wb')) }}{% endif %}
+  {% if leg.release %}{{ review('tlr', 'Takeoff data - review', url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wb')) }}{% endif %}
   {{ review('fbox', 'Flightbox - review', url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox')) }}
   {{ event('out', 'OUT - block out') }}
   </section>
 
   <section data-phase="before"{% if phase != 'before' %} hidden{% endif %}>
-  {{ review('route', 'ATC route - verify', url_for('aviobook.briefing', leg_id=leg.id, tab='atc')) }}
-  {% if leg.release %}{{ review('tlr2', 'Takeoff data - confirm', url_for('aviobook.packet', leg_id=leg.id, doc='wb')) }}{% endif %}
+  {{ review('route', 'ATC route - verify', url_for('aviobook.briefing', leg_id=leg.id, tab='atc'), dead=not has_ofp) }}
+  {% if leg.release %}{{ review('tlr2', 'Takeoff data - confirm', url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox', open='wb')) }}{% endif %}
   {{ event('off', 'OFF - takeoff') }}
   </section>
 
   <section data-phase="takeoff"{% if phase != 'takeoff' %} hidden{% endif %}>
-  {{ review('navlog', 'Navlog - waypoint log', url_for('aviobook.navlog', leg_id=leg.id)) }}
-  {{ review('dwx', leg.destination_icao ~ ' weather - review', url_for('aviobook.briefing', leg_id=leg.id, tab='weather')) }}
+  {{ review('navlog', 'Navlog - waypoint log', url_for('aviobook.navlog', leg_id=leg.id), dead=not has_ofp) }}
+  {{ review('dwx', leg.destination_icao ~ ' weather - review', url_for('aviobook.briefing', leg_id=leg.id, tab='weather'), dead=not has_wx) }}
   {{ event('on', 'ON - landing') }}
   </section>
 
   <section data-phase="arrival"{% if phase != 'arrival' %} hidden{% endif %}>
-  {{ review('dnotam', leg.destination_icao ~ ' NOTAM - review', url_for('aviobook.briefing', leg_id=leg.id, tab='notams')) }}
+  {{ review('dnotam', leg.destination_icao ~ ' NOTAM - review', url_for('aviobook.briefing', leg_id=leg.id, tab='notams'), dead=not has_notams and not leg.release) }}
   {{ event('in', 'IN - block in') }}
   </section>
 

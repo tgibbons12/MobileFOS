@@ -1,3 +1,51 @@
+## 2026-12-05 — Aviobook: Airports module, navlog waypoint tools, journey log, portrait tabs
+
+- Aviobook Flights: whole active pairing by duty day (DAY n · date, report/release), sticky day headers, legs not yet built shown greyed, later days dimmed, GROUND TIME between legs and OVERNIGHT bar between days; opens scrolled to the active leg's day. Backup .backups/20261205T0340Z.
+- Aviobook navlog: iOS-style context menu and alert, swipe actions that slide the row (touch events so the table scroll can't swallow them), decimal keypad on numeric fields; server accepts decimal FL/fuel. Backup .backups/20261205T0335Z.
+- Airports (bottom nav): flight-plan airports (DEP/DEST/ALTN with elevation, planned runway and VFR/MVFR/IFR/LIFR badge from the METAR) plus search over airportsdata. Detail shows ICAO - IATA, place, temperature/cloud/wind from the METAR, and INFO (local time with GMT offset, sunrise, sunset, curfew), WEATHER (METAR/TAF), NOTAMS (airport NOTAMs), ATC (planned runway, transition alt/level, ATIS). DOCS is greyed (no airport documents yet). New OFP loads keep per-airport weather/NOTAMs/ATIS (views.stations_from_xml); older OFPs fall back to the airport codes.
+- Navlog: long press opens Divert / Edit route / Direct to / Add note / Confirm waypoint. Swipe right adds up to three check dots (fourth clears); swipe left confirms. Notes, added waypoints, direct-to (skipped fixes dimmed) and divert (row appended, remaining fixes struck) are kept on the device per plan. Validation banners: USING CONT FUEL, EST LDG FUEL BELOW MIN DIVERSION FUEL AT DEST, EST LDG FUEL BELOW FRES FUEL, INSUFFICIENT FUEL, DELAY UPON LANDING EST hh:mm; estimated landing weight turns red above MLW.
+- Journey log (OFP rail, sample): navigation checks, rank IRS, altimeter check (flags >200 ft spread), compass check (deviation), two photo attachments, Clear and Final submit; kept on the device.
+- Portrait: the OFP side menu becomes a thin top tab bar; the airports list stacks above the detail.
+- Changed aviobook/__init__.py, views.py, templates (airports, ofp_journey new; shell, _ui, ofp_base, ofp_navlog), navlog-entry.js (v=5), avio.css (v=26); tests cover the new pages. Backup: .backups/20261205T0325Z.
+
+## 2026-12-05 — Aviobook fuel and weights: roomier tables, MAX filled where SimBrief gives it
+
+- Fuel/Weights rows 38px with 15px values (were 23px/12px), wider gaps. MAX column: ZFW, TOW (structural max first), LGW, and FOB (max fuel capacity) from the flight plan; the local test plan had no max weights, which is why the column looked empty. Changed aviobook/views.py, avio.css (v=24). Backup: .backups/20261205T0315Z.
+
+## 2026-12-05 — Aviobook fuel and weights use the internal release's own labels
+
+- When a flight has an internally generated release (JetPlan format, pinned for Aviobook), the Fuel and Weights tables label and order rows the way that release prints them: BURN, CONTNGNCY, ALTN, RESERVE, BRAKE RLS, EXTRA, TANKER, TAXI FUEL, RAMP FUEL; TXWT, SOW, PYLD, ZFW, FOB, TOW, BURN, LGW. Without a release the SimBrief labels stay. Briefing overview fuel follows the same rule. Changed aviobook/views.py (jetplan_fuel_rows, jetplan_weight_rows), aviobook/__init__.py, briefing.html. Backup: .backups/20261205T0315Z. Validation: tests/test_aviobook_web.py 13 passed; rendered in Chromium.
+
+## 2026-12-05 — Aviobook: release lives under Briefing > Flightbox; navlog matched to device screenshots
+
+- Release packet removed from the OFP side rail. The release documents are Flightbox attachments (four-up thumbnail cards, as in the AvioBook charts screen) with Generate/Regenerate beside the heading. Every link that went to the packet page (preflight tiles and checklist rows, W&B nav, OFP fuel buttons, bookmarks) now goes to Flightbox, opening the named document straight into the viewer; /avio/leg/<id>/packet[/<doc>] redirects there, so no page loops back through another. ofp_packet.html deleted.
+- Navlog: rows back to 48px with idents the same size and weight as the values, 5px row gap, the confirm bar flush on the row's right edge, summary as one panel with four cells, waypoint column 40% wide. The PR's earlier extra spacing is removed.
+- Changed aviobook/__init__.py, templates briefing/ofp_base/ofp_fuel/preflight/shell/ofp_navlog, avio.css (v=23); tests/test_aviobook_web.py needles for the redirect. Backup: .backups/20261205T0310Z. Validation: 13 passed; rendered in Chromium.
+
+## 2026-12-05 — Aviobook header: flight info centred
+
+- The flight info block (flight, tail, route, times) sits centred in the header; its two lines stay left-aligned with each other. Changed avio.css, shell.html (css v=22).
+
+## 2026-12-05 — Aviobook viewer: title centred in the bar
+
+- Document title sits centred in the viewer bar (per device photo). Changed avio.css, shell.html (css v=21).
+
+## 2026-12-05 — Aviobook document viewer: thumbnail, inline, full screen
+
+- Three steps: document thumbnail card, tap opens the document inline over everything below the top bar, full screen covers the top bar too and adds Export. The viewer bar shows the document title, then pen, bookmark, day/night and previous/next page with "n / N". Pen ink, bookmarks and night mode stay on the device (localStorage). Arrow keys page. Changed aviobook/static/avio.js, avio.css, templates shell.html, _ui.html (icons, export macro), ofp_packet.html, briefing.html. Backup: .backups/20261205T0300Z. Validation: tests/test_aviobook_web.py 13 passed; viewer driven in Chromium (paging, bookmark, night, pen stroke saved, full screen keeps the page and shows Export).
+
+## 2026-12-05 — Aviobook: no PDF renders inline
+
+- Release packet shows document cards (first-page thumbnail, title, code, Export) instead of an inline full-page viewer; tapping a card or list item opens the PDF window. The NOTAMs tab fallback is a card too. Takeoff data links (tile, phase checklists) open the TLR straight into the window. Changed ofp_packet.html, briefing.html, preflight.html, avio.js, avio.css, shell.html. Backup: .backups/20261205T0255Z. Validation: tests/test_aviobook_web.py 13 passed; rendered in Chromium.
+
+## 2026-12-05 — Aviobook: PDF window, greyed dead links, roomier pairings and navlog
+
+- Tapping a PDF (release packet viewer, Flightbox attachments) opens it in a large window with zoom and Enter full screen; Escape or the backdrop closes it. Changed aviobook/static/avio.js, avio.css, shell.html, briefing.html.
+- Links with nothing behind them are greyed and inert: briefing tabs (weather, NOTAMs, ATC, bookmarks), OFP side rail without an OFP, preflight tiles and checklist rows (weather, takeoff data, ATC, navlog, NOTAMs). Changed aviobook/__init__.py, briefing.html, ofp_base.html, preflight.html, avio.css.
+- Pairings detail rebuilt as one card per leg (route, local times, block, equipment, Build/Open) under a day header with report/release, a stats strip, and more spacing in the pairing list. Changed pairings.html, avio.css; test needle updated to the new Open button.
+- Navlog: taller rows, wider gaps and padding, larger waypoint idents and summary values.
+- Backups: .backups/20261205T0242Z, .backups/20261205T0250Z. Validation: tests/test_aviobook_web.py 13 passed; screens rendered in Chromium at 1180x820.
+
 ## 2026-12-05 — Aviobook header clears the iPad status-bar blur
 
 - As a home-screen app the page runs under the iPad status bar, and its blur softened the first header line. The header now starts below it (safe-area inset plus 24px in standalone mode). Changed aviobook/static/avio.css, shell.html. Backup: .backups/20261205T0222Z/avio.css.

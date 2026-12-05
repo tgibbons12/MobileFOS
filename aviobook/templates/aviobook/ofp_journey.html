@@ -1,0 +1,106 @@
+{% extends 'aviobook/ofp_base.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block ofp %}
+<form class="jlog" id="jlog" data-key="avio-jlog:{{ leg.id }}" autocomplete="off">
+  <div class="jdone" hidden>{{ ui.okdot() }}<span>JOURNEY LOG SUBMITTED</span></div>
+  <div class="toolbar jtools">
+    <button class="btn" type="button" id="jl-clear">{{ ui.ic('redo') }}Clear<br>journey log</button>
+    <button class="btn pri" type="button" id="jl-submit">{{ ui.ic('send') }}Final<br>submit</button>
+  </div>
+
+  <h2 class="jsec">Navigation</h2>
+  <div class="jgrid g4">
+    <div class="k">Confirm present position</div><div><input class="jin" name="ppos" placeholder="N3251.2 W09650.6"></div><div></div>
+    <label class="jchk"><input type="checkbox" name="ppos_ok"><span></span></label>
+    <div class="k">Navigation accuracy check</div><div></div><div></div>
+    <label class="jchk"><input type="checkbox" name="nav_ok"><span></span></label>
+    <div class="k">Rank IRS</div><div></div>
+    <label class="jrad"><input type="radio" name="irs" value="L"><span></span>Left</label>
+    <label class="jrad"><input type="radio" name="irs" value="R"><span></span>Right</label>
+  </div>
+
+  <h2 class="jsec">Altimeter check</h2>
+  <div class="jgrid g3 half">
+    <div class="k">Example: 38020</div><div class="k">* Max diff +/- 200ft</div><div></div>
+    <div class="k">Capt</div><div class="k">F/O</div><div class="k">Stdby</div>
+    <input class="jin" name="alt_c" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="alt_f" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="alt_s" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*">
+  </div>
+  <div class="jflag" id="alt-flag" hidden>ALTIMETERS DIFFER BY MORE THAN 200 FT</div>
+
+  <h2 class="jsec">Compass check</h2>
+  <div class="jgrid g4">
+    <div class="k">Enter magnetic hdg</div><div></div><div></div><div></div>
+    <div class="k">Capt</div><div class="k">F/O</div><div class="k">Stdby</div><div class="k">Deviation</div>
+    <input class="jin" name="hdg_c" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="hdg_f" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="hdg_s" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><div class="jdev" id="hdg-dev"></div>
+  </div>
+
+  <h2 class="jsec">Attachments</h2>
+  <div class="jgrid g1"><div class="k">Add pictures as needed</div></div>
+  <div class="jpics">
+    {% for n in (1, 2) %}<label class="jpic"><input type="file" accept="image/*" data-pic="{{ n }}" hidden><span class="plus">+</span><img alt="" hidden></label>{% endfor %}
+  </div>
+</form>
+<script>
+(function () {
+  var f = document.getElementById('jlog'), key = f.dataset.key;
+  function load() { try { return JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { return {}; } }
+  function save(st) { try { localStorage.setItem(key, JSON.stringify(st)); } catch (e) {} }
+  function num(n) { var v = f.elements[n].value.trim(); return v === '' ? null : Number(v); }
+  function checks() {
+    var a = ['alt_c', 'alt_f', 'alt_s'].map(num).filter(function (v) { return v !== null && !isNaN(v); });
+    document.getElementById('alt-flag').hidden = a.length < 2 || Math.max.apply(null, a) - Math.min.apply(null, a) <= 200;
+    var c = num('hdg_c'), s = num('hdg_s'), d = document.getElementById('hdg-dev');
+    if (c === null || s === null) { d.textContent = ''; return; }
+    var dev = ((c - s + 540) % 360) - 180;
+    d.textContent = (dev > 0 ? '+' : '') + dev + '°';
+    d.classList.toggle('bad', Math.abs(dev) > 4);
+  }
+  function lock(st) {
+    var done = !!st.submitted;
+    f.querySelector('.jdone').hidden = !done;
+    if (done) f.querySelector('.jdone span').textContent = 'JOURNEY LOG SUBMITTED ON ' + st.submitted;
+    Array.prototype.forEach.call(f.elements, function (el) { if (el.id !== 'jl-clear') el.disabled = done; });
+  }
+  function fill() {
+    var st = load();
+    Array.prototype.forEach.call(f.elements, function (el) {
+      if (!el.name) return;
+      if (el.type === 'checkbox') el.checked = !!st[el.name];
+      else if (el.type === 'radio') el.checked = st[el.name] === el.value;
+      else el.value = st[el.name] || '';
+    });
+    f.querySelectorAll('[data-pic]').forEach(function (inp) {
+      var src = st['pic' + inp.dataset.pic], img = inp.parentNode.querySelector('img');
+      img.hidden = !src; if (src) img.src = src;
+      inp.parentNode.querySelector('.plus').hidden = !!src;
+    });
+    checks(); lock(st);
+  }
+  f.addEventListener('input', function (e) {
+    var el = e.target, st = load();
+    if (!el.name) return;
+    st[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+    save(st); checks();
+  });
+  f.querySelectorAll('[data-pic]').forEach(function (inp) {
+    inp.addEventListener('change', function () {
+      var file = inp.files[0]; if (!file) return;
+      var im = new Image(), url = URL.createObjectURL(file);
+      im.onload = function () {
+        var c = document.createElement('canvas'), k = Math.min(1, 1200 / Math.max(im.width, im.height));
+        c.width = im.width * k; c.height = im.height * k;
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        var st = load(); st['pic' + inp.dataset.pic] = c.toDataURL('image/jpeg', 0.7); save(st); fill();
+      };
+      im.src = url;
+    });
+  });
+  document.getElementById('jl-clear').addEventListener('click', function () { localStorage.removeItem(key); fill(); });
+  document.getElementById('jl-submit').addEventListener('click', function () {
+    var st = load(), d = new Date();
+    st.submitted = d.toISOString().slice(0, 16).replace('T', ' ') + 'Z'; save(st); fill();
+  });
+  fill();
+})();
+</script>
+{% endblock %}

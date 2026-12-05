@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#031d2a">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=16) }}">
+<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=28) }}">
 </head>
 <body>
 <header class="hdr">
@@ -38,7 +38,8 @@
   {%- if key == 'pairings' %}{% set href = url_for('aviobook.pairings') %}
   {%- elif key == 'ofp' and nav_leg %}{% set href = url_for('aviobook.ofp', leg_id=nav_leg) %}
   {%- elif key == 'briefing' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg) %}
-  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.packet', leg_id=nav_leg, doc='wb') %}
+  {%- elif key == 'airports' %}{% set href = url_for('aviobook.airports', leg_id=nav_leg) if nav_leg else url_for('aviobook.airports_home') %}
+  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg, tab='flightbox', open='wb') %}
   {%- else %}{% set href = '' %}{% endif %}
   <a href="{{ href or '#' }}" class="{{ 'on' if module == key }}{{ ' off' if not href }}">{{ ui.ic(key) }}{{ label }}</a>
   {%- endfor %}
@@ -56,7 +57,26 @@
     </div>
   </div>
 </div>
-<script src="{{ url_for('aviobook.static', filename='avio.js', v=2) }}"></script>
+<div class="pdfwin" id="pdfwin" role="dialog" aria-modal="true" aria-label="Document">
+  <div class="pw">
+    <div class="pw-bar">
+      <button class="pt" type="button" data-pw-close aria-label="Close">{{ ui.ic('close') }}</button>
+      <span class="pw-title"></span>
+      <button class="pt" type="button" data-pw-pen aria-label="Pen" aria-pressed="false">{{ ui.ic('pen') }}</button>
+      <button class="pt" type="button" data-pw-mark aria-label="Bookmark page" aria-pressed="false">{{ ui.ic('bookmark') }}</button>
+      <button class="pt" type="button" data-pw-night aria-label="Night mode" aria-pressed="false">{{ ui.ic('moon') }}</button>
+      <span class="pw-sep"></span>
+      <button class="pt" type="button" data-pw-prev aria-label="Previous page">{{ ui.ic('chevl') }}</button>
+      <span class="pw-pages"></span>
+      <button class="pt" type="button" data-pw-next aria-label="Next page">{{ ui.ic('chev') }}</button>
+      <span class="pw-sep"></span>
+      <button class="pt" type="button" data-pw-fs aria-label="Full screen">{{ ui.ic('expand') }}</button>
+      <a class="btn pri pw-export" href="#" data-pw-export>{{ ui.ic('export') }}Export</a>
+    </div>
+    <div class="pw-body pdf"></div>
+  </div>
+</div>
+<script src="{{ url_for('aviobook.static', filename='avio.js', v=5) }}"></script>
 {% block script %}{% endblock %}
 </body>
 </html>

@@ -4,9 +4,9 @@
   <span class="lbl">All weights in {{ leg.units }}</span>
   {% if leg.release %}
   <button class="btn" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-body='{"force":true}' data-busy="REGENERATING…">{{ ui.ic('redo') }}Regenerate release</button>
-  <a class="btn pri" href="{{ url_for('aviobook.packet', leg_id=leg.id) }}">{{ ui.ic('send') }}Release packet</a>
+  <a class="btn pri" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox') }}">{{ ui.ic('send') }}Release packet</a>
   {% else %}
-  <button class="btn pri" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-then="{{ url_for('aviobook.packet', leg_id=leg.id) }}" data-busy="GENERATING…">{{ ui.ic('send') }}Generate release</button>
+  <button class="btn pri" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-then="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox') }}" data-busy="GENERATING…">{{ ui.ic('send') }}Generate release</button>
   {% endif %}
 </div>
 <div class="msg"></div>
