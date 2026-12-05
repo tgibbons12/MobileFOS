@@ -1,3 +1,20 @@
+## 2026-12-05 — Aviobook header clears the iPad status-bar blur
+
+- As a home-screen app the page runs under the iPad status bar, and its blur softened the first header line. The header now starts below it (safe-area inset plus 24px in standalone mode). Changed aviobook/static/avio.css, shell.html. Backup: .backups/20261205T0222Z/avio.css.
+
+## 2026-12-05 — Aviobook preflight: working phase-of-flight checklist
+
+- The PREFLIGHT / PUSH BACK / BEFORE TAKEOFF / TAKEOFF / ARRIVAL / POST FLIGHT tabs were dead links. Each now shows its own checklist and the screen opens on the phase the OOOI times put the flight in (no OUT: Preflight; OUT: Before takeoff; OFF: Takeoff; ON: Arrival; IN: Post flight).
+- Preflight adds ATC - review. Push back: takeoff data, Flightbox, OUT. Before takeoff: ATC route, takeoff data, OFF. Takeoff: navlog waypoint log, destination weather, ON. Arrival: destination NOTAMs, IN. Post flight: OOOI complete, Flightbox, next flight. OOOI rows tick from the saved times; review rows tick once opened (kept on the device).
+- Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html. Backups: .backups/20261205T0222Z.
+- Validation: tests/test_aviobook_web.py 13 passed; phases rendered in Chromium with and without OOOI times.
+
+## 2026-12-05 — Aviobook preflight: FLIGHTS back link above the flight card
+
+- The "‹ FLIGHTS" link was a column inside the preflight flight card. It is now a small link above the card, as in AvioBook, so the card runs full width. Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html (stylesheet version). Backups: .backups/20261205T0201Z.
+- The OOOI TIMES tile opened MobileCCI's FOS page. It now opens an OOOI page inside /avio (/avio/leg/<id>/oooi): one row per event with SCHED, ACTUAL and DIFF, times that save when changed, a totals line and Clear that saves through MobileCCI's /fos/<id>/completion, so the arc and flight cards pick up the actuals. New aviobook/templates/aviobook/oooi.html and aviobook/static/oooi.js; aviobook/views.py passes the saved actual times.
+- Validation: tests/test_aviobook_web.py 13 passed; preflight rendered in Chromium at 1180×820, OUT and OFF saved by editing the times and shown on the arc as ATD/ATOT.
+
 ## 2026-12-05 — Aviobook screens matched to the AvioBook reference shots
 
 - Navlog: FLIGHT LEVEL / OVERFLIGHT / FUEL ON BOARD column groups with MA, PLND, ACT/EST, TREND; plain rows with the cyan confirm bar on the right (green once logged); trends as "+ 00:03 ↑". Landing-estimate strip and an expand/collapse-all button. Long press, swipe left or the bar opens the CONFIRM waypoint popup in the reference layout (PLND FL/TIME/FUEL, ACTUAL inputs pre-filled from the plan, EST TIME AT NEXT WP, CANCEL / DONE).

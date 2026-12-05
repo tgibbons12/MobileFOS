@@ -1,0 +1,35 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · OOOI · {{ leg.flight }}{% endblock %}
+{% block body %}
+<main class="main" data-msg-scope id="oooi"
+  data-url="{{ url_for('completed_flight', leg_id=leg.id) }}" data-oooi='{{ leg.oooi|tojson }}'>
+  <a class="backlink" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">&lsaquo; PREFLIGHT</a>
+  {{ ui.banners(leg) }}
+  <div class="toolbar">
+    <span class="lbl">All times in UTC</span>
+    <button class="btn" type="button" id="oooi-clear">Clear OOOI</button>
+  </div>
+  <table class="t oooi-t">
+    <thead><tr><th></th><th>SCHED</th><th>ACTUAL</th><th>DIFF</th></tr></thead>
+    <tbody>
+    {% for k, ref_label, ref in [('out', 'STD', leg.std), ('off', '', ''), ('on', 'ETA', leg.eta), ('in', 'STA', leg.sta)] %}
+      <tr data-key="{{ k }}" data-ref="{{ ref }}"><td class="ev">{{ k|upper }}</td>
+        <td class="muted">{% if ref %}<span class="rl">{{ ref_label }}</span> {{ ref }}{% else %}-{% endif %}</td>
+        <td><input id="oooi-{{ k }}" type="time" aria-label="{{ k|upper }} UTC"></td>
+        <td class="df">-</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="otot">
+    <span><span class="lbl">Taxi out</span> <b data-span="out-off">-</b></span>
+    <span><span class="lbl">Flight</span> <b data-span="off-on">-</b></span>
+    <span><span class="lbl">Taxi in</span> <b data-span="on-in">-</b></span>
+    <span><span class="lbl">Block</span> <b data-span="out-in">-</b></span>
+  </div>
+  <div class="msg" id="oooi-status" role="status"></div>
+</main>
+{% endblock %}
+{% block script %}
+<script src="{{ url_for('aviobook.static', filename='oooi.js', v=6) }}" defer></script>
+{% endblock %}
