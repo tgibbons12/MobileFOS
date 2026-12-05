@@ -193,6 +193,44 @@ def fuel_rows(ofp):
             for l, v, tm in rows if _num(v) is not None]
 
 
+def _mins(t):
+    t = str(t or "").replace(":", "").strip()
+    return int(t[:-2] or 0) * 60 + int(t[-2:]) if t.isdigit() and len(t) >= 3 else 0
+
+
+def _hm(m):
+    return f"{m // 60:02d}:{m % 60:02d}" if m else ""
+
+
+def jetplan_fuel_rows(ofp):
+    """Fuel lines as the internally generated (JetPlan-format) release prints them."""
+    f = ofp.get("fuel") or {}
+    br = sum(_mins(f.get(k)) for k in ("t_enroute", "t_contingency", "t_reserve"))
+    rows = [("BURN", f.get("enroute_burn"), colon(f.get("t_enroute"))),
+            ("CONTNGNCY", f.get("contingency"), colon(f.get("t_contingency"))),
+            ("ALTN", f.get("alternate_burn"), colon(f.get("t_alternate"))),
+            ("RESERVE", f.get("reserve"), colon(f.get("t_reserve"))),
+            ("BRAKE RLS", f.get("min_takeoff"), _hm(br)),
+            ("EXTRA", f.get("extra") or 0, ""),
+            ("TANKER", f.get("tanker") or 0, ""),
+            ("TAXI FUEL", f.get("taxi_out"), colon(f.get("t_taxi"))),
+            ("RAMP FUEL", f.get("plan_ramp"), "")]
+    return [{"label": l, "plnd": fmt_num(v), "time": tm, "key": l == "RAMP FUEL"}
+            for l, v, tm in rows if _num(v) is not None]
+
+
+def jetplan_weight_rows(ofp):
+    w = ofp.get("weights") or {}
+    f = ofp.get("fuel") or {}
+    zfw, ramp = _num(w.get("zero_fuel")), _num(f.get("plan_ramp"))
+    txwt = w.get("ramp") or (zfw + ramp if zfw is not None and ramp is not None else None)
+    rows = [("TXWT", txwt, ""), ("SOW", w.get("oew"), ""), ("PYLD", w.get("payload"), ""),
+            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("FOB", f.get("plan_ramp"), ""),
+            ("TOW", w.get("takeoff"), w.get("max_tow")), ("BURN", f.get("enroute_burn"), ""),
+            ("LGW", w.get("landing"), w.get("max_ldw"))]
+    return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
+
+
 def weight_rows(ofp):
     w = ofp.get("weights") or {}
     f = ofp.get("fuel") or {}

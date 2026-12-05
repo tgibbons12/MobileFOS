@@ -43,7 +43,7 @@
     </div>
     <h2 class="sec">{{ ui.ic('fuel') }}Fuel</h2>
     <div class="panel grid">
-      {% for r in fuel if r.label in ('ENROUTE','CONT/HOLD','RESERVE','DISPATCH ADD','MAX PLND','ARR FUEL') %}
+      {% for r in fuel if r.label in ('ENROUTE','CONT/HOLD','RESERVE','DISPATCH ADD','MAX PLND','ARR FUEL','BURN','CONTNGNCY','BRAKE RLS','EXTRA','RAMP FUEL') %}
       <div><div class="lbl">{{ r.label }}</div><div class="val">{{ r.plnd }} {{ leg.units }}</div></div>
       {% endfor %}
     </div>

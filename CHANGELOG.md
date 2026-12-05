@@ -1,3 +1,7 @@
+## 2026-12-05 — Aviobook fuel and weights use the internal release's own labels
+
+- When a flight has an internally generated release (JetPlan format, pinned for Aviobook), the Fuel and Weights tables label and order rows the way that release prints them: BURN, CONTNGNCY, ALTN, RESERVE, BRAKE RLS, EXTRA, TANKER, TAXI FUEL, RAMP FUEL; TXWT, SOW, PYLD, ZFW, FOB, TOW, BURN, LGW. Without a release the SimBrief labels stay. Briefing overview fuel follows the same rule. Changed aviobook/views.py (jetplan_fuel_rows, jetplan_weight_rows), aviobook/__init__.py, briefing.html. Backup: .backups/20261205T0315Z. Validation: tests/test_aviobook_web.py 13 passed; rendered in Chromium.
+
 ## 2026-12-05 — Aviobook: release lives under Briefing > Flightbox; navlog matched to device screenshots
 
 - Release packet removed from the OFP side rail. The release documents are Flightbox attachments (four-up thumbnail cards, as in the AvioBook charts screen) with Generate/Regenerate beside the heading. Every link that went to the packet page (preflight tiles and checklist rows, W&B nav, OFP fuel buttons, bookmarks) now goes to Flightbox, opening the named document straight into the viewer; /avio/leg/<id>/packet[/<doc>] redirects there, so no page loops back through another. ofp_packet.html deleted.

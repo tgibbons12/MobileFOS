@@ -274,6 +274,10 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             context["plan_key"] = views.navlog_plan_key(ofp)
         if template == "ofp_fuel":
             context["reference"] = views.preflight_reference(ofp, leg)
+            if leg.get("release"):
+                # Internally generated release: label rows the way that release prints them.
+                context["fuel"] = views.jetplan_fuel_rows(ofp)
+                context["weights"] = views.jetplan_weight_rows(ofp)
         return _screen(template, "ofp", leg=leg, ofp=ofp, section=section,
                        flight_id=flight.id if flight else None, **context)
 
@@ -370,7 +374,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         marks = [docs[_BOOKMARK_KINDS[c]] for c in (row.data or {}).get("bookmarked_docs") or []
                  if _BOOKMARK_KINDS.get(c) in docs]
         return _screen("briefing", "briefing", leg=leg, ofp=data, tab=tab, messages=messages,
-                       bookmarks=marks, fuel=views.fuel_rows(data))
+                       bookmarks=marks,
+                       fuel=views.jetplan_fuel_rows(data) if leg.get("release") else views.fuel_rows(data))
 
     # --- pairings ---------------------------------------------------------
 
