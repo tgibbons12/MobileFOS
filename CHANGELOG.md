@@ -1,3 +1,8 @@
+## 2026-12-05 — Aviobook test follows the live navlog headings
+
+- tests/test_aviobook_web.py looked for the old static navlog's "FOB" column; the live navlog (999403a) labels it "Fuel on board". Test-only change. Backup: .backups/20261204T235106Z/test_aviobook_web.main.py.
+- Validation: tests/test_aviobook_web.py 13 passed.
+
 ## 2026-12-04 — Aviobook: keep the old OFP page inside /avio
 
 - Removed the "Full OFP" link from the OFP side menu: it opened the old rendered Avio OFP page, which the new Fuel and Weights, Navlog and Release Packet screens replace.

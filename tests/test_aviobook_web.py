@@ -147,7 +147,7 @@ class AviobookWeb(unittest.TestCase):
         pages = {
             f'/avio/leg/{leg_id}': ['Fit for duty', 'Generate release', 'FLIGHTS'],
             f'/avio/leg/{leg_id}/ofp': ['Fuel', 'Weights', 'MAX PLND', 'Preflight Reference'],
-            f'/avio/leg/{leg_id}/navlog': ['FOB', 'class="fix"'],
+            f'/avio/leg/{leg_id}/navlog': ['Fuel on board', 'Waypoint'],
             f'/avio/leg/{leg_id}/packet': ['No release for'],
             f'/avio/leg/{leg_id}/briefing': ['Schedule', 'Dispatch', 'Route', 'Crew'],
             f'/avio/leg/{leg_id}/briefing/flightbox': ['No messages'],
