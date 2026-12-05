@@ -1,5 +1,6 @@
 ## 2026-12-05 — Aviobook: Airports module, navlog waypoint tools, journey log, portrait tabs
 
+- Aviobook: in-app numeric keypad for numeric fields (iPad has no number pad; dialog moves up while it shows); navlog fuel typed in thousands (23.3 -> 23,300); CONFIRM FL/time/fuel boxes same size; larger ATC flight plan bars. Backup .backups/20261205T0401Z.
 - Aviobook: preflight swoop puts the airports above a full-width line (like Briefing); portrait fixes for the PDF bar (title no longer under the tools) and pairing rows (flight number under the route). Backup .backups/20261205T0356Z.
 - Aviobook Flights: whole active pairing by duty day (DAY n · date, report/release), sticky day headers, legs not yet built shown greyed, later days dimmed, GROUND TIME between legs and OVERNIGHT bar between days; opens scrolled to the active leg's day. Backup .backups/20261205T0340Z.
 - Aviobook navlog: iOS-style context menu and alert, swipe actions that slide the row (touch events so the table scroll can't swallow them), decimal keypad on numeric fields; server accepts decimal FL/fuel. Backup .backups/20261205T0335Z.

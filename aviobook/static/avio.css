@@ -641,3 +641,21 @@ input.jin{display:block}
   .pr-rt{flex-wrap:wrap;row-gap:2px;min-width:0}
   .pr-rt em{flex-basis:100%;margin-left:0}
 }
+/* ATC flight plan: larger bars */
+.panel.atc{gap:18px 20px;padding:16px 18px;margin-bottom:10px}
+.panel.atc .lbl{font-size:13px}
+.panel.atc .val{font-size:18px;margin-top:3px}
+/* navlog CONFIRM: FL, time and fuel boxes the same size */
+.fix-dialog input{display:block;box-sizing:border-box;min-width:0;height:36px;-webkit-appearance:none;appearance:none;font-size:16px;line-height:normal}
+.fix-dialog input[type=time]::-webkit-date-and-time-value{text-align:right;min-height:1.2em}
+.fix-dialog input[type=time]::-webkit-calendar-picker-indicator{display:none}
+.fix-fields label{min-width:0}
+/* numeric keypad */
+.numpad{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:300;width:min(360px,calc(100vw - 20px));
+  display:grid;grid-template-columns:repeat(3,1fr);gap:7px;padding:8px;background:rgba(40,52,62,.92);
+  -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.numpad[hidden]{display:none}
+.numpad button{height:50px;border:0;border-radius:8px;background:rgba(255,255,255,.16);color:#fff;font:500 24px -apple-system,system-ui,sans-serif}
+.numpad button:active{background:rgba(255,255,255,.34)}
+.numpad .done{grid-column:1/-1;height:44px;background:var(--accent);color:var(--chrome);font-size:17px;font-weight:600}
+dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:calc(100dvh - 340px)}
