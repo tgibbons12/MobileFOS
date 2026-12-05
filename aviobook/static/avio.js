@@ -368,11 +368,10 @@ window.toggleNotamSub = function (id) {
     field = input;
     var dlg = input.closest('dialog[open]');
     (dlg || document.body).appendChild(pad);
-    if (dlg) dlg.classList.add('pad-up');
     pad.hidden = false;
   }
   function hide() {
-    if (pad) { pad.hidden = true; var d = pad.closest('dialog'); if (d) d.classList.remove('pad-up'); }
+    if (pad) pad.hidden = true;
     field = null;
   }
   function numeric(el) { return el && el.matches && el.matches('input[inputmode="decimal"], input[data-numpad]'); }
@@ -391,6 +390,8 @@ window.toggleNotamSub = function (id) {
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', prep); else prep();
+  // Fields added later (navlog entry, RVSD) must never summon the system keyboard either.
+  new MutationObserver(prep).observe(document.documentElement, {childList: true, subtree: true});
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
   document.addEventListener('close', function () { hide(); }, true);
 })();

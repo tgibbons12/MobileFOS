@@ -69,8 +69,21 @@ def clock(iso):
         return ""
 
 
+def airline_icao(rec):
+    """Operator ICAO for a leg: airline_icao, else airline_iata (a 3-letter operator code, or IATA mapped to ICAO)."""
+    import sys
+    icao = (rec.get("airline_icao") or "").strip().upper()
+    if icao:
+        return icao
+    code = (rec.get("airline_iata") or rec.get("operator") or "").strip().upper()
+    if len(code) == 3:
+        return code
+    srv = sys.modules.get("server") or sys.modules.get("__main__")
+    return (getattr(srv, "_IATA_TO_ICAO", {}) or {}).get(code, "")
+
+
 def flight_label(rec):
-    prefix = (rec.get("airline_icao") or "").strip()
+    prefix = airline_icao(rec)
     number = str(rec.get("flight_number") or "").strip()
     return f"{prefix}{number}" if prefix and not number.startswith(prefix) else number
 
@@ -103,10 +116,19 @@ def dual_times(rec, origin_icao, destination_icao, std, sta, etd, eta, actual):
     """Each leg time as {'lt': local, 'z': UTC}. Schedules are station-local; actuals are UTC instants."""
     from datetime import timedelta, timezone
     otz, dtz = _tz(origin_icao), _tz(destination_icao)
-    try:
-        day = datetime.strptime(rec.get("dep_date") or "", "%m/%d/%y").date()
-    except ValueError:
-        day = None
+    day = None
+    for raw in (rec.get("dep_date"), rec.get("date")):
+        for fmt in ("%m/%d/%y", "%Y-%m-%d", "%m/%d/%Y", "%d%b%y"):
+            try:
+                day = datetime.strptime(str(raw or "")[:10].strip(), fmt).date()
+                break
+            except ValueError:
+                continue
+        if day:
+            break
+    if day is None:
+        # Pairing legs carry no calendar date: today still gives the stations' UTC offsets.
+        day = datetime.now(timezone.utc).date()
 
     def local(hhmm, tz, after=None):
         if not day or not hhmm or len(str(hhmm)) < 4:

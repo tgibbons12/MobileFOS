@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<script>/* no pinch or double-tap zoom (iOS ignores user-scalable) */document.addEventListener("gesturestart",function(e){e.preventDefault()},{passive:false});document.addEventListener("touchmove",function(e){if(e.touches.length>1)e.preventDefault()},{passive:false});</script><style>html,body{touch-action:pan-x pan-y}</style>
 <title>{% block title %}Aviobook{% endblock %}</title>
 <link rel="manifest" href="{{ url_for('aviobook.manifest') }}">
 <link rel="apple-touch-icon" href="{{ url_for('aviobook.static', filename='apple-touch-icon.png') }}">

@@ -247,7 +247,7 @@ table.t tr.key td:last-child{box-shadow:inset -1px 1px 0 var(--text),inset 0 -1p
 .navlog-table tr.grp th{text-transform:uppercase;color:var(--accent);font-size:17px;font-weight:600;padding-top:6px;line-height:1}
 .navlog-table tr.sub th{padding-bottom:2px}
 .navlog-fix{background:var(--panel);cursor:pointer;scroll-margin-top:8px}
-.navlog-fix>td,.navlog-fix>th{touch-action:pan-y pinch-zoom;height:46px;font-size:14px}
+.navlog-fix>td,.navlog-fix>th{touch-action:pan-y;height:46px;font-size:14px}
 .navlog-fix:target,.navlog-fix:focus-within{background:var(--row)}
 .navlog-fix td.est{color:var(--label)}
 .fix-expand{background:none;border:0;color:inherit;font:inherit;font-size:16px;padding:0;cursor:pointer;width:100%;text-align:left;height:46px}
@@ -656,7 +656,8 @@ input.jin{display:block}
 .numpad button{height:50px;border:0;border-radius:8px;background:rgba(255,255,255,.16);color:#fff;font:500 24px -apple-system,system-ui,sans-serif}
 .numpad button:active{background:rgba(255,255,255,.34)}
 .numpad .done{grid-column:1/-1;height:44px;background:var(--accent);color:var(--chrome);font-size:17px;font-weight:600}
-dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:calc(100dvh - 340px)}
+/* dialogs with number fields sit at the top and never move when the keypad opens */
+dialog:has(input[data-numpad]),dialog:has(input[inputmode=decimal]){margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:calc(100dvh - 340px)}
 /* fuel & weights: RVSD entry */
 .t td.rv input{display:block;margin-left:auto;text-align:right!important;width:100%;max-width:120px;height:30px;box-sizing:border-box;padding:2px 8px;font:inherit;text-align:inherit;color:var(--text);
   background:var(--chrome);border:0;border-bottom:1px solid var(--accent);border-radius:0;-webkit-appearance:none;appearance:none}
@@ -732,9 +733,9 @@ b,strong,th{font-weight:600}
 .strip.trio>.ontime.done{color:var(--label)}
 @media (orientation:landscape){.main.pf>.tiles{grid-auto-rows:80px;gap:6px}}
 @media (orientation:landscape){
-  .main.pf .strip.trio .in.wide{padding:8px 22px 14px}
+  .main.pf .strip.trio .in.wide{padding:4px 22px 8px}
   .main.pf .strip.trio .in.wide .c{font-size:24px}
-  .main.pf .strip.trio .in.wide .ends{margin-bottom:-80px}
+  .main.pf .strip.trio .in.wide .ends{margin-bottom:-82px}
 }
 @media (orientation:landscape){.main.pf{padding-bottom:8px}.main.pf>section[data-phase]>.check:last-child{margin-bottom:0}}
 
@@ -759,3 +760,8 @@ button.tile{font:inherit;color:inherit;cursor:pointer;text-transform:uppercase}
 .wpick label{justify-content:flex-start;text-align:left;line-height:1.25}
 #w-calc{width:min(calc(100% - 24px),340px)}
 @media (orientation:portrait){.main.pf>.tiles{flex-wrap:wrap}.main.pf>.tiles .tile{flex:0 0 calc((100% - 40px) / 5);max-width:none}}
+/* fuel & weights: nothing shrinks, the page scrolls down to Preflight Reference */
+.main:has(>.cols.fw)>*{flex-shrink:0}
+
+/* no pinch zoom anywhere */
+html,body{touch-action:pan-x pan-y}
