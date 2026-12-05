@@ -30,10 +30,12 @@
 <main class="main" data-msg-scope>
   <a class="backlink" href="{{ url_for('aviobook.index') }}">&lsaquo; FLIGHTS</a>
   <section class="strip">
-    <div class="in">
-      <div><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}{% if leg.dep_gate %}<br>GATE: {{ leg.dep_gate }}{% endif %}</div></div>
-      <div class="mid arc" style="background:none;padding:0;margin:0">{{ ui.arc(leg, center=False, compact=True) }}</div>
-      <div style="text-align:right"><div class="c">{{ leg.destination_icao }}</div><div class="n">{{ leg.destination_name }}{% if leg.arr_gate %}<br>GATE: {{ leg.arr_gate }}{% endif %}</div></div>
+    <div class="in wide">
+      <div class="ends">
+        <div><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}{% if leg.dep_gate %}<br>GATE: {{ leg.dep_gate }}{% endif %}</div></div>
+        <div style="text-align:right"><div class="c">{{ leg.destination_icao }}</div><div class="n">{{ leg.destination_name }}{% if leg.arr_gate %}<br>GATE: {{ leg.arr_gate }}{% endif %}</div></div>
+      </div>
+      <div class="arc">{{ ui.arc(leg, center=False, wide=True) }}</div>
     </div>
   </section>
 
