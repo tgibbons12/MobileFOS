@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio PDF: full markup bar
+- Purpose: Toby asked for a full markup tool. Bar at the bottom (in place of the page strip while marking up), modelled on iPad Markup: undo, redo, pen, smart highlighter, eraser, text, line, arrow, box, circle, three widths, six colours plus a custom colour picker, clear page. Undo history per open document; ink still saved per page on the device.
+- Files: aviobook/static/avio.js (v=21), aviobook/static/avio.css (v=61), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1837Z
+- Validation: tests/test_aviobook_web.py; harness drew each tool, typed text, undo x2 then redo, clear page, portrait 820x1180.
+
 ## 2026-12-05 — Avio PDF scrubber: smaller, cyan current page
 - Purpose: Toby: the page scrubber took too much of the page and the current-page outline should be cyan. Strip about 40% smaller (thumbnails 22x30, current 44 tall), outline cyan #7bdaff, bubble smaller; pages fit the extra height.
 - Files: aviobook/static/avio.css (v=60), aviobook/static/avio.js (v=20), aviobook/templates/aviobook/shell.html

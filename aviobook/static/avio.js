@@ -292,6 +292,7 @@ window.toggleNotamSub = function (id) {
     markCur();
   }
   function open(url, name, from) {
+    commitText(); undo = []; redo = [];
     current = url; total = 0; at = 1; zoom = 1; body.classList.remove('zoomed');
     title.textContent = name;
     pages.textContent = '';
@@ -401,56 +402,156 @@ window.toggleNotamSub = function (id) {
     lastTap = now;
   });
 
-  // Markup: pen, smart highlighter (snaps to the text line under it), eraser, colours.
+  // Markup bar, as on iPad: undo/redo, pen, smart highlighter, eraser, text, line, arrow,
+  // box, circle; three widths; colour swatches plus a custom colour; clear page.
   // Ink stays on this device, per document page.
   var tools = document.createElement('div');
   tools.className = 'pw-tools'; tools.hidden = true;
-  var PEN_C = ['#e8453c', '#1f6fe5', '#111111', '#1f9d55'], HI_C = ['#ffe14d', '#7cf27c', '#ff8ad8', '#7cd3ff'];
-  var mk = store.get('avio-markup', {tool: 'pen', pen: PEN_C[0], hi: HI_C[0]});
+  var PEN_C = ['#111111', '#e8453c', '#1f6fe5', '#1f9d55', '#f08a24', '#8e44ec'],
+      HI_C = ['#ffe14d', '#7cf27c', '#ff8ad8', '#7cd3ff', '#ffb347'];
+  var WIDTH = {pen: [1.5, 3, 6], hi: [10, 15, 24], erase: [12, 24, 44], text: [14, 20, 30]};
+  var mk = Object.assign({tool: 'pen', pen: PEN_C[1], hi: HI_C[0], w: 1}, store.get('avio-markup', {}));
+  var I = function (d) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>'; };
+  var TOOLS = [
+    ['pen', 'Pen', I('<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>')],
+    ['hi', 'Highlighter', I('<path d="M6 15l7-11 5 3-7 11z"/><path d="M6 15l-1 5 4-2"/><path d="M4 22h16" stroke-width="3" opacity=".5"/>')],
+    ['erase', 'Eraser', I('<path d="M8 20h12"/><path d="M4 15l9-10 7 7-8 8H8z"/><path d="M9 10l7 7"/>')],
+    ['text', 'Text', I('<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>')],
+    ['line', 'Line', I('<path d="M5 19L19 5"/>')],
+    ['arrow', 'Arrow', I('<path d="M5 19L19 5"/><path d="M10 5h9v9"/>')],
+    ['rect', 'Box', I('<rect x="4" y="6" width="16" height="12" rx="1"/>')],
+    ['oval', 'Circle', I('<ellipse cx="12" cy="12" rx="8" ry="7"/>')]
+  ];
   tools.innerHTML =
-    '<button type="button" data-tool="pen">Pen</button><button type="button" data-tool="hi">Highlight</button>' +
-    '<button type="button" data-tool="erase">Eraser</button><span class="sep"></span><span class="sw"></span>';
+    '<button type="button" class="ic" data-do="undo" aria-label="Undo">' + I('<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>') + '</button>' +
+    '<button type="button" class="ic" data-do="redo" aria-label="Redo">' + I('<path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/>') + '</button>' +
+    '<span class="sep"></span>' +
+    TOOLS.map(function (t) { return '<button type="button" class="ic" data-tool="' + t[0] + '" aria-label="' + t[1] + '">' + t[2] + '</button>'; }).join('') +
+    '<span class="sep"></span><span class="wd">' +
+    [0, 1, 2].map(function (i) { return '<button type="button" data-w="' + i + '" aria-label="Width"><i style="width:' + (5 + i * 5) + 'px;height:' + (5 + i * 5) + 'px"></i></button>'; }).join('') +
+    '</span><span class="sep"></span><span class="sw"></span>' +
+    '<label class="c cust" aria-label="Custom colour"><input type="color"></label>' +
+    '<span class="sep"></span><button type="button" class="ic" data-do="clear" aria-label="Clear page">' + I('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>') + '</button>';
   win.querySelector('.pw').appendChild(tools);
+  var custom = tools.querySelector('.cust input');
+  function colKey() { return mk.tool === 'hi' ? 'hi' : 'pen'; }
   function paintTools() {
     tools.querySelectorAll('[data-tool]').forEach(function (b) { b.classList.toggle('on', b.dataset.tool === mk.tool); });
-    var list = mk.tool === 'hi' ? HI_C : mk.tool === 'pen' ? PEN_C : [], cur = mk.tool === 'hi' ? mk.hi : mk.pen;
-    tools.querySelector('.sw').innerHTML = list.map(function (c) {
+    tools.querySelectorAll('[data-w]').forEach(function (b) { b.classList.toggle('on', +b.dataset.w === mk.w); });
+    var list = colKey() === 'hi' ? HI_C : PEN_C, cur = mk[colKey()], erase = mk.tool === 'erase';
+    tools.querySelector('.sw').innerHTML = erase ? '' : list.map(function (c) {
       return '<button type="button" class="c' + (c === cur ? ' on' : '') + '" data-c="' + c + '" style="background:' + c + '" aria-label="Colour"></button>';
     }).join('');
+    var cl = tools.querySelector('.cust'); cl.hidden = erase;
+    cl.classList.toggle('on', !erase && list.indexOf(cur) < 0); cl.style.background = list.indexOf(cur) < 0 ? cur : '';
+    custom.value = cur;
+    tools.querySelector('[data-do=undo]').disabled = !undo.length;
+    tools.querySelector('[data-do=redo]').disabled = !redo.length;
     store.set('avio-markup', mk);
+  }
+  custom.addEventListener('input', function () { mk[colKey()] = custom.value; paintTools(); });
+
+  // Undo/redo keep a picture of the page's ink from before each change.
+  var undo = [], redo = [];
+  function inkOf(page) { var w = body.querySelector('.pg[data-page="' + page + '"]'); return w && w.querySelector('.ink'); }
+  function saveInk(c) { try { localStorage.setItem(inkKey(current, c.parentNode.dataset.page), c.toDataURL()); } catch (e) {} }
+  function snap(c) { return {page: c.parentNode.dataset.page, url: c.toDataURL()}; }
+  function remember(c) { undo.push(snap(c)); if (undo.length > 40) undo.shift(); redo = []; paintTools(); }
+  function restore(from, to) {
+    var s = from.pop(); if (!s) return;
+    var c = inkOf(s.page); if (!c) { from.push(s); return; }
+    to.push(snap(c));
+    var im = new Image();
+    im.onload = function () { var g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height); saveInk(c); paintTools(); };
+    im.src = s.url;
   }
   tools.addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.tool) mk.tool = b.dataset.tool;
-    if (b.dataset.c) { if (mk.tool === 'hi') mk.hi = b.dataset.c; else mk.pen = b.dataset.c; }
+    if (b.dataset.tool) { commitText(); mk.tool = b.dataset.tool; }
+    if (b.dataset.w) mk.w = +b.dataset.w;
+    if (b.dataset.c) mk[colKey()] = b.dataset.c;
+    if (b.dataset.do === 'undo') restore(undo, redo);
+    if (b.dataset.do === 'redo') restore(redo, undo);
+    if (b.dataset.do === 'clear') {
+      var c = inkOf(at); if (c) { remember(c); c.getContext('2d').clearRect(0, 0, c.width, c.height); saveInk(c); }
+    }
     paintTools();
   });
-  function setPen(on) { pen = on; press(penBtn, on); body.classList.toggle('inking', on); tools.hidden = !on; if (on) paintTools(); }
+  function setPen(on) { if (!on) commitText(); pen = on; press(penBtn, on); body.classList.toggle('inking', on); tools.hidden = !on; if (on) paintTools(); }
 
-  var stroke = null;
+  // Text: tap to place a box, type, tap elsewhere to set it on the page.
+  var textBox = null;
+  function commitText() {
+    if (!textBox) return;
+    var t = textBox, v = t.el.value.trim(); textBox = null; t.el.remove();
+    if (!v) return;
+    remember(t.c);
+    var g = t.c.getContext('2d'), size = WIDTH.text[mk.w] * t.k;
+    g.save(); g.fillStyle = t.col; g.textBaseline = 'top'; g.font = '600 ' + size + 'px "Open Sans", sans-serif';
+    v.split('\n').forEach(function (line, i) { g.fillText(line, t.x, t.y + i * size * 1.25); });
+    g.restore(); saveInk(t.c);
+  }
+  function placeText(e, c) {
+    var r = c.getBoundingClientRect(), k = c.width / r.width;
+    var el = document.createElement('textarea');
+    el.className = 'pw-text'; el.rows = 1;
+    el.style.left = (e.clientX - r.left) + 'px'; el.style.top = (e.clientY - r.top - 6) + 'px';
+    el.style.color = mk.pen; el.style.fontSize = WIDTH.text[mk.w] + 'px';
+    c.parentNode.appendChild(el);
+    textBox = {el: el, c: c, k: k, x: (e.clientX - r.left) * k, y: (e.clientY - r.top - 6 + 3) * k, col: mk.pen};
+    el.addEventListener('input', function () { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; });
+    setTimeout(function () { el.focus(); }, 0);
+  }
+
+  var stroke = null, SHAPES = {line: 1, arrow: 1, rect: 1, oval: 1};
   function pt(e) { return {x: (e.clientX - stroke.r.left) * stroke.k, y: (e.clientY - stroke.r.top) * stroke.k}; }
   body.addEventListener('pointerdown', function (e) {
-    if (!pen || !e.target.classList.contains('ink')) return;
-    var c = e.target, r = c.getBoundingClientRect(), k = c.width / r.width, g = c.getContext('2d');
+    if (!pen) return;
+    if (e.target.classList.contains('pw-text')) return;
+    if (textBox) { commitText(); e.preventDefault(); return; }
+    if (!e.target.classList.contains('ink')) return;
+    var c = e.target;
+    if (mk.tool === 'text') { e.preventDefault(); placeText(e, c); return; }
+    var r = c.getBoundingClientRect(), k = c.width / r.width, g = c.getContext('2d');
+    remember(c);
     stroke = {c: c, r: r, k: k, g: g, tool: mk.tool, pts: []};
     stroke.pts.push(pt(e));
-    if (mk.tool === 'hi') stroke.snap = g.getImageData(0, 0, c.width, c.height);
+    if (mk.tool === 'hi' || SHAPES[mk.tool]) stroke.snap = g.getImageData(0, 0, c.width, c.height);
     c.setPointerCapture(e.pointerId); e.preventDefault();
   });
-  function drawPath(g, pts, k, tool) {
-    g.save();
+  function style(g, k, tool) {
     g.lineCap = g.lineJoin = 'round';
-    if (tool === 'erase') { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = '#000'; g.lineWidth = 22 * k; }
-    else if (tool === 'hi') { g.globalAlpha = .38; g.strokeStyle = mk.hi; g.lineWidth = 14 * k; g.lineCap = 'butt'; }
-    else { g.strokeStyle = mk.pen; g.lineWidth = 2.5 * k; }
+    if (tool === 'erase') { g.globalCompositeOperation = 'destination-out'; g.strokeStyle = '#000'; g.lineWidth = WIDTH.erase[mk.w] * k; }
+    else if (tool === 'hi') { g.globalAlpha = .38; g.strokeStyle = g.fillStyle = mk.hi; g.lineWidth = WIDTH.hi[mk.w] * k; g.lineCap = 'butt'; }
+    else { g.strokeStyle = g.fillStyle = mk.pen; g.lineWidth = WIDTH.pen[mk.w] * k; }
+  }
+  function drawPath(g, pts, k, tool) {
+    g.save(); style(g, k, tool);
     g.beginPath(); g.moveTo(pts[0].x, pts[0].y);
     for (var i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
     if (pts.length === 1) g.lineTo(pts[0].x + .1, pts[0].y);
     g.stroke(); g.restore();
   }
+  function drawShape(s, p) {
+    var g = s.g, a = s.pts[0];
+    g.putImageData(s.snap, 0, 0);
+    g.save(); style(g, s.k, 'pen'); g.beginPath();
+    if (s.tool === 'rect') g.rect(a.x, a.y, p.x - a.x, p.y - a.y);
+    else if (s.tool === 'oval') g.ellipse((a.x + p.x) / 2, (a.y + p.y) / 2, Math.abs(p.x - a.x) / 2, Math.abs(p.y - a.y) / 2, 0, 0, Math.PI * 2);
+    else {
+      g.moveTo(a.x, a.y); g.lineTo(p.x, p.y);
+      if (s.tool === 'arrow') {
+        var ang = Math.atan2(p.y - a.y, p.x - a.x), L = Math.max(14 * s.k, g.lineWidth * 4);
+        g.moveTo(p.x - L * Math.cos(ang - .45), p.y - L * Math.sin(ang - .45)); g.lineTo(p.x, p.y);
+        g.lineTo(p.x - L * Math.cos(ang + .45), p.y - L * Math.sin(ang + .45));
+      }
+    }
+    g.stroke(); g.restore();
+  }
   body.addEventListener('pointermove', function (e) {
     if (!stroke) return;
     var p = pt(e), s = stroke;
+    if (SHAPES[s.tool]) { s.end = p; drawShape(s, p); return; }
     if (s.tool === 'hi') { s.pts.push(p); s.g.putImageData(s.snap, 0, 0); drawPath(s.g, s.pts, s.k, 'hi'); return; }
     drawPath(s.g, [s.pts[s.pts.length - 1], p], s.k, s.tool);
     s.pts.push(p);
@@ -461,7 +562,7 @@ window.toggleNotamSub = function (id) {
     s.g.putImageData(s.snap, 0, 0);
     var xs = s.pts.map(function (p) { return p.x; }), ys = s.pts.map(function (p) { return p.y; });
     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
-    var text = s.c.parentNode._text || [], boxes = [];
+    var text = s.c.parentNode._text || [], boxes = [], hw = WIDTH.hi[mk.w] * s.k;
     text.forEach(function (t) {
       var mid = t.y + t.h / 2;
       if (mid >= y0 - t.h * .6 && mid <= y1 + t.h * .6 && t.x < x1 && t.x + t.w > x0)
@@ -469,14 +570,15 @@ window.toggleNotamSub = function (id) {
     });
     s.g.save(); s.g.globalAlpha = .38; s.g.fillStyle = mk.hi;
     if (boxes.length) boxes.forEach(function (b) { s.g.fillRect(b.x, b.y, b.w, b.h); });
-    else if (y1 - y0 < Math.max(18 * s.k, (x1 - x0) * .25)) { var h = 14 * s.k, cy = (y0 + y1) / 2; s.g.fillRect(x0, cy - h / 2, x1 - x0, h); }
+    else if (y1 - y0 < Math.max(18 * s.k, (x1 - x0) * .25)) { var cy = (y0 + y1) / 2; s.g.fillRect(x0, cy - hw / 2, x1 - x0, hw); }
     else { s.g.restore(); drawPath(s.g, s.pts, s.k, 'hi'); s.g.save(); }
     s.g.restore();
   }
   function endStroke() {
     if (!stroke) return;
     if (stroke.tool === 'hi') finishHighlight(stroke);
-    try { localStorage.setItem(inkKey(current, stroke.c.parentNode.dataset.page), stroke.c.toDataURL()); } catch (e) {}
+    if (SHAPES[stroke.tool] && !stroke.end) stroke.g.putImageData(stroke.snap, 0, 0);
+    saveInk(stroke.c);
     stroke = null;
   }
   body.addEventListener('pointerup', endStroke);
