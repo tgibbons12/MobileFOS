@@ -21,7 +21,7 @@
     <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
     {% if leg.release %}<a class="tile" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>{% endif %}
     <a class="tile" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">{{ ui.ic('ofp') }}OFP</a>
-    <a class="tile" href="{{ url_for('view_fos', leg_id=leg.id) }}">{{ ui.ic('clock') }}OOOI<br>times</a>
+    <button class="tile" type="button" id="oooi-open">{{ ui.ic('clock') }}OOOI<br>times</button>
   </div>
 
   {% if leg.ffd %}
@@ -54,4 +54,30 @@
   {% endif %}
   <div class="msg"></div>
 </main>
+{%- set d = leg.dep_date.split('/') if leg.dep_date and leg.dep_date.count('/') == 2 else none %}
+<dialog class="fix-dialog" id="oooi-dialog" aria-labelledby="oooi-title"
+  data-url="{{ url_for('completed_flight', leg_id=leg.id) }}"
+  data-oooi='{{ leg.oooi|tojson }}' data-date="{{ ('20' ~ d[2] ~ '-' ~ d[0] ~ '-' ~ d[1]) if d else '' }}">
+  <h2 id="oooi-title">OOOI TIMES<span>{{ leg.flight }} {{ leg.origin_icao }} - {{ leg.destination_icao }}</span></h2>
+  <div class="fix-units">ALL TIMES IN UTC</div>
+  <form id="oooi-form">
+    <label class="fix-box fix-next"><span class="lbl">DATE (OUT)</span><input id="oooi-date" type="date"></label>
+    <div class="fix-box">
+      <div class="fix-fields oooi">
+        {% for k in ['out', 'off', 'on', 'in'] %}
+        <label><span class="lbl">{{ k|upper }}</span><span class="oooi-in"><input id="oooi-{{ k }}" type="time"><button class="btn" type="button" data-now="{{ k }}">Now</button></span></label>
+        {% endfor %}
+      </div>
+    </div>
+    <p class="msg" id="oooi-status" role="status"></p>
+    <div class="row">
+      <button class="btn big" type="button" id="oooi-cancel">Cancel</button>
+      <button class="btn big pri" type="submit">Done</button>
+      <button class="btn big" type="button" id="oooi-clear">Clear</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block script %}
+<script src="{{ url_for('aviobook.static', filename='oooi.js', v=1) }}" defer></script>
 {% endblock %}

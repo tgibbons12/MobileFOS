@@ -132,6 +132,7 @@ def leg_view(rec, airport_icao, ofp=None, release=None):
         "std": std, "sta": sta, "etd": etd, "eta": eta,
         "atd": clock(actual.get("out")), "ata": clock(actual.get("in")),
         "atot": clock(actual.get("off")), "aldt": clock(actual.get("on")),
+        "oooi": {k: actual.get(k) or "" for k in ("out", "off", "on", "in")},
         "block": colon(rec.get("flight_time") or (ofp.get("times") or {}).get("est_block")),
         "fl": _fl(general.get("initial_altitude")),
         "distance": general.get("route_distance") or "",

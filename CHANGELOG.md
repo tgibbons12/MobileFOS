@@ -1,7 +1,8 @@
 ## 2026-12-05 — Aviobook preflight: FLIGHTS back link above the flight card
 
 - The "‹ FLIGHTS" link was a column inside the preflight flight card. It is now a small link above the card, as in AvioBook, so the card runs full width. Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html (stylesheet version). Backups: .backups/20261205T0201Z.
-- Validation: tests/test_aviobook_web.py 13 passed; preflight rendered in Chromium at 1180×820.
+- The OOOI TIMES tile opened MobileCCI's FOS page. It now opens an OOOI popup inside /avio (OUT date, OUT/OFF/ON/IN in UTC with NOW buttons, Clear) that saves through MobileCCI's /fos/<id>/completion, so the arc and flight cards pick up the actuals. New aviobook/static/oooi.js; aviobook/views.py passes the saved actual times.
+- Validation: tests/test_aviobook_web.py 13 passed; preflight rendered in Chromium at 1180×820, OUT/OFF saved through the popup and shown on the arc as ATD/ATOT.
 
 ## 2026-12-05 — Aviobook screens matched to the AvioBook reference shots
 
