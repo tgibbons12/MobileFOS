@@ -1,3 +1,9 @@
+## 2026-12-05 — Aviobook: release lives under Briefing > Flightbox; navlog matched to device screenshots
+
+- Release packet removed from the OFP side rail. The release documents are Flightbox attachments (four-up thumbnail cards, as in the AvioBook charts screen) with Generate/Regenerate beside the heading. Every link that went to the packet page (preflight tiles and checklist rows, W&B nav, OFP fuel buttons, bookmarks) now goes to Flightbox, opening the named document straight into the viewer; /avio/leg/<id>/packet[/<doc>] redirects there, so no page loops back through another. ofp_packet.html deleted.
+- Navlog: rows back to 48px with idents the same size and weight as the values, 5px row gap, the confirm bar flush on the row's right edge, summary as one panel with four cells, waypoint column 40% wide. The PR's earlier extra spacing is removed.
+- Changed aviobook/__init__.py, templates briefing/ofp_base/ofp_fuel/preflight/shell/ofp_navlog, avio.css (v=23); tests/test_aviobook_web.py needles for the redirect. Backup: .backups/20261205T0310Z. Validation: 13 passed; rendered in Chromium.
+
 ## 2026-12-05 — Aviobook header: flight info centred
 
 - The flight info block (flight, tail, route, times) sits centred in the header; its two lines stay left-aligned with each other. Changed avio.css, shell.html (css v=22).

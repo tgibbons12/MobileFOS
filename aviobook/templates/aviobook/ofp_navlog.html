@@ -8,10 +8,12 @@
 {%- endmacro %}
 {% block ofp %}
 <div class="navsum" aria-label="Landing estimates">
-  <div class="lbl">All weights<br>in {{ leg.units }}</div>
-  <div><div class="lbl">Est ldg time</div><div class="val">{{ navlog.landing_time or '-' }}</div></div>
-  <div><div class="lbl">Est ldg fuel</div><div class="val">{{ navlog.landing_fuel or '-' }}</div></div>
-  <div><div class="lbl">Est ldg weight</div><div class="val">{{ navlog.landing_weight or '-' }}</div></div>
+  <div class="cells">
+    <div class="lbl">All weights<br>in {{ leg.units }}</div>
+    <div><div class="lbl">Est ldg time</div><div class="val">{{ navlog.landing_time or '-' }}</div></div>
+    <div><div class="lbl">Est ldg fuel</div><div class="val">{{ navlog.landing_fuel or '-' }}</div></div>
+    <div><div class="lbl">Est ldg weight</div><div class="val">{{ navlog.landing_weight or '-' }}</div></div>
+  </div>
   <button class="sq" type="button" id="fix-all" aria-label="Expand or collapse all waypoints">{{ ui.ic('expand') }}</button>
 </div>
 <div class="navlog-scroll" role="region" aria-label="Navlog waypoint table" tabindex="0">

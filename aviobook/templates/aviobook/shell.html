@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#031d2a">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap">
-<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=22) }}">
+<link rel="stylesheet" href="{{ url_for('aviobook.static', filename='avio.css', v=23) }}">
 </head>
 <body>
 <header class="hdr">
@@ -38,7 +38,7 @@
   {%- if key == 'pairings' %}{% set href = url_for('aviobook.pairings') %}
   {%- elif key == 'ofp' and nav_leg %}{% set href = url_for('aviobook.ofp', leg_id=nav_leg) %}
   {%- elif key == 'briefing' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg) %}
-  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.packet', leg_id=nav_leg, doc='wb') %}
+  {%- elif key == 'wb' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg, tab='flightbox', open='wb') %}
   {%- else %}{% set href = '' %}{% endif %}
   <a href="{{ href or '#' }}" class="{{ 'on' if module == key }}{{ ' off' if not href }}">{{ ui.ic(key) }}{{ label }}</a>
   {%- endfor %}

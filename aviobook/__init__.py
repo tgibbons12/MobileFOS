@@ -328,8 +328,10 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.route("/leg/<int:leg_id>/packet")
     @bp.route("/leg/<int:leg_id>/packet/<doc>")
-    def packet(leg_id, doc="rls"):
-        return _ofp_screen(leg_id, "packet", "ofp_packet", doc=doc)
+    def packet(leg_id, doc=None):
+        # The release lives under Briefing > Flightbox attachments; old links land there.
+        return redirect(url_for("aviobook.briefing", leg_id=leg_id, tab="flightbox", open=doc) if doc
+                        else url_for("aviobook.briefing", leg_id=leg_id, tab="flightbox"))
 
     @bp.route("/leg/<int:leg_id>/doc/<kind>")
     def document(leg_id, kind):

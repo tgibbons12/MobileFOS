@@ -73,12 +73,16 @@
     {% else %}
     <div class="empty">No messages for this flight.</div>
     {% endfor %}
+    <div class="atthead"><h2 class="sec plain">Attachments</h2>
+      {% if leg.release %}<span class="lbl">RLS {{ leg.release.number or leg.release.generation }} · {{ leg.release.generated_at }}</span>
+      <button class="btn" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-body='{"force":true}' data-busy="REGENERATING…">{{ ui.ic('redo') }}Regenerate</button>
+      {% else %}<button class="btn pri" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-busy="GENERATING…">{{ ui.ic('send') }}Generate release</button>{% endif %}
+    </div>
     {% if leg.release %}
-    <h2 class="sec plain">Attachments</h2>
-    <div class="atts">
-    {% for d in leg.release.docs %}<a class="att" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" {{ ui.exp(leg, d.kind) }}>
+    <div class="atts grid4"{% if request.args.get('open') %} data-autoopen="{{ request.args.get('open') }}"{% endif %}>
+    {% for d in leg.release.docs %}<a class="att" href="#" data-kind="{{ d.kind }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" {{ ui.exp(leg, d.kind) }}>
       <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-pdf-thumb></div>
-      <div class="nm">{{ ui.ic('pdf') }}<span>{{ d.title }}</span></div></a>{% endfor %}
+      <div class="nm"><span>{{ d.title }}</span></div></a>{% endfor %}
     </div>
     {% endif %}
     <div class="msg"></div>
@@ -126,7 +130,7 @@
     </div>
     {% else %}<div class="empty">No OFP loaded for this flight.</div>{% endif %}
   {% elif tab == 'bookmarks' %}
-    {% for d in bookmarks %}<a class="doc" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>
+    {% for d in bookmarks %}<a class="doc" href="#" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" {{ ui.exp(leg, d.kind) }}>{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>
     {% else %}<div class="empty">No bookmarks for this flight.</div>{% endfor %}
   {% endif %}
 </main>
