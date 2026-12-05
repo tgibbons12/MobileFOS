@@ -368,5 +368,3 @@ table.oooi-t td.df.late{color:var(--late)}table.oooi-t td.df.ok{color:var(--ok)}
 .otot{display:flex;gap:28px;justify-content:flex-end;padding:10px 14px;background:var(--panel);margin-top:3px;font-size:16px}
 .otot .lbl{margin-right:6px}
 .otot b{font-weight:600;font-variant-numeric:tabular-nums}
-.btn.onext{display:flex;width:100%;justify-content:center;margin-top:16px;padding:18px;font-size:18px;font-weight:700;border-radius:4px}
-.btn.onext[hidden]{display:none}

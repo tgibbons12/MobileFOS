@@ -1,10 +1,10 @@
-// OOOI page: one tap per event; saved through MobileCCI's /fos/<id>/completion.
+// OOOI page: times saved through MobileCCI's /fos/<id>/completion.
 (() => {
   const page = document.getElementById("oooi");
   if (!page) return;
   const KEYS = ["out", "off", "on", "in"];
   const $ = id => document.getElementById("oooi-" + id);
-  const status = $("status"), next = $("next");
+  const status = $("status");
   const saved = JSON.parse(page.dataset.oooi || "{}");
   const pad = n => String(n).padStart(2, "0");
   const hm = d => pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
@@ -35,9 +35,6 @@
       cell.textContent = d === 0 ? "0" : (d > 0 ? "+" : "-") + (Math.abs(d) >= 60 ? dur(Math.abs(d)) : Math.abs(d));
       cell.className = "df " + (d > 0 ? "late" : "ok");
     });
-    const todo = KEYS.find(k => v[k] == null);
-    next.hidden = !todo;
-    if (todo) next.textContent = todo.toUpperCase() + " NOW";
   }
 
   function instants() {
@@ -70,18 +67,6 @@
   }
   const save = () => { if (!$("out").value) { status.textContent = "OUT is required."; return; } send("POST", instants()); };
 
-  next.addEventListener("click", () => {
-    const k = KEYS.find(key => !$(key).value);
-    if (!k) return;
-    if (k === "out") {
-      // A fresh OUT starts the day now.
-      const now = new Date();
-      send("POST", {out: now.toISOString(), off: "", on: "", in: ""});
-      return;
-    }
-    $(k).value = hm(new Date());
-    save();
-  });
   KEYS.forEach(k => $(k).addEventListener("change", () => { paint(); save(); }));
   $("clear").addEventListener("click", () => send("DELETE"));
   paint();

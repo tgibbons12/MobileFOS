@@ -8,7 +8,7 @@
   {{ ui.banners(leg) }}
   <div class="toolbar">
     <span class="lbl">All times in UTC</span>
-    <button class="sq" type="button" id="oooi-clear" aria-label="Clear OOOI">{{ ui.ic('redo') }}</button>
+    <button class="btn" type="button" id="oooi-clear">Clear OOOI</button>
   </div>
   <table class="t oooi-t">
     <thead><tr><th></th><th>SCHED</th><th>ACTUAL</th><th>DIFF</th></tr></thead>
@@ -27,10 +27,9 @@
     <span><span class="lbl">Taxi in</span> <b data-span="on-in">-</b></span>
     <span><span class="lbl">Block</span> <b data-span="out-in">-</b></span>
   </div>
-  <button class="btn pri onext" type="button" id="oooi-next" hidden></button>
   <div class="msg" id="oooi-status" role="status"></div>
 </main>
 {% endblock %}
 {% block script %}
-<script src="{{ url_for('aviobook.static', filename='oooi.js', v=5) }}" defer></script>
+<script src="{{ url_for('aviobook.static', filename='oooi.js', v=6) }}" defer></script>
 {% endblock %}
