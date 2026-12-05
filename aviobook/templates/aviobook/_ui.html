@@ -92,7 +92,7 @@
 {%- set label = 'OFP RLS ' ~ (leg.release.number or leg.release.generation) %}
 {%- set w = label|length * 11 * s + 18 * s %}
 <rect x="{{ cx - w / 2 }}" y="{{ y }}" width="{{ w }}" height="{{ 22 * s }}" rx="{{ 11 * s }}" fill="#031d2a" stroke="#7bdaff" stroke-width="2"/>
-<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="700" style="fill:#7bdaff">{{ label }}</text>
+<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="600" style="fill:#7bdaff">{{ label }}</text>
 {%- set y = y + 48 * s %}
 {%- endif %}
 {%- if wide -%}

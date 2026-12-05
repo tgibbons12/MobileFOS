@@ -1,3 +1,9 @@
+## 2026-12-05 — Aviobook lighter font weights on all pages
+- Purpose: Toby asked for the lighter Preflight weights everywhere: 700->600 and 800->700 across avio.css and Avio templates; b/strong/th 600.
+- Files: aviobook/static/avio.css, aviobook/templates/aviobook/* (shell.html avio.css v=39)
+- Backup: .backups/20261205T0710Z
+- Validation: tests/test_aviobook_web.py; harness screenshots of Flights, Preflight, Fuel.
+
 ## 2026-12-05 — Aviobook Preflight lighter font weights
 - Purpose: Toby said Preflight fonts were too heavy; weights lowered to match the device (box codes 600, names 500, tiles 600, rows 500, phase tabs 500, swoop text 600/700).
 - Files: aviobook/static/avio.css, aviobook/templates/aviobook/_ui.html, aviobook/templates/aviobook/shell.html (avio.css v=38)
