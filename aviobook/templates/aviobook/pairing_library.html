@@ -26,7 +26,7 @@
       </form>
       {% if trip %}
       <div class="ptop">
-        <div class="h">{{ trip.seq }}</div>
+        <div class="h">SEQ {{ trip.seq }}</div>
         {% set tsum = (matches|selectattr('seq','equalto',trip.seq)|first) or {} %}
         {% if tsum.routing %}<div class="rt">{{ tsum.routing|join(' · ') }}</div>{% endif %}
         <div class="stats">

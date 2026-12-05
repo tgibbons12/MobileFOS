@@ -16,7 +16,7 @@
   <section class="pdet" data-msg-scope>
     {% if seq %}
     <div class="ptop">
-      <div class="h">{{ seq.seq }}</div>
+      <div class="h">SEQ {{ seq.seq }}</div>
       {% if summary.origin %}<div class="rt">{{ (sequences|selectattr('seq','equalto',seq.seq)|map(attribute='routing')|first or [])|join(' · ') or summary.origin }}</div>{% endif %}
       <div class="stats">
         {% for k, v in [('Credit', seq.tpay), ('Block', seq.block), ('TAFB', seq.tafb), ('Legs', summary.legs), ('Days', summary.days)] if v %}

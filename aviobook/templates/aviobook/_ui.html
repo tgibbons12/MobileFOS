@@ -126,7 +126,7 @@
 {%- set rt = s.routing or [] %}{% set lays = [] %}{% for i in (s.layover_indices or []) if i < rt|length %}{% set _ = lays.append(rt[i]) %}{% endfor %}
 <a class="pr pc{{ ' on' if on }}" href="{{ href }}">
   {%- if tag %}{{ tag|safe }}{% endif %}
-  <b>{{ s.seq }}</b>
+  <b>SEQ {{ s.seq }}</b>
   <div class="rt">{% for st in rt %}{% if not loop.first %}<i>·</i>{% endif %}<span{% if loop.index0 in (s.layover_indices or []) %} class="lo"{% endif %}>{{ st }}</span>{% endfor %}</div>
   <div class="facts"><span><em>{{ s.days }}</em>D</span><span><em>{{ s.legs }}</em> LEGS</span>{% if s.report %}<span>RPT <em>{{ s.report }}</em></span>{% endif %}{% if s.release %}<span>RLS <em>{{ s.release }}</em></span>{% endif %}</div>
   {%- if lays %}<div class="lays">LAYOVERS <em>{{ lays|join(', ') }}</em></div>{% endif %}

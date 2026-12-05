@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio: PDF page scrubber, SEQ labels, navlog Undo Direct
+- Purpose: Toby: the PDF preview bar should be a slim scroller of small page icons, pairings should read "SEQ", and navlog directs need an undo. PDF strip is now one small page icon per page (current page enlarged with its number); tap or drag along it to move. Pairing headers and cards show "SEQ <n>". Navlog long-press menu shows Undo Direct while a direct is active; it restores the skipped waypoints.
+- Files: aviobook/static/{avio.js v=13, avio.css v=50, navlog-entry.js v=8}, aviobook/templates/aviobook/{_ui,pairings,pairing_library,ofp_navlog,shell}.html
+- Backup: .backups/20261205T1815Z
+- Validation: tests/test_aviobook_web.py; harness: scrubber tap -> page 3, Direct To skips 2 rows, Undo Direct shown and clears them.
+
 ## 2026-12-05 — Avio pairings: one look for My Pairings and the library, richer cards, plane points forward
 - Purpose: Toby: the pairing library looked different from My Pairings (he prefers the 144745 layout), collapsed cards need legs, layovers, day count and RPT/RLS, and the plane icon faced backwards. Library sequence detail now uses the My Pairings header (routing, Credit/Block/TAFB/Legs/Days) and leg cards; both lists use one card: sequence, routing with layover stations highlighted, chips for days, legs, RPT, RLS, and a LAYOVERS line. Leg plane icon mirrored to point toward the destination.
 - Files: aviobook/templates/aviobook/{_ui (pcard, pdays macros),pairings,pairing_library}.html, aviobook/static/avio.css (v=48)

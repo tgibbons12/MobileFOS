@@ -217,6 +217,7 @@
   let menuRow = null;
   function openMenu(row) {
     menuRow = row;
+    menu.querySelector('[data-act="undirect"]').hidden = !load().direct;
     const r = row.getBoundingClientRect();
     shade.hidden = false;
     menu.hidden = false;
@@ -267,6 +268,7 @@
       const from = logged.length ? Math.max(...logged) : 0;
       st.direct = i > from ? {from, to: i} : null; store(st); paint();
     }
+    if (b.dataset.act === "undirect") { delete st.direct; store(st); paint(); }
     if (b.dataset.act === "divert") askFor("DIVERT", "ALTERNATE", "", (table.dataset.alternates || "").split(",").filter(Boolean), v => {
       st.divert = v ? {at: i, to: v} : null; store(st); paint();
     });
