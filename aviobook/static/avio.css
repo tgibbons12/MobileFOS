@@ -543,3 +543,37 @@ body.pw-lock .main{overflow:hidden}
 .fix-dialog select{width:100%;height:32px;background:var(--chrome);color:var(--text);border:0;border-bottom:1px solid var(--text);font:inherit}
 .fix-dialog.small input{text-align:left}
 .fix-dialog.small .row{padding:14px 0 0}
+
+/* journey log */
+.jlog{display:flex;flex-direction:column;gap:0;padding-bottom:20px}
+.jtools{justify-content:flex-end;gap:10px}
+.jtools .btn{height:48px;line-height:1.1;text-align:center}
+.jdone{display:flex;align-items:center;gap:10px;border:2px solid var(--ok);padding:8px 12px;font-size:13px;font-weight:700;margin-bottom:8px}
+.jdone[hidden]{display:none}
+.jsec{font-size:19px;font-weight:400;text-transform:uppercase;margin:18px 0 8px 10px}
+.jgrid{display:grid;background:var(--panel);align-items:center}
+.jgrid>*{padding:10px 10px;min-height:52px;display:flex;align-items:center;border-bottom:1px solid var(--page)}
+.jgrid.g4{grid-template-columns:2fr 1.2fr 1.2fr 1.2fr}
+.jgrid.g3{grid-template-columns:repeat(3,1fr)}
+.jgrid.g1{grid-template-columns:1fr}
+.jgrid.half{max-width:65%}
+.jgrid .k{font-size:12px;font-weight:700;color:var(--label);letter-spacing:.3px;text-transform:uppercase}
+.jin{width:100%;height:42px;background:var(--chrome);border:0;border-bottom:1px solid var(--text);color:var(--text);font:inherit;font-size:15px;padding:0 10px;margin:0 4px}
+input.jin{display:block}
+.jgrid>input.jin{margin:0;border-radius:0;min-height:42px;padding:0 10px;border-bottom:1px solid var(--text)}
+.jchk input,.jrad input{position:absolute;opacity:0}
+.jchk span{width:26px;height:26px;border:2px solid var(--text);border-radius:2px;display:inline-flex;align-items:center;justify-content:center}
+.jchk input:checked+span{background:var(--accent);border-color:var(--accent)}
+.jchk input:checked+span::after{content:"";width:7px;height:13px;border:solid var(--chrome);border-width:0 3px 3px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.jrad{gap:10px;font-size:15px;cursor:pointer}
+.jrad span{width:26px;height:26px;border:2px solid var(--text);border-radius:50%;display:inline-flex;align-items:center;justify-content:center}
+.jrad input:checked+span::after{content:"";width:13px;height:13px;border-radius:50%;background:var(--accent)}
+.jflag{color:var(--late);font-size:12px;font-weight:700;margin:6px 10px}
+.jflag[hidden]{display:none}
+.jdev{font-size:16px;font-weight:700}.jdev.bad{color:var(--late)}
+.jpics{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:var(--panel);padding:10px}
+.jpic{border:1px dashed var(--label);min-height:220px;display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden}
+.jpic .plus{font-size:44px;font-weight:300}
+.jpic img{max-width:100%;max-height:320px}
+.jpic [hidden]{display:none}
+.jgrid>input.jin{width:auto;margin:8px 10px;min-height:42px}

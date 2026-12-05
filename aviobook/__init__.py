@@ -267,7 +267,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         leg = _view(row, flight)
         ofp = (flight.ofp if flight else None) or {}
-        if not ofp and section != "packet":
+        if not ofp and section not in ("packet", "journey"):
             template = "ofp_none"
         if template == "ofp_navlog":
             context["navlog"] = views.navlog_progress(ofp, leg["atot"])
@@ -289,6 +289,10 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         data = (flight.ofp if flight else None) or {}
         return _ofp_screen(leg_id, "fuel", "ofp_fuel",
                            fuel=views.fuel_rows(data), weights=views.weight_rows(data))
+
+    @bp.route("/leg/<int:leg_id>/journey")
+    def journey(leg_id):
+        return _ofp_screen(leg_id, "journey", "ofp_journey")
 
     @bp.route("/leg/<int:leg_id>/navlog")
     def navlog(leg_id):
