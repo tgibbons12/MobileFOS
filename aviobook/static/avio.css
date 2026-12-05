@@ -466,3 +466,7 @@ body.pw-lock .main{overflow:hidden}
 .atts.docs .att .nm{padding:12px 12px 6px}
 .att .ex{display:flex;justify-content:space-between;align-items:center;padding:0 12px 12px;font-size:12px}
 .att .ex a,.att .ex button{background:none;border:0;color:var(--accent);font:inherit;font-weight:700;text-transform:uppercase;letter-spacing:.4px;padding:0;cursor:pointer}
+/* viewer title centred in the bar */
+.pw-bar{position:relative}
+.pw-title{position:absolute;left:50%;transform:translateX(-50%);max-width:34%;text-align:center;padding:0;pointer-events:none}
+[data-pw-pen]{margin-left:auto}
