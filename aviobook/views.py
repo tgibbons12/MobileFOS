@@ -401,6 +401,7 @@ def navlog_progress(ofp, actual_takeoff=""):
     landing_fuel = None
     if fuel_delta is not None and planned_landing_fuel is not None:
         landing_fuel = planned_landing_fuel + fuel_delta
+    raw_landing_fuel, raw_landing_time = landing_fuel, landing_time
     if landing_fuel is None or landing_fuel < 0:
         landing_fuel = landing_weight = None
     elif landing_weight is not None:
@@ -408,7 +409,34 @@ def navlog_progress(ofp, actual_takeoff=""):
     return {
         "rows": rows, "landing_time": _utc_label(landing_time),
         "landing_fuel": fmt_num(landing_fuel), "landing_weight": fmt_num(landing_weight),
+        "landing_fuel_n": raw_landing_fuel, "landing_time_n": raw_landing_time,
+        "landing_weight_n": landing_weight,
     }
+
+
+def navlog_validations(ofp, progress, sta=None):
+    """AvioBook navlog checks against the estimated landing fuel, weight and time."""
+    f, w = ofp.get("fuel") or {}, ofp.get("weights") or {}
+    fuel = progress.get("landing_fuel_n")
+    cont, altn, resv = (_num(f.get(k)) or 0 for k in ("contingency", "alternate_burn", "reserve"))
+    out = []
+    if fuel is not None:
+        if fuel < 0:
+            out.append("INSUFFICIENT FUEL")
+        elif fuel < resv:
+            out.append("EST LDG FUEL BELOW FRES FUEL")
+        elif fuel < altn + resv:
+            out.append("EST LDG FUEL BELOW MIN DIVERSION FUEL AT DEST")
+        elif fuel < cont + altn + resv:
+            out.append("USING CONT FUEL")
+    eta, sched = progress.get("landing_time_n"), _minutes(sta) if sta else None
+    if eta is not None and sched is not None:
+        late = (eta - sched + 720) % 1440 - 720
+        if late > 0:
+            out.append(f"DELAY UPON LANDING EST {late // 60:02d}:{late % 60:02d}")
+    mlw = _num(w.get("max_ldw"))
+    heavy = progress.get("landing_weight_n") is not None and mlw is not None and progress["landing_weight_n"] > mlw
+    return {"messages": out, "heavy": heavy}
 
 
 def preflight_reference(ofp, leg):
