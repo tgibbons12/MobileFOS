@@ -753,6 +753,24 @@ def _build_frontier_flight_plan_page(root, p):
     return "\n".join(L)
 
 
+# Approach category each fleet type is certified to, for //AIRCRAFT STATUS//
+_APPROACH_CAT = {
+    **dict.fromkeys(("A318", "A319", "A320", "A321", "A19N", "A20N", "A21N",
+                     "A332", "A333", "A338", "A339", "A359", "A35K", "A388",
+                     "B752", "B753", "B762", "B763", "B764", "B772", "B77L", "B77W", "B773",
+                     "B788", "B789", "B78X", "B744", "B748"), "CAT IIIB"),
+    **dict.fromkeys(("B736", "B737", "B738", "B739", "B37M", "B38M", "B39M", "B3XM",
+                     "B712", "MD81", "MD82", "MD83", "MD87", "MD88", "MD90"), "CAT IIIA"),
+    **dict.fromkeys(("CRJ2", "CRJ7", "CRJ9", "CRJX", "E170", "E175", "E75L", "E75S",
+                     "E190", "E195", "E290", "E295", "DH8D", "AT72", "AT76", "AT75"), "CAT II"),
+}
+
+
+def _approach_cat(icao_type):
+    t = (icao_type or "").upper().replace("-", "").replace(" ", "")
+    return _APPROACH_CAT.get(t, "CAT I")
+
+
 def _build_frontier_release_page(p):
     """
     Generate a Frontier Airlines-style dispatch release cover page (plain text).
@@ -966,7 +984,7 @@ def _build_frontier_release_page(p):
     L.append("")
 
     # ── Aircraft status ───────────────────────────────────────────────────────
-    L.append(" //AIRCRAFT STATUS// CAT IIIB")
+    L.append(f" //AIRCRAFT STATUS// {_approach_cat(p.get('aircraft_icao'))}")
     L.append("")
 
     # ── Alternate ─────────────────────────────────────────────────────────────
@@ -2284,7 +2302,15 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
 
         _pmrtw_raw = (get_text("weights/max_tow_struct", None)
                       or get_text("weights/max_tow", "0"))
-        _metw_raw  = _pmrtw_raw   # METW proxied to structural MTOW
+        # METW from the engine-out driftdown tables (same calc as the FlightKeys M1 block)
+        try:
+            from oei_driftdown import metw as _oei_metw
+            _metw_raw = _oei_metw(root, _pmrtw_raw, anti_ice_on,
+                                  get_text("general/avg_temp_dev", "0"),
+                                  get_text("weights/est_ramp", "0"))[0] or _pmrtw_raw
+        except Exception as _e:
+            print(f"METW driftdown calc failed, using structural MTOW: {_e}")
+            _metw_raw = _pmrtw_raw
 
         _fr_page = _build_frontier_release_page({
             "airline_display":   _airline_display,
@@ -2328,6 +2354,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time):
             "sched_out_ts":      get_text("times/sched_out", "0"),
             "dest_qnh":          _dest_qnh,
             "dest_temp":         _dest_temp,
+            "aircraft_icao":     get_text("aircraft/icaocode", ""),
             "orig_metar":        get_text("weather/orig_metar", "") or get_text("origin/metar", ""),
             "dest_metar":        get_text("weather/dest_metar", "") or get_text("destination/metar", ""),
         })

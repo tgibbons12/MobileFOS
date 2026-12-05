@@ -1,3 +1,9 @@
+## 2026-12-05 — Release METW from driftdown; aircraft status by type
+- Purpose: Toby asked METW on the JetPlan release to use the engine-out driftdown calc (it printed structural MTOW) and the //AIRCRAFT STATUS// line to follow the fleet type instead of a fixed CAT IIIB. The OEI tables and interpolation moved out of MASTERLOG into oei_driftdown.py (MASTERLOG now imports them, same output); JetPlan METW = oei_driftdown.metw(); approach category table by ICAO type (unknown types CAT I).
+- Files: oei_driftdown.py (new), MASTERLOG.py, MASTERLOG_JetPlan.py, tests/test_jetplan_frontier_layout.py
+- Backup: .backups/20261205T0840Z
+- Validation: new tests (category, METW with/without terrain); FlightKeys and JetPlan releases generate from the DEN-FLL fixture; aviobook/delta/pdf_spacing/release_studio/northjet tests pass.
+
 ## 2026-12-05 — JetPlan release matched to the Frontier dispatch release
 - Purpose: Toby supplied a real Frontier release; JetPlan pages 1-2 brought in line: taxi burn in lbs, one SEATS figure, no CARGO line, calm wind 0000, QNH/temp from METARs when no TLR conditions, double rule after the signature; PLAN 002 / CI 04 padding, LIMIT column only real limits (SOW blank, TOW = structural), FOB = takeoff fuel, ramp row ---, fuel remaining in hundreds (0079), AVG W/COMP + average cruise OAT, ICAO FPL one field per line wrapped at 63; navlog origin airport row + rule, fuel/burn in hundreds of lbs, FL as tens (35), CL/DC in FL and GS during climb/descent, ZNT in minutes, TAS over GS and burn over FRMG. Header airline name already comes from the ICAO code.
 - Files: MASTERLOG_JetPlan.py, tests/test_jetplan_frontier_layout.py, tests/fixtures/frontier_den_fll.xml

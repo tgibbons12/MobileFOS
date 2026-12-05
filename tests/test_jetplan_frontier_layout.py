@@ -38,3 +38,21 @@ class FrontierFlightPlanPage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AircraftStatusAndMetw(unittest.TestCase):
+    def test_approach_category_by_type(self):
+        self.assertEqual(jp._approach_cat("A319"), "CAT IIIB")
+        self.assertEqual(jp._approach_cat("B738"), "CAT IIIA")
+        self.assertEqual(jp._approach_cat("E175"), "CAT II")
+        self.assertEqual(jp._approach_cat("E55P"), "CAT I")
+
+    def test_metw_uses_driftdown_tables(self):
+        import oei_driftdown
+        root = ET.parse(FIXTURE).getroot()
+        self.assertEqual(oei_driftdown.metw(root, 161100)[0], 161100)   # no terrain
+        for f in root.findall("navlog/fix"):
+            ET.SubElement(f, "mora").text = "25000" if f.findtext("ident") == "TOC" else "4000"
+        w, fix, alt = oei_driftdown.metw(root, 161100, None, -5)
+        self.assertEqual((fix, alt), ("TOC", 25000))
+        self.assertLess(w, 161100)
