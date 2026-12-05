@@ -7,7 +7,7 @@ repo), carried over unchanged apart from where it is served from.
 import importlib
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import base64
 import io
@@ -203,6 +203,83 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     # --- flights ----------------------------------------------------------
 
+    def _trip_days(seq, recs, rows, ofps):
+        """Every duty day of the active pairing, built legs and not-yet-built ones,
+        with ground time between legs and the overnight between days."""
+        import pbs_parser
+        built, loose = {}, []
+        for rec in recs:
+            if rec.get("pbs_duty_day"):
+                built[(int(rec["pbs_duty_day"]), int(rec.get("pbs_leg_index") or 0))] = rec
+            else:
+                loose.append(rec)
+        start = None
+        for fmt in ("%Y-%m-%d", "%m/%d/%y"):
+            try:
+                start = datetime.strptime(seq.get("start_date") or "", fmt).date()
+                break
+            except ValueError:
+                pass
+        prefix = next((r.get("airline_icao") for r in recs if r.get("airline_icao")), "")
+        hhmm = lambda v: f"{str(v)[:2]}:{str(v)[2:4]}" if v and len(str(v)) >= 4 and ":" not in str(v) else (v or "")
+        out, active_at, prev = [], None, None
+        duty_days = seq.get("duty_days") or []
+        for n, day in enumerate(duty_days):
+            try:
+                cal = list(pbs_parser.duty_leg_calendar_days(day))
+            except Exception:
+                cal = []
+            when = None
+            if start and cal:
+                when = start + timedelta(days=cal[0][0] - 1)
+            legs = []
+            for i, pl in enumerate(day.get("legs") or []):
+                rec = built.get((day["duty_day"], i))
+                if rec is None and loose and airport_icao(loose[0].get("origin") or "") == airport_icao(pl.get("origin") or ""):
+                    rec = loose.pop(0)
+                if rec is not None:
+                    leg = _view(rows[rec["id"]], ofps.get(rec["id"]))
+                    if when is None and leg["dep_date"]:
+                        try:
+                            when = datetime.strptime(leg["dep_date"], "%m/%d/%y").date()
+                        except ValueError:
+                            pass
+                else:
+                    leg = views.leg_view({
+                        "seq": seq.get("seq"), "airline_icao": prefix,
+                        "flight_number": pl.get("flight_number") or pl.get("flight") or "",
+                        "origin": pl.get("origin"), "destination": pl.get("destination"),
+                        "pairing_sched_out": hhmm(pl.get("dep_local")), "pairing_sched_in": hhmm(pl.get("arr_local")),
+                        "fleet_type": pl.get("equipment") or "", "flight_time": pl.get("block") or "",
+                    }, airport_icao)
+                    leg["unbuilt"] = True
+                if legs:
+                    a = _minutes(legs[-1]["eta"] or legs[-1]["sta"])
+                    b = _minutes(leg["etd"] or leg["std"])
+                    if a is not None and b is not None:
+                        g_ = (b - a) % 1440
+                        leg["turn"] = f"{g_ // 60}:{g_ % 60:02d}"
+                if leg.get("id") and leg["id"] == current_user.current_leg_id:
+                    active_at = n
+                legs.append(leg)
+            label = f"DAY {n + 1}"
+            if when:
+                label += " · " + when.strftime("%a %d %b").upper()
+            rest = hhmm(day.get("hotel_rest"))
+            out.append({"label": label, "legs": legs, "report": hhmm(day.get("report")),
+                        "release": hhmm(day.get("release")),
+                        "overnight": (legs[-1]["destination_iata"] or legs[-1]["destination"]) if legs and n < len(duty_days) - 1 else "",
+                        "rest": rest})
+        for rec in loose:  # built legs the pairing no longer lists
+            if out:
+                out[-1]["legs"].append(_view(rows[rec["id"]], ofps.get(rec["id"])))
+        if active_at is None:
+            active_at = next((n for n, d in enumerate(out) if any(l.get("id") for l in d["legs"])), 0)
+        for n, d in enumerate(out):
+            d["future"] = n > active_at
+            d["active"] = n == active_at
+        return out
+
     @bp.route("/")
     def index():
         flights = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=None)
@@ -216,26 +293,11 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         )
         ofps = {f.leg_id: f for f in AvioFlight.query.filter(
             AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None)).all()}
-        days, prev = [], None
-        for rec in recs:
-            leg = _view(rows[rec["id"]], ofps.get(rec["id"]))
-            if prev and prev["seq"] and prev["seq"] == leg["seq"] and prev["dep_date"] == leg["dep_date"]:
-                a, b = _minutes(prev["eta"] or prev["sta"]), _minutes(leg["etd"] or leg["std"])
-                if a is not None and b is not None:
-                    leg["turn"] = f"{(b - a) % 1440}M"
-            label = leg["dep_date"] or "UNDATED"
-            try:
-                label = datetime.strptime(leg["dep_date"], "%m/%d/%y").strftime("%a %d %b").upper()
-            except ValueError:
-                pass
-            if not days or days[-1][0] != label:
-                days.append((label, []))
-            days[-1][1].append(leg)
-            prev = leg
-        active_ids = {rec["id"] for rec in recs}
-        current = rows.get(current_user.current_leg_id) if current_user.current_leg_id in active_ids else None
+        cur_id = current_user.current_leg_id
+        days = _trip_days(seq, recs, rows, ofps) if seq else []
+        current = rows.get(cur_id) if cur_id in {rec["id"] for rec in recs} else None
         header = _view(current, ofps.get(current.id)) if current else next(
-            (leg for _, legs in days for leg in legs), None
+            (leg for day in days for leg in day["legs"] if leg.get("id")), None
         )
         summary = summarize(seq) if seq else {}
         trip = {"seq": active, "base": summary.get("origin") or "", "report": summary.get("report") or ""} if seq else None
