@@ -52,7 +52,7 @@
 </script>
 {% endblock %}
 {% block body %}
-<main class="main" data-msg-scope>
+<main class="main pf" data-msg-scope>
   <a class="backlink big" href="{{ url_for('aviobook.index') }}">{{ ui.ic('chevl') }}FLIGHTS</a>
   {%- set oo = leg.oooi -%}
   <section class="strip trio" data-at="{{ 'd' if oo['on'] else 'm' if oo['off'] else 'o' }}">

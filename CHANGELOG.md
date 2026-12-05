@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio Preflight fits one landscape screen
+- Purpose: Toby reported Preflight ran across several pages in iPad landscape. In landscape the header, swoop, phase tabs and tiles stay fixed and only the checklist scrolls; tiles 84px, rows 48px, tighter swoop padding. Portrait unchanged.
+- Files: aviobook/templates/aviobook/preflight.html (main.pf), aviobook/static/avio.css (v=40), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T0912Z
+- Validation: harness at 1158x798 (iPad landscape): page height = viewport, checklist scrolls.
+
 ## 2026-12-05 — Pioneer PFT-117 manual zone report
 - Purpose: Toby supplied Pioneer's Passenger Load Manifest / Manual Aircraft Zone Report (PFT-117). PFT legs on the A320 family now get it as their Cabin Zone Report: the scanned form with GSA name/ID, date, flight, city pair, zone row ranges and seats for the A320 or A321 line, adult/child/total/infant per zone (passengers split by zone seats), jumpseat zone, totals, total onboard and WCOB, handwritten in the CZR pen.
 - Files: cabin_zone_report.py, server.py (_is_pioneer, _cabin_zone_allowed, CZR operator), assets/forms/pioneer-zone-report.jpg (new), tests/test_pioneer_zone_report.py

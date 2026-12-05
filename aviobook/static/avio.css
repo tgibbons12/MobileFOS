@@ -707,3 +707,15 @@ dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:cal
 .check .sub{font-weight:400}
 .tabs.phases a{font-weight:500}
 b,strong,th{font-weight:600}
+/* Preflight in landscape: one screen; header, swoop, tabs and tiles stay put, the checklist scrolls */
+@media (orientation:landscape){
+  .main.pf{display:flex;flex-direction:column;overflow:hidden}
+  .main.pf>*{flex:none}
+  .main.pf>section[data-phase]{flex:1 1 auto;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}
+  .main.pf .strip.trio .in.wide{padding:10px 24px 4px}
+  .main.pf .tabs.phases{margin-top:12px!important}
+  .main.pf .tiles{margin:10px 0}
+  .main.pf .tiles .tile{height:84px;font-size:13px;gap:6px}
+  .main.pf .tiles .tile svg.i{width:28px;height:28px}
+  .main.pf .check{min-height:48px;margin-bottom:8px}
+}
