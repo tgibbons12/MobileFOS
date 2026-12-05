@@ -678,3 +678,7 @@ dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:cal
 .sbact{display:flex;gap:14px;margin-top:14px}
 .sbact .btn.big{width:auto;padding:12px 22px}
 @media(max-width:940px){.sbform{grid-template-columns:repeat(2,minmax(0,1fr))}.sbform .w2{grid-column:1/-1}}
+/* preflight swoop: airports open the gate entry */
+.stn-btn{background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.stn-btn.r{text-align:right}
+#gate-dlg h2{background:none}

@@ -364,6 +364,34 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
     def navlog(leg_id):
         return _ofp_screen(leg_id, "navlog", "ofp_navlog")
 
+    @bp.post("/leg/<int:leg_id>/gates/suggest")
+    def gate_suggest(leg_id):
+        """MobileCCI's AeroAPI gate lookup for this leg, with the pilot's saved key.
+        PFT legs look at Frontier (F9/FFT) flights; others at American's."""
+        import aeroapi
+        row = _leg_row(leg_id)
+        key = (getattr(current_user, "aeroapi_key", None) or "").strip()
+        if not key:
+            return jsonify(error="Add your FlightAware AeroAPI key in MobileCCI Settings."), 400
+        rec = row.data or {}
+        sb = views.simbrief_prefill(rec, airport_icao)
+        flight = _ofp_for(leg_id)
+        ofp = (flight.ofp if flight else None) or {}
+        airports = ofp.get("airports") or {}
+        orig = (airports.get("origin") or {}).get("icao") or sb["orig"]
+        dest = (airports.get("destination") or {}).get("icao") or sb["dest"]
+        try:
+            result = aeroapi.get_suggestions(key, orig, dest, sb["type"] or "", sb["airline"] or "")
+        except aeroapi.AeroApiError as e:
+            return jsonify(error=str(e)), 502
+        return jsonify({**result, "orig": orig, "dest": dest})
+
+    @bp.post("/leg/<int:leg_id>/gates")
+    def save_gates(leg_id):
+        """Saved through MobileCCI's own gate endpoint, so both apps show the same gates."""
+        _leg_row(leg_id)
+        return app.view_functions["set_gates"](leg_id)
+
     @bp.post("/leg/<int:leg_id>/ofp/revised")
     def save_revised(leg_id):
         """RVSD ramp fuel / ZFW / payload: the new baseline for this OFP."""

@@ -239,3 +239,26 @@ class AviobookWeb(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GateCarrier(unittest.TestCase):
+    def test_pft_gates_come_from_frontier(self):
+        import aeroapi
+        def fake(path, key, params=None):
+            if 'departures' in path:
+                return {'departures': [{'operator_icao': 'FFT', 'gate_origin': 'A5'}, {'operator_icao': 'AAL', 'gate_origin': 'Z9'}]}
+            if 'arrivals' in path:
+                return {'arrivals': [{'operator_icao': 'FFT', 'gate_destination': '3'}]}
+            return {'flights': []}
+        aeroapi._cache.clear()
+        with patch.object(aeroapi, '_get', fake):
+            r = aeroapi.get_suggestions('k', 'TJSJ', 'KBDL', 'A20N', 'PFT')
+            self.assertEqual((r['gate_origin'], r['gate_destination'], r['carrier']), ('A5', '3', 'F9'))
+            aeroapi._cache.clear()
+            self.assertEqual(aeroapi.get_suggestions('k', 'TJSJ', 'KBDL', 'A20N', '')['gate_origin'], 'Z9')
+        aeroapi._cache.clear()
+
+    def test_simbrief_airline_from_flight_number(self):
+        from aviobook import views
+        sb = views.simbrief_prefill({'flight_number': 'PFT4778', 'origin': 'TJSJ', 'destination': 'KBDL'}, lambda c: c)
+        self.assertEqual((sb['airline'], sb['fltnum']), ('PFT', '4778'))

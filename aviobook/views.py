@@ -1,6 +1,7 @@
 """Shapes MobileCCI's leg, release and OFP records into what the Aviobook
 screens show. Nothing here writes; the screens act through MobileCCI's own
 endpoints."""
+import re
 from datetime import datetime
 
 # Release packet documents, in packet order: (kind, title, short code).
@@ -742,10 +743,19 @@ def simbrief_prefill(rec, airport_icao, simbrief_user=""):
     clock = rec.get("est_out") or rec.get("sched_out") or rec.get("pairing_sched_out") or ""
     if len(clock) == 4 and clock.isdigit():
         clock = clock[:2] + ":" + clock[2:]
-    number = str(rec.get("flight_number") or "")
-    airline = (rec.get("airline_icao") or "").strip().upper()
-    if airline and number.upper().startswith(airline):
+    number = str(rec.get("flight_number") or "").strip().upper()
+    iata_map = getattr(srv, "_IATA_TO_ICAO", {}) or {}
+    iata = (rec.get("airline_iata") or "").strip().upper()
+    airline = (rec.get("airline_icao") or "").strip().upper() or iata_map.get(iata, "")
+    lead = re.match(r"([A-Z]{3})(?=\d)", number)
+    if not airline and lead:
+        airline = lead.group(1)
+    if not airline and len(iata) == 3:
+        airline = iata
+    if airline and number.startswith(airline):
         number = number[len(airline):]
+    elif iata and number.startswith(iata):
+        number = number[len(iata):]
     return {
         "user": simbrief_user, "orig": orig, "dest": dest,
         "type": decode(rec.get("fleet_type") or rec.get("equipment_type") or rec.get("pairing_fleet_type") or ""),

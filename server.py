@@ -5569,8 +5569,10 @@ def aeroapi_suggest():
         return jsonify({"error": "origin and destination (ICAO) required"}), 400
     try:
         aircraft_type = body.get("aircraft_type")
+        airline = body.get("airline")
         result = aeroapi.get_suggestions(
             api_key, orig, dest, aircraft_type if isinstance(aircraft_type, str) else "",
+            airline if isinstance(airline, str) else "",
         )
     except aeroapi.AeroApiError as e:
         return jsonify({"error": str(e)}), 502
@@ -10486,8 +10488,8 @@ function paintAeroSuggestion(data, applied){
   document.getElementById('aero-gate-orig').textContent = data.gate_origin || "\u2014";
   document.getElementById('aero-gate-dest').textContent = data.gate_destination || "\u2014";
   document.getElementById('aero-basis').textContent =
-    "Gates based on " + data.sample_size_origin + " AA departure(s) at " + orig +
-    " and " + data.sample_size_destination + " AA arrival(s) at " + dest + " in the last 10 days.";
+    "Gates based on " + data.sample_size_origin + " " + (data.carrier || "AA") + " departure(s) at " + orig +
+    " and " + data.sample_size_destination + " " + (data.carrier || "AA") + " arrival(s) at " + dest + " in the last 10 days.";
   document.getElementById('aero-applied').textContent = applied || "";
   document.getElementById('aero-results').style.display = 'block';
 }
@@ -10534,12 +10536,12 @@ async function fetchAeroSuggestions(){
   const formType = document.getElementById('sbgen-type').value.trim().toUpperCase();
   const aircraftType = /^[A-Z][A-Z0-9]{2,6}$/.test(formType)
     ? formType : (LEG_FLEET_TYPE_ICAO || LEG_EQUIPMENT_TYPE || '');
-  msg.textContent = 'Looking up AA at ' + orig + ' / ' + dest + "\u2026";
+  msg.textContent = 'Looking up ' + (document.getElementById('sbgen-airline').value.trim().toUpperCase() === 'PFT' ? 'F9' : 'AA') + ' at ' + orig + ' / ' + dest + "\u2026";
   msg.style.color = '';
   try {
     const r = await fetch('/aeroapi/suggest', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({api_key: key, orig, dest, aircraft_type: aircraftType}),
+      body: JSON.stringify({api_key: key, orig, dest, aircraft_type: aircraftType, airline: document.getElementById('sbgen-airline').value.trim().toUpperCase()}),
     });
     const data = await r.json();
     btn.disabled = false;
