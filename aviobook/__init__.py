@@ -251,6 +251,12 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         flight = _ofp_for(leg_id)
         return _screen("preflight", "flights", leg=_view(row, flight), has_ofp=bool(flight and flight.ofp))
 
+    @bp.route("/leg/<int:leg_id>/oooi")
+    def oooi(leg_id):
+        row = _leg_row(leg_id)
+        _make_current(row)
+        return _screen("oooi", "flights", leg=_view(row, _ofp_for(leg_id)))
+
     # --- OFP --------------------------------------------------------------
 
     def _ofp_screen(leg_id, section, template, **context):

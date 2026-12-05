@@ -1,0 +1,43 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · OOOI · {{ leg.flight }}{% endblock %}
+{% block body %}
+{%- set d = leg.dep_date.split('/') if leg.dep_date and leg.dep_date.count('/') == 2 else none %}
+<main class="main oooi-page" data-msg-scope id="oooi"
+  data-url="{{ url_for('completed_flight', leg_id=leg.id) }}" data-oooi='{{ leg.oooi|tojson }}'
+  data-date="{{ ('20' ~ d[2] ~ '-' ~ d[0] ~ '-' ~ d[1]) if d else '' }}" data-std="{{ leg.std }}" data-sta="{{ leg.sta }}">
+  <a class="backlink" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">&lsaquo; PREFLIGHT</a>
+  {{ ui.banners(leg) }}
+  <div class="toolbar">
+    <span class="lbl">All times in UTC</span>
+    <label class="odate"><span class="lbl">Out date</span><input id="oooi-date" type="date"></label>
+    <button class="btn tall" type="button" id="oooi-clear">{{ ui.ic('redo') }}Clear<br>OOOI</button>
+    <button class="btn tall pri" type="button" id="oooi-save">{{ ui.ic('send') }}Submit<br>OOOI</button>
+  </div>
+  <div class="msg" id="oooi-status" role="status"></div>
+  <div class="oooi-cards">
+    {% for k, name, ref_label, ref in [('out', 'Gate departure', 'STD', leg.std), ('off', 'Takeoff', 'ETOT', ''), ('on', 'Landing', 'ETA', leg.eta), ('in', 'Gate arrival', 'STA', leg.sta)] %}
+    <section class="ocard" data-key="{{ k }}">
+      <div class="oh"><span class="ok">{{ k|upper }}</span><span class="on">{{ name }}</span><span class="pill" hidden></span></div>
+      <input class="ot" id="oooi-{{ k }}" type="time" aria-label="{{ k|upper }} UTC">
+      <div class="oref"><span class="lbl">{{ ref_label }}</span> {{ ref or '--:--' }}</div>
+      <button class="btn onow" type="button" data-now="{{ k }}">{{ ui.ic('clock') }}Now</button>
+    </section>
+    {% endfor %}
+  </div>
+  <h2 class="sec plain">Times</h2>
+  <div class="panel otimes">
+    <div><div class="lbl">Taxi out</div><div class="val" data-span="out-off">-</div></div>
+    <div><div class="lbl">Flight time</div><div class="val" data-span="off-on">-</div></div>
+    <div><div class="lbl">Taxi in</div><div class="val" data-span="on-in">-</div></div>
+    <div><div class="lbl">Block time</div><div class="val" data-span="out-in">-</div></div>
+    <div><div class="lbl">Sched block</div><div class="val" id="oooi-sched">-</div></div>
+  </div>
+  <div class="oflow">
+    {% for k in ['out', 'off', 'on', 'in'] %}<div class="ostep" data-step="{{ k }}"><span></span>{{ k|upper }}</div>{% endfor %}
+  </div>
+</main>
+{% endblock %}
+{% block script %}
+<script src="{{ url_for('aviobook.static', filename='oooi.js', v=4) }}" defer></script>
+{% endblock %}
