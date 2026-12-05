@@ -5,17 +5,17 @@
   --ok:#25c164; --accepted:#00c459; --late:#f68d33;
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%;background:var(--chrome);overscroll-behavior:none}
+html,body{height:100%;overflow:hidden;background:var(--chrome);overscroll-behavior:none}
 body{background:var(--page);color:var(--text);font-family:"Open Sans","Helvetica Neue",Arial,sans-serif;
-  font-size:14px;display:flex;flex-direction:column;overscroll-behavior-y:none;
-  min-height:0}
+  font-size:14px;display:flex;flex-direction:column;min-height:0}
 a{color:var(--accent);text-decoration:none}
 button{font-family:inherit;cursor:pointer}
 svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 
 /* header */
-.hdr{background:var(--chrome);display:flex;align-items:center;gap:24px;
-  padding:calc(10px + env(safe-area-inset-top)) 18px 10px 12px;min-height:56px}
+/* The contained viewport already excludes system UI. Only the workspace scrolls. */
+.hdr{flex:none;background:var(--chrome);display:flex;align-items:center;gap:24px;
+  padding:10px 18px 10px 12px;min-height:56px}
 .hdr .utc{font-size:17px;font-weight:700;color:var(--accent);width:150px;flex:none}
 .hdr .info{flex:1;display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:700}
 .hdr .info div{display:flex;align-items:center;gap:8px}
@@ -27,7 +27,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stro
   font-weight:800;border-radius:9px;min-width:18px;height:18px;display:flex;align-items:center;justify-content:center}
 
 /* tab strip */
-.tabs{display:flex;background:var(--bar)}
+.tabs{flex:none;display:flex;background:var(--bar)}
 .tabs a{flex:1;text-align:center;padding:13px 0 11px;font-size:11px;font-weight:700;letter-spacing:.6px;
   color:var(--label);border-bottom:3px solid transparent;text-transform:uppercase}
 .tabs a.on{color:var(--text);border-bottom-color:var(--accent)}
@@ -42,7 +42,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .split .main{padding:10px 16px 20px}
 
 /* bottom nav */
-.nav{flex:none;display:flex;background:var(--chrome);border-top:1px solid var(--bar);padding-bottom:env(safe-area-inset-bottom)}
+.nav{flex:none;display:flex;background:var(--chrome);border-top:1px solid var(--bar)}
 .nav a{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;padding:9px 0 10px;
   font-size:9px;font-weight:700;letter-spacing:.4px;color:var(--text);text-transform:uppercase}
 .nav a.on{color:var(--accent);background:var(--panel)}

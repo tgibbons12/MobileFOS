@@ -4,8 +4,8 @@
   "start_url": "/avio/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0d1f30",
-  "theme_color": "#0b1f30",
+  "background_color": "#031d2a",
+  "theme_color": "#031d2a",
   "icons": [
     {
       "src": "/avio/static/apple-touch-icon.png",
