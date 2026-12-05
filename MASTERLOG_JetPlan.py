@@ -530,6 +530,16 @@ def _build_frontier_flight_plan_page(root, p):
     # Fuel-remaining at destination
     L.append(f"FUEL REMAINING AT DESTINATION {round(plan_ldg / 100):04d} -INCL. PLANNED EXTRA-")
     L.append("")
+    # ATC FPL block
+    fpl_text = get_text("atc/flightplan_text", "")
+    if fpl_text:
+        import re as _re
+        _flat = " ".join(fpl_text.split())
+        for _field in _re.split(r"\s+(?=-)", _flat):
+            _w = _tw.wrap(_field, width=63, subsequent_indent=" ", break_on_hyphens=False) or [_field]
+            L.extend(_w)
+        L.append("")
+
 
     # Burn-per-1000-lb
     try:
@@ -572,16 +582,6 @@ def _build_frontier_flight_plan_page(root, p):
     except Exception:
         L.append("")
     L.append("")
-
-    # ATC FPL block
-    fpl_text = get_text("atc/flightplan_text", "")
-    if fpl_text:
-        import re as _re
-        _flat = " ".join(fpl_text.split())
-        for _field in _re.split(r"\s+(?=-)", _flat):
-            _w = _tw.wrap(_field, width=63, subsequent_indent=" ", break_on_hyphens=False) or [_field]
-            L.extend(_w)
-        L.append("")
 
     # ── Contingency alt-change FL comparison lines ────────────────────────────
     # Format matches real Frontier OFP:

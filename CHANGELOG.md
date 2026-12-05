@@ -1,3 +1,9 @@
+## 2026-12-05 — JetPlan flight plan: ATC FPL under fuel remaining
+- Purpose: Toby asked the ATC flight plan block to sit directly under FUEL REMAINING AT DESTINATION on the JetPlan flight plan page.
+- Files: MASTERLOG_JetPlan.py
+- Backup: .backups/20261205T0840Z/MASTERLOG_JetPlan.pre-fpl.py
+- Validation: tests/test_jetplan_frontier_layout.py; DEN-FLL sample checked.
+
 ## 2026-12-05 — Release METW from driftdown; aircraft status by type
 - Purpose: Toby asked METW on the JetPlan release to use the engine-out driftdown calc (it printed structural MTOW) and the //AIRCRAFT STATUS// line to follow the fleet type instead of a fixed CAT IIIB. The OEI tables and interpolation moved out of MASTERLOG into oei_driftdown.py (MASTERLOG now imports them, same output); JetPlan METW = oei_driftdown.metw(); approach category table by ICAO type (unknown types CAT I).
 - Files: oei_driftdown.py (new), MASTERLOG.py, MASTERLOG_JetPlan.py, tests/test_jetplan_frontier_layout.py
