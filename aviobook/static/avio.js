@@ -198,7 +198,7 @@ window.toggleNotamSub = function (id) {
     var h = document.querySelector('.hdr');
     win.style.top = isFs() ? '0' : (h ? h.getBoundingClientRect().bottom : 0) + 'px';
   }
-  function fitScale(v1) { return Math.min((body.clientWidth - 32) / v1.width, (body.clientHeight - 24) / v1.height); }
+  function fitScale(v1) { return Math.min((body.clientWidth - 32) / v1.width, (body.clientHeight - 124) / v1.height); }
   function pageInto(n, z) {
     var slide = body.children[n - 1], my = gen;
     if (!doc || !slide) return Promise.resolve();
@@ -221,14 +221,43 @@ window.toggleNotamSub = function (id) {
       });
     });
   }
-  // Page scrubber: one small page icon per page; tap or drag along it to move.
+  // Page scrubber (as iPad's own): a floating bar of small thumbnails sampled across the
+  // document, the current page raised, and a "n of N" bubble while dragging.
+  var bubble = document.createElement('div');
+  bubble.className = 'pw-bubble'; bubble.hidden = true;
+  strip.parentNode.appendChild(bubble);
+  var MAX_T = 22, slots = [];
+  function slotFor(n) { var best = 0; slots.forEach(function (p, i) { if (Math.abs(p - n) < Math.abs(slots[best] - n)) best = i; }); return best; }
   function thumbs() {
-    for (var n = 1; n <= total; n++) {
-      var i = document.createElement('span');
-      i.className = 'pi'; i.dataset.page = n;
-      if (n === at) { i.classList.add('on'); i.textContent = n; }
-      strip.appendChild(i);
-    }
+    var my = gen, k = Math.max(1, Math.min(total, MAX_T, Math.floor((body.clientWidth - 120) / 42)));
+    slots = [];
+    for (var i = 0; i < k; i++) slots.push(k === 1 ? 1 : Math.round(1 + i * (total - 1) / (k - 1)));
+    var lane = document.createElement('div'); lane.className = 'lane'; strip.appendChild(lane);
+    slots.forEach(function (n) {
+      var c = document.createElement('canvas'); c.dataset.page = n; lane.appendChild(c);
+    });
+    var cur = document.createElement('canvas'); cur.className = 'cur'; lane.appendChild(cur);
+    (function t(i) {
+      if (my !== gen || i >= slots.length) return;
+      doc.getPage(slots[i]).then(function (pg) {
+        var c = lane.children[i], v1 = pg.getViewport({scale: 1}), vp = pg.getViewport({scale: 64 / v1.height});
+        c.width = vp.width; c.height = vp.height;
+        pg.render({canvasContext: c.getContext('2d'), viewport: vp}).promise.then(function () { t(i + 1); });
+      });
+    })(0);
+    markCur();
+  }
+  function markCur() {
+    var lane = strip.querySelector('.lane'); if (!lane || !doc) return;
+    var cur = lane.querySelector('.cur'), my = gen, n = at;
+    var slot = lane.children[slotFor(n)];
+    cur.style.left = (slot.offsetLeft + slot.offsetWidth / 2) + 'px';
+    doc.getPage(n).then(function (pg) {
+      if (my !== gen || n !== at) return;
+      var v1 = pg.getViewport({scale: 1}), vp = pg.getViewport({scale: 96 / v1.height});
+      cur.width = vp.width; cur.height = vp.height;
+      pg.render({canvasContext: cur.getContext('2d'), viewport: vp});
+    });
   }
   function draw() {
     if (!current) return;
@@ -253,11 +282,7 @@ window.toggleNotamSub = function (id) {
     pages.textContent = total ? at + ' / ' + total : '';
     var marks = store.get('avio-marks', {})[current] || [];
     press(markBtn, marks.indexOf(at) >= 0);
-    strip.querySelectorAll('.pi').forEach(function (c) {
-      var on = +c.dataset.page === at;
-      c.classList.toggle('on', on);
-      c.textContent = on ? at : '';
-    });
+    markCur();
   }
   function open(url, name, from) {
     current = url; total = 0; at = 1; zoom = 1; body.classList.remove('zoomed');
@@ -317,16 +342,15 @@ window.toggleNotamSub = function (id) {
   function go(d) { show(at + d, true); }
   var scrubbing = false;
   function scrubTo(x) {
-    var icons = strip.querySelectorAll('.pi'), best = null, gapX = 1e9;
-    icons.forEach(function (c) {
-      var r = c.getBoundingClientRect(), d = Math.abs(r.left + r.width / 2 - x);
-      if (d < gapX) { gapX = d; best = c; }
-    });
-    if (best && +best.dataset.page !== at) show(+best.dataset.page, false);
+    var lane = strip.querySelector('.lane'); if (!lane || !total) return;
+    var r = lane.getBoundingClientRect(), f = Math.max(0, Math.min(1, (x - r.left) / r.width));
+    var n = Math.max(1, Math.min(total, Math.round(1 + f * (total - 1))));
+    bubble.textContent = n + ' of ' + total.toLocaleString(); bubble.hidden = false;
+    if (n !== at) show(n, false);
   }
   strip.addEventListener('pointerdown', function (e) { scrubbing = true; strip.setPointerCapture(e.pointerId); scrubTo(e.clientX); e.preventDefault(); });
   strip.addEventListener('pointermove', function (e) { if (scrubbing) scrubTo(e.clientX); });
-  ['pointerup', 'pointercancel'].forEach(function (t) { strip.addEventListener(t, function () { scrubbing = false; }); });
+  ['pointerup', 'pointercancel'].forEach(function (t) { strip.addEventListener(t, function () { scrubbing = false; setTimeout(function () { if (!scrubbing) bubble.hidden = true; }, 600); }); });
 
   // Pinch to zoom the page in view (the rest of the app never zooms): live preview, then a sharp re-render.
   // Zoomed, one finger pans the page; double tap returns to fit and swiping resumes.
