@@ -698,3 +698,11 @@ dialog.pad-up{margin:max(12px,env(safe-area-inset-top)) auto auto;max-height:cal
 .check{min-height:52px;box-sizing:border-box;margin-bottom:10px;padding:12px 18px;border-radius:5px;font-size:15px;letter-spacing:.3px}
 .strip.trio .stn-btn{max-width:calc(33.3% - 30px)}
 @media(max-width:940px){.strip.trio .in.wide .n{font-size:11px}}
+/* lighter weights, as on the device */
+.strip.trio .in.wide .c{font-weight:600}
+.strip.trio .in.wide .n{font-weight:500}
+.backlink.big{font-weight:600}
+.tiles .tile{font-weight:600}
+.check{font-weight:500}
+.check .sub{font-weight:400}
+.tabs.phases a{font-weight:500}

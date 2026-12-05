@@ -83,16 +83,16 @@
 {%- set pts = dep + arr %}
 {%- for i in range(6) %}{% set lab, v = pts[i] %}{% set x = xs[i] %}
 <circle cx="{{ x }}" cy="{{ g }}" r="{{ 6.5 * s }}" fill="#7bdaff"/>
-<text x="{{ x }}" y="{{ g + 40 * s }}" text-anchor="middle" font-size="{{ 18 * s }}" font-weight="700">{{ lab }}</text>
+<text x="{{ x }}" y="{{ g + 40 * s }}" text-anchor="middle" font-size="{{ 18 * s }}" font-weight="600">{{ lab }}</text>
 <text x="{{ x }}" y="{{ g + 72 * s }}" text-anchor="middle" font-size="{{ 18 * s }}">{{ v or '--:--' }}</text>
 {%- endfor %}
-<text x="{{ cx }}" y="{{ fy }}" text-anchor="middle" font-size="{{ 30 * s }}" font-weight="700">{{ leg.flight }}</text>
+<text x="{{ cx }}" y="{{ fy }}" text-anchor="middle" font-size="{{ 30 * s }}" font-weight="600">{{ leg.flight }}</text>
 {%- set y = t + 20 * s %}
 {%- if leg.release %}
 {%- set label = 'OFP RLS ' ~ (leg.release.number or leg.release.generation) %}
 {%- set w = label|length * 11 * s + 18 * s %}
 <rect x="{{ cx - w / 2 }}" y="{{ y }}" width="{{ w }}" height="{{ 22 * s }}" rx="{{ 11 * s }}" fill="#031d2a" stroke="#7bdaff" stroke-width="2"/>
-<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="800" style="fill:#7bdaff">{{ label }}</text>
+<text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="700" style="fill:#7bdaff">{{ label }}</text>
 {%- set y = y + 48 * s %}
 {%- endif %}
 {%- if wide -%}
@@ -102,7 +102,7 @@
 {%- endif %}
 {%- set n = namespace(i=0) %}
 {%- for lab, v in rows if v %}
-<text x="{{ cx }}" y="{{ y + n.i * 28 * s }}" text-anchor="middle" font-size="{{ 15 * s }}"><tspan font-weight="700">{{ lab }}</tspan> {{ v }}</text>
+<text x="{{ cx }}" y="{{ y + n.i * 28 * s }}" text-anchor="middle" font-size="{{ 15 * s }}"><tspan font-weight="600">{{ lab }}</tspan> {{ v }}</text>
 {%- set n.i = n.i + 1 %}
 {%- endfor %}
 </svg>

@@ -1,3 +1,9 @@
+## 2026-12-05 — Aviobook Preflight lighter font weights
+- Purpose: Toby said Preflight fonts were too heavy; weights lowered to match the device (box codes 600, names 500, tiles 600, rows 500, phase tabs 500, swoop text 600/700).
+- Files: aviobook/static/avio.css, aviobook/templates/aviobook/_ui.html, aviobook/templates/aviobook/shell.html (avio.css v=38)
+- Backup: .backups/20261205T0703Z
+- Validation: local harness screenshots at 1180x820 and 820x1180.
+
 ## 2026-12-05 — Aviobook: Airports module, navlog waypoint tools, journey log, portrait tabs
 
 - 2026-12-05 Aviobook Preflight arc: middle box shows FLIGHT TIME and GROUND DISTANCE (was FL), as on the device. File: _ui.html. Backup .backups/20261205T0703Z. Verified by screenshot.
