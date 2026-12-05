@@ -1,0 +1,79 @@
+{% extends 'aviobook/shell.html' %}
+{% import 'aviobook/_ui.html' as ui %}
+{% block title %}Aviobook · Airports{% endblock %}
+{% macro aplink(code, t='info') -%}
+{{ url_for('aviobook.airports', leg_id=leg.id, icao=code, tab=t, q=q or None) if leg else url_for('aviobook.airports_home', q=q or None) }}
+{%- endmacro %}
+{% block body %}
+<div class="split aps">
+  <aside class="alist">
+    <h3>AIRPORTS</h3>
+    <form class="search" method="get" action="">
+      <input type="search" name="q" value="{{ q }}" placeholder="Search..." aria-label="Search airports">{{ ui.ic('search') }}
+    </form>
+    {% if q %}
+    <div class="agrp"><span>SEARCH RESULTS</span></div>
+    {% for a in found %}
+    <a class="ap{{ ' on' if sel and sel.icao == a.icao }}{{ ' off' if not leg }}" href="{{ url_for('aviobook.airports', leg_id=leg.id, icao=a.icao, q=q) if leg else '#' }}">
+      <b>{{ a.icao }}{% if a.iata %} - {{ a.iata }}{% endif %}</b><div class="s">{{ a.place }}{% if a.elevation_ft %}&nbsp;&nbsp;{{ a.elevation_ft }}{% endif %}</div></a>
+    {% else %}<div class="empty" style="padding:16px 6px">No airports match.</div>{% endfor %}
+    {% endif %}
+    {% if stations %}
+    <details class="agrp-d" open><summary class="agrp"><span>FLIGHT PLAN</span>{{ ui.ic('chevu') }}</summary>
+    {% for a in stations %}
+    <a class="ap{{ ' on' if sel and sel.icao == a.icao }}" href="{{ aplink(a.icao) }}">
+      <b>{{ a.icao }}{% if a.iata %} - {{ a.iata }}{% endif %}</b>
+      {% if a.category %}<span class="cat {{ a.category|lower }}">{{ a.category }}</span>{% endif %}
+      <div class="s"><em>{{ a.role }}{% if a.plan_rwy %} - {{ a.plan_rwy }}{% endif %}</em>{% if a.elevation_ft %}&nbsp;&nbsp;{{ a.elevation_ft }}{% endif %}</div></a>
+    {% endfor %}
+    </details>
+    {% endif %}
+  </aside>
+  <section class="apd">
+    {% if sel %}
+    <div class="aph">
+      <h2>{{ sel.icao }}{% if sel.iata %} - {{ sel.iata }}{% endif %}</h2>
+      <div class="pl">{{ sel.place }}</div>
+      {% set w = sel.wx %}
+      {% if w %}
+      <div class="apm">
+        {% if w.temp_c is defined %}<div>{{ ui.ic('thermo') }}<span>{{ w.temp_c }}°C<br>{{ w.temp_f }}°F</span></div>{% endif %}
+        {% if w.cloud %}<div>{{ ui.ic('cloud') }}<span>{{ w.cloud }}{% if w.cloud_ft %}<br>{{ w.cloud_ft }} ft{% endif %}</span></div>{% endif %}
+        <div>{{ ui.ic('windsock') }}<span>{{ w.wind or 'UNK' }}</span></div>
+      </div>
+      {% endif %}
+    </div>
+    {% set has = {'weather': sel.metar or sel.taf, 'notams': sel.notams, 'atc': sel.atis or sel.plan_rwy or sel.trans_alt, 'docs': false} %}
+    <nav class="tabs" aria-label="Airport">
+      {% for key, label in [('info','Info'),('weather','Weather'),('notams','NOTAMs'),('atc','ATC'),('docs','Docs')] %}
+      <a href="{{ aplink(sel.icao, key) }}" class="{{ 'on' if tab == key }}{{ ' off' if key != 'info' and not has[key] and tab != key }}">{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <div class="main">
+      {% if tab == 'info' %}
+      <div class="panel apinfo">
+        <div><div class="lbl">Local time</div><div class="val">{{ sel.local_time or '-' }}</div></div>
+        <div><div class="lbl">Sunrise</div><div class="val">{{ sel.sunrise or '-' }}</div></div>
+        <div><div class="lbl">Sunset</div><div class="val">{{ sel.sunset or '-' }}</div></div>
+        <div><div class="lbl">Curfew</div><div class="val">-</div></div>
+      </div>
+      {% elif tab == 'weather' %}
+      {% if sel.metar %}<h2 class="sec plain">METAR</h2><div class="panel ref">{{ sel.metar }}</div>{% endif %}
+      {% if sel.taf %}<h2 class="sec plain">TAF</h2><div class="panel ref">{{ sel.taf }}</div>{% endif %}
+      {% elif tab == 'notams' %}
+      <div class="apnotams">{% for n in sel.notams %}{{ n|safe }}{% endfor %}</div>
+      {% elif tab == 'atc' %}
+      <div class="panel apinfo">
+        <div><div class="lbl">Planned runway</div><div class="val">{{ sel.plan_rwy or '-' }}</div></div>
+        <div><div class="lbl">Transition alt</div><div class="val">{{ sel.trans_alt or '-' }}</div></div>
+        <div><div class="lbl">Transition level</div><div class="val">{{ sel.trans_level or '-' }}</div></div>
+      </div>
+      {% for k, msg in (sel.atis or {}).items() %}<h2 class="sec plain">{{ k }} ATIS</h2><div class="panel ref">{{ msg }}</div>{% endfor %}
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="empty">Search for an airport{% if not leg %}, or open a flight to see its airports{% endif %}.</div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

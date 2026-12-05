@@ -358,6 +358,61 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     # --- briefing ---------------------------------------------------------
 
+    # --- airports ---------------------------------------------------------
+
+    @bp.route("/airports")
+    def airports_home():
+        leg_id = current_user.current_leg_id
+        if leg_id and Leg.query.filter_by(id=leg_id, user_id=current_user.id).first():
+            return redirect(url_for("aviobook.airports", leg_id=leg_id, **request.args))
+        return _airports_screen(None, [], None, "info")
+
+    @bp.route("/leg/<int:leg_id>/airports")
+    @bp.route("/leg/<int:leg_id>/airports/<icao>")
+    @bp.route("/leg/<int:leg_id>/airports/<icao>/<tab>")
+    def airports(leg_id, icao=None, tab="info"):
+        row = _leg_row(leg_id)
+        _make_current(row)
+        flight = _ofp_for(leg_id)
+        stations = views.flight_stations((flight.ofp if flight else None) or {})
+        if not stations:
+            leg = _view(row, flight)
+            stations = [s for s in ({"role": "DEP", "icao": leg.get("origin_icao")},
+                                    {"role": "DEST", "icao": leg.get("destination_icao")}) if s["icao"]]
+        return _airports_screen(_view(row, flight), stations, icao, tab)
+
+    def _airports_screen(leg, stations, icao, tab):
+        if tab not in ("info", "weather", "notams", "atc", "docs"):
+            abort(404)
+        listed = [views.airport_view(s) for s in stations]
+        q = (request.args.get("q") or "").strip().upper()
+        found = []
+        if q:
+            views._airport(q)
+            ranked = []
+            for code, a in (views._AIRPORTS or {}).items():
+                iata = a.get("iata") or ""
+                name, city = (a.get("name") or "").upper(), (a.get("city") or "").upper()
+                if code == q or iata == q:
+                    rank = 0
+                elif code.startswith(q):
+                    rank = 1
+                elif iata and (q in name or q in city):
+                    rank = 2
+                else:
+                    continue
+                ranked.append((rank, 0 if iata else 1, code, a))
+            for _, _, code, a in sorted(ranked)[:25]:
+                found.append({"icao": code, "iata": a.get("iata") or "",
+                              "place": ", ".join(p for p in (a.get("name"), a.get("city")) if p).upper(),
+                              "elevation_ft": f"{round(a['elevation'])} ft" if a.get("elevation") is not None else ""})
+        sel = next((a for a in listed if a["icao"] == (icao or "").upper()), None)
+        if sel is None and icao:
+            sel = views.airport_view({"icao": icao.upper(), "role": ""}) if views._airport(icao) else None
+        if sel is None and listed and not icao:
+            sel = listed[0]
+        return _screen("airports", "airports", leg=leg, stations=listed, sel=sel, tab=tab, q=q, found=found)
+
     @bp.route("/leg/<int:leg_id>/briefing")
     @bp.route("/leg/<int:leg_id>/briefing/<tab>")
     def briefing(leg_id, tab="overview"):
@@ -456,6 +511,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             root = ET.fromstring(xml)
             data["units"] = (root.findtext("params/units") or "").strip()
             data["fixes"] = views.fixes_from_xml(root)
+            data["stations"] = views.stations_from_xml(root)
         except Exception:
             pass
         return av, data
