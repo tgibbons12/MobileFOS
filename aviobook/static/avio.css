@@ -781,3 +781,18 @@ html,body{touch-action:pan-x pan-y}
 .pw-strip canvas{height:72px;width:auto;flex:none;background:#fff;border:2px solid transparent;border-radius:2px;cursor:pointer}
 .pw-strip canvas.on{border-color:var(--accent)}
 .pw-body.night~.pw-strip canvas{filter:invert(.92) hue-rotate(180deg)}
+/* library */
+.plist.lib .lib-fleet{font-size:13px;font-weight:600;color:var(--accent);margin:10px 6px 6px}
+.plist.lib .pr b{font-weight:500}
+/* widget picker: order, remove, add */
+#w-add .wlbl{font-size:11px;font-weight:600;letter-spacing:.5px;color:var(--label);padding:12px 14px 6px}
+#w-add .wlist{display:grid;gap:6px;padding:0 12px;min-height:8px}
+#w-add .wrow{display:flex;align-items:center;gap:10px;background:var(--row);border-radius:5px;padding:6px 8px 6px 12px;font-size:13px;font-weight:600;text-transform:uppercase}
+#w-add .wrow svg.i{width:20px;height:20px;flex:none}
+#w-add .wrow span{flex:1}
+#w-add .wb{width:36px;height:32px;border:0;border-radius:4px;background:var(--panel);color:var(--accent);font-size:14px;cursor:pointer}
+#w-add .wb.rm{color:#ff6b5b}
+#w-add #w-on .wb.add,#w-add #w-off .wb.up,#w-add #w-off .wb.dn,#w-add #w-off .wb.rm{display:none}
+#w-add .wb.add{font-size:20px}
+#w-add{padding-bottom:0}
+#w-add .wrow span{text-align:left}

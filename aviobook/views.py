@@ -196,6 +196,7 @@ def leg_view(rec, airport_icao, ofp=None, release=None):
     return {
         "id": rec.get("id"),
         "flight": flight_label(rec),
+        "operator": airline_icao(rec),
         "number": str(rec.get("flight_number") or ""),
         "seq": rec.get("seq") or "",
         "dep_date": rec.get("dep_date") or "",

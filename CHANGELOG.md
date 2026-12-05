@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio Library, Briefing Cards to Library, widget order/remove
+- Purpose: Toby asked for his briefing sheets in the Library sorted Airline > Fleet > Type (Pioneer > A320 > Briefing Guides), the Briefing Cards tile to open that folder, and a way to reorder and remove widgets. Library screen lists folders at left and documents as thumbnail cards that open in the PDF viewer. Briefing Cards opens the leg's airline (operator ICAO -> folder, PFT = Pioneer) and fleet (A320 family) Briefing Guides folder, else the Library. Widget picker now has an ordered ON PREFLIGHT list (up, down, remove) and an ADD list.
+- Files: aviobook/library/Pioneer/A320/Briefing Guides/*.pdf (13, from Toby's aom-builder out/briefing_sheets), aviobook/__init__.py (/avio/library, /avio/library/file, _brief_folder), aviobook/views.py (leg.operator), aviobook/templates/aviobook/{library (new),preflight,shell}.html, aviobook/static/{avio.css v=47, widgets.js v=2}
+- Backup: .backups/20261205T1815Z
+- Validation: tests/test_aviobook_web.py; harness: Library renders 13 thumbnails; picker add/up/remove/save -> tiles Crosswind, Unit converter; NJT leg Briefing Cards -> Library root.
+
 ## 2026-12-05 — Avio PDF viewer: page per screen, swipe, page strip, pinch zoom, fit to screen
 - Purpose: Toby: PDFs load fitted to the screen, swipe side to side with a preview bar below, and allow pinch zoom inside PDFs only. Pages fit the viewer (width and height), one per screen with scroll snap; a thumbnail strip below jumps to a page and follows the current one; pinch zooms the page in view (1-5x, sharp re-render), one finger pans while zoomed, double tap returns to fit. The rest of the app still never zooms.
 - Files: aviobook/static/avio.js (v=12), aviobook/static/avio.css (v=45), aviobook/templates/aviobook/shell.html

@@ -14,9 +14,19 @@
     else if (w === 'datis_o' || w === 'datis_d') showAtis(t.dataset.icao);
   });
 
+  // Picker: move up/down, remove, add.
+  var picker = dlg('w-add');
+  if (picker) picker.addEventListener('click', function (ev) {
+    var b = ev.target.closest('.wb'); if (!b) return;
+    var row = b.closest('.wrow'), on = dlg('w-on'), off = dlg('w-off');
+    if (b.classList.contains('up') && row.previousElementSibling) on.insertBefore(row, row.previousElementSibling);
+    else if (b.classList.contains('dn') && row.nextElementSibling) on.insertBefore(row.nextElementSibling, row);
+    else if (b.classList.contains('rm')) off.appendChild(row);
+    else if (b.classList.contains('add')) on.appendChild(row);
+  });
   var save = dlg('w-save');
   if (save) save.addEventListener('click', function () {
-    var keys = [].map.call(dlg('w-add').querySelectorAll('input:checked'), function (i) { return i.value; });
+    var keys = [].map.call(dlg('w-on').querySelectorAll('.wrow'), function (r) { return r.dataset.k; });
     avioPost(root.dataset.save, {widgets: keys}).then(function () { location.reload(); });
   });
 

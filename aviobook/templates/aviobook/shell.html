@@ -37,6 +37,7 @@
   <a class="home{% if module == 'flights' %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=nav_leg) if nav_leg else url_for('aviobook.index') }}" aria-label="Flights">{{ ui.ic('plane') }}</a>
   {%- for key, label in NAV %}
   {%- if key == 'pairings' %}{% set href = url_for('aviobook.pairings') %}
+  {%- elif key == 'library' %}{% set href = url_for('aviobook.library') %}
   {%- elif key == 'ofp' and nav_leg %}{% set href = url_for('aviobook.ofp', leg_id=nav_leg) %}
   {%- elif key == 'briefing' and nav_leg %}{% set href = url_for('aviobook.briefing', leg_id=nav_leg) %}
   {%- elif key == 'airports' %}{% set href = url_for('aviobook.airports', leg_id=nav_leg) if nav_leg else url_for('aviobook.airports_home') %}
