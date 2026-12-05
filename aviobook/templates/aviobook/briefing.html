@@ -87,7 +87,9 @@
   {% elif tab == 'notams' %}
     {% if ofp and ofp.notams_html %}{{ ofp.notams_html|safe }}
     {% elif leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list %}
-      <div class="viewer" style="min-height:70vh"><div class="pdf" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" aria-label="NOTAMs"></div></div>
+      <div class="atts"><a class="att" href="#" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" data-title="NOTAMs">
+        <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" data-pdf-thumb></div>
+        <div class="nm">{{ ui.ic('doc') }}<span>NOTAMs</span></div></a></div>
     {% else %}<div class="empty">No NOTAMs in this flight's OFP.</div>{% endif %}
   {% elif tab == 'atc' %}
     {% if ofp %}

@@ -449,3 +449,12 @@ body.pw-lock .main{overflow:hidden}
 .fix-info-grid{padding:16px 18px;gap:16px 20px}
 @media(max-width:940px){.navlog-table th,.navlog-table td{padding-inline:8px}.pleg{grid-template-columns:minmax(0,1.5fr) 1.1fr .7fr .6fr 84px;gap:10px;padding:12px 14px}}
 .navlog-table .navlog-fix>td.navlog-action{padding:0;width:6px}
+
+/* release packet: document cards, PDFs open in the window */
+.packet .atts.docs{flex:1;align-content:flex-start;padding:4px 4px 16px;overflow:auto}
+.atts.docs .att{width:200px;border-radius:4px;overflow:hidden}
+.atts.docs .att>a{color:var(--text);display:flex;flex-direction:column}
+.atts.docs .att .th{height:150px}
+.atts.docs .att .nm{padding:12px 12px 6px}
+.att .ex{display:flex;justify-content:space-between;align-items:center;padding:0 12px 12px;font-size:12px}
+.att .ex a,.att .ex button{background:none;border:0;color:var(--accent);font:inherit;font-weight:700;text-transform:uppercase;letter-spacing:.4px;padding:0;cursor:pointer}

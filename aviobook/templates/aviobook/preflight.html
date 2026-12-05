@@ -47,7 +47,7 @@
   <div class="tiles">
     <a class="tile" href="{{ url_for('aviobook.briefing', leg_id=leg.id) }}">{{ ui.ic('briefing') }}Briefing<br>cards</a>
     <a class="tile{{ ' off' if not has_wx }}" href="{{ url_for('aviobook.briefing', leg_id=leg.id, tab='weather') }}">{{ ui.ic('atis') }}{{ leg.origin_icao }}<br>weather</a>
-    <a class="tile{{ ' off' if not leg.release }}" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc='wb') }}">{{ ui.ic('scale') }}Takeoff<br>data</a>
+    <a class="tile{{ ' off' if not leg.release }}" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc='wb', open=1) }}">{{ ui.ic('scale') }}Takeoff<br>data</a>
     <a class="tile" href="{{ url_for('aviobook.ofp', leg_id=leg.id) }}">{{ ui.ic('ofp') }}OFP</a>
     <a class="tile" href="{{ url_for('aviobook.oooi', leg_id=leg.id) }}">{{ ui.ic('clock') }}OOOI<br>times</a>
   </div>
@@ -93,14 +93,14 @@
   </section>
 
   <section data-phase="push"{% if phase != 'push' %} hidden{% endif %}>
-  {% if leg.release %}{{ review('tlr', 'Takeoff data - review', url_for('aviobook.packet', leg_id=leg.id, doc='wb')) }}{% endif %}
+  {% if leg.release %}{{ review('tlr', 'Takeoff data - review', url_for('aviobook.packet', leg_id=leg.id, doc='wb', open=1)) }}{% endif %}
   {{ review('fbox', 'Flightbox - review', url_for('aviobook.briefing', leg_id=leg.id, tab='flightbox')) }}
   {{ event('out', 'OUT - block out') }}
   </section>
 
   <section data-phase="before"{% if phase != 'before' %} hidden{% endif %}>
   {{ review('route', 'ATC route - verify', url_for('aviobook.briefing', leg_id=leg.id, tab='atc'), dead=not has_ofp) }}
-  {% if leg.release %}{{ review('tlr2', 'Takeoff data - confirm', url_for('aviobook.packet', leg_id=leg.id, doc='wb')) }}{% endif %}
+  {% if leg.release %}{{ review('tlr2', 'Takeoff data - confirm', url_for('aviobook.packet', leg_id=leg.id, doc='wb', open=1)) }}{% endif %}
   {{ event('off', 'OFF - takeoff') }}
   </section>
 

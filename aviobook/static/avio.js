@@ -210,6 +210,11 @@ window.toggleNotamSub = function (id) {
   win.addEventListener('click', function (e) { if (e.target === win) close(); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && win.classList.contains('open') && !isFs()) close(); });
   window.avioOpenPdf = open;
+  var auto = document.querySelector('[data-autoopen]');
+  if (auto) {
+    var a = auto.querySelector('[data-kind="' + auto.dataset.autoopen + '"]');
+    if (a) open(a.dataset.pdfOpen, a.dataset.title || '');
+  }
 })();
 
 // Flightbox: filter messages, mark everything read.

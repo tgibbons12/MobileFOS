@@ -1,3 +1,7 @@
+## 2026-12-05 — Aviobook: no PDF renders inline
+
+- Release packet shows document cards (first-page thumbnail, title, code, Export) instead of an inline full-page viewer; tapping a card or list item opens the PDF window. The NOTAMs tab fallback is a card too. Takeoff data links (tile, phase checklists) open the TLR straight into the window. Changed ofp_packet.html, briefing.html, preflight.html, avio.js, avio.css, shell.html. Backup: .backups/20261205T0255Z. Validation: tests/test_aviobook_web.py 13 passed; rendered in Chromium.
+
 ## 2026-12-05 — Aviobook: PDF window, greyed dead links, roomier pairings and navlog
 
 - Tapping a PDF (release packet viewer, Flightbox attachments) opens it in a large window with zoom and Enter full screen; Escape or the backdrop closes it. Changed aviobook/static/avio.js, avio.css, shell.html, briefing.html.
