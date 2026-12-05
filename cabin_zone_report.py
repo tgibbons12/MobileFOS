@@ -57,6 +57,8 @@ def baggage_counts(root):
 
 
 def build_cabin_zone_report(root, operator=''):
+    if (operator or root.findtext('general/icao_airline') or '').strip().upper() == 'PFT':
+        return build_pioneer_zone_report(root)
     total, children, zones = cabin_counts(root)
     if 'CabinPen' not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(TTFont('CabinPen', str(LOGOS.parent / 'fonts' / 'caveat' / 'Caveat.ttf')))
@@ -105,5 +107,94 @@ def build_cabin_zone_report(root, operator=''):
         count, weight = (baggage[0][i], baggage[1][i]) if baggage else ('—', '—')
         pen(c, 278, y, count)
         pen(c, 450, y, weight)
+    c.save()
+    return output.getvalue()
+
+
+# --- Pioneer (PFT) manual aircraft zone report, form PFT-117 -------------------
+# Seat rows per zone on the form's blanks, by Airbus narrowbody variant.
+PIONEER_ZONES = {
+    "A320": ((1, 10, 60), (11, 21, 66), (22, 31, 60)),
+    "A321": ((1, 12, 72), (13, 25, 78), (26, 38, 78)),
+}
+
+
+def _pioneer_variant(root):
+    t = (root.findtext('aircraft/icaocode') or '').upper().replace('-', '')
+    return "A321" if t.startswith(("A321", "A21")) else "A320"
+
+
+def pioneer_zone_counts(root):
+    """Passengers per zone, in proportion to the zone's seats; children as cabin_counts."""
+    total, children, _ = cabin_counts(root)
+    seats = [z[2] for z in PIONEER_ZONES[_pioneer_variant(root)]]
+    raw = [total * s / sum(seats) for s in seats]
+    zones = [int(r) for r in raw]
+    for i in sorted(range(3), key=lambda i: raw[i] - zones[i], reverse=True)[:total - sum(zones)]:
+        zones[i] += 1
+    children = [min(c, z) for c, z in zip(children, zones)]
+    return total, children, zones
+
+
+def build_pioneer_zone_report(root):
+    """The PFT-117 manual zone report filled in by hand from the planned load."""
+    from datetime import datetime, timezone
+    if 'CabinPen' not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont('CabinPen', str(LOGOS.parent / 'fonts' / 'caveat' / 'Caveat.ttf')))
+    ctx = build_context(root)
+    variant = _pioneer_variant(root)
+    total, children, zones = pioneer_zone_counts(root)
+    adults = [z - ch for z, ch in zip(zones, children)]
+    try:
+        infants = int(float(root.findtext('weights/infant_count') or 0))
+    except ValueError:
+        infants = 0
+    try:
+        day = datetime.fromtimestamp(int(root.findtext('times/sched_out')), tz=timezone.utc).strftime('%m/%d/%y')
+    except (TypeError, ValueError):
+        day = ''
+    rng = random.Random(repr(('pioneer-gsa-v1', ctx['flt'], ctx['orig'], day)))
+    gsa = f"{rng.choice('ABCDEFGHJKLMNPRSTW')}. {rng.choice(['Ortiz', 'Nguyen', 'Patel', 'Brooks', 'Kim', 'Rivera', 'Hale', 'Moreno'])} / {rng.randint(10000, 99999)}"
+
+    output = io.BytesIO()
+    c = canvas.Canvas(output, pagesize=(612, 792))
+    c.setTitle('Passenger Load Manifest')
+    c.drawImage(ImageReader(str(LOGOS.parent / 'forms' / 'pioneer-zone-report.jpg')), 0, 0, width=612, height=792)
+    # Form coordinates: the scan is letter size, so 1 pt = 1 pt; y measured from the top.
+    Y = lambda top: 792 - top
+
+    def pen(x, top, value, size=20, centre=False):
+        c.saveState()
+        c.setFillColorRGB(0.06, 0.19, 0.65)
+        c.setFont('CabinPen', size)
+        c.translate(x, Y(top))
+        c.rotate(-1.2 if int(top) % 2 else 0.8)
+        (c.drawCentredString if centre else c.drawString)(0, 0, str(value))
+        c.restoreState()
+
+    pen(140, 125, gsa, 18)
+    pen(365, 125, day, 18)
+    pen(122, 149, f"{ctx['iata_al'] or 'PF'} {ctx['flt_disp']}", 18)
+    pen(385, 149, f"{ctx['orig']}-{ctx['dest']}", 18)
+    line = 0 if variant == "A320" else 1
+    for z, (first, last, seats) in enumerate(PIONEER_ZONES[variant]):
+        top = (230, 304, 378)[z] + line * 17
+        pen(170, top, first, 16, True)
+        pen(198, top, last, 16, True)
+        pen(232, top, seats, 16, True)
+    cols = (319, 386, 456, 524)                       # ADULT, CHILD, TTL, INFANT
+    for z, top in enumerate((243, 317, 391)):
+        pen(cols[0], top, adults[z], centre=True)
+        pen(cols[1], top, children[z], centre=True)
+        pen(cols[2], top, zones[z], centre=True)
+        pen(cols[3], top, infants if z == 0 else 0, centre=True)
+    pen(cols[0], 438, 0, centre=True)                 # zone UK: jumpseats
+    pen(cols[2], 438, 0, centre=True)
+    pen(cols[0], 461, sum(adults), centre=True)
+    pen(cols[1], 461, sum(children), centre=True)
+    pen(cols[2], 461, total, centre=True)
+    pen(cols[3], 461, infants, centre=True)
+    pen(cols[2], 493, total, 26, True)
+    pen(130, 537, 0, 18)
     c.save()
     return output.getvalue()

@@ -317,6 +317,14 @@ _CABIN_ZONE_EJET_TYPES = {
 }
 
 
+def _is_pioneer(record):
+    for raw in (record.get("airline_icao"), record.get("airline_iata")):
+        code = (raw or "").strip().upper()
+        if code == "PFT" or _IATA_TO_ICAO.get(code) == "PFT":
+            return True
+    return False
+
+
 def _cabin_zone_allowed(record, payload):
     leg_aircraft = _fleet_type_icao(
         record.get("fleet_type") or record.get("icaocode")
@@ -324,6 +332,10 @@ def _cabin_zone_allowed(record, payload):
     )
     # Older releases only have the aircraft stored on the leg.
     release_aircraft = payload.get("release_aircraft_icao", leg_aircraft)
+    # Pioneer files its own manual zone report (PFT-117) on the A320 family.
+    if _is_pioneer(record):
+        a32x = lambda t: str(t or "").upper().startswith(("A32", "A20N", "A21N"))
+        return (not leg_aircraft or a32x(leg_aircraft)) and a32x(release_aircraft)
     return (
         (not leg_aircraft or leg_aircraft in _CABIN_ZONE_EJET_TYPES)
         and release_aircraft in _CABIN_ZONE_EJET_TYPES
@@ -6616,7 +6628,8 @@ def generate_release(leg_id):
             try:
                 from cabin_zone_report import build_cabin_zone_report
                 payload['cabin_zone_pdf_b64'] = base64.b64encode(
-                    build_cabin_zone_report(source_root, _fleet_operator_code(record))).decode('ascii')
+                    build_cabin_zone_report(source_root, "PFT" if _is_pioneer(record)
+                                            else _fleet_operator_code(record))).decode('ascii')
             except Exception as exc:
                 LOG.warning('Cabin report unavailable: %s', type(exc).__name__)
     except Exception as exc:

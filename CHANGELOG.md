@@ -1,3 +1,9 @@
+## 2026-12-05 — Pioneer PFT-117 manual zone report
+- Purpose: Toby supplied Pioneer's Passenger Load Manifest / Manual Aircraft Zone Report (PFT-117). PFT legs on the A320 family now get it as their Cabin Zone Report: the scanned form with GSA name/ID, date, flight, city pair, zone row ranges and seats for the A320 or A321 line, adult/child/total/infant per zone (passengers split by zone seats), jumpseat zone, totals, total onboard and WCOB, handwritten in the CZR pen.
+- Files: cabin_zone_report.py, server.py (_is_pioneer, _cabin_zone_allowed, CZR operator), assets/forms/pioneer-zone-report.jpg (new), tests/test_pioneer_zone_report.py
+- Backup: .backups/20261205T0850Z
+- Validation: new tests; rendered DEN-FLL A320 sample checked against the form. tests/test_cabin_zone_report.py fails identically before this change (assets/forms/cabin-zone-original.png is not in the repo).
+
 ## 2026-12-05 — Weight & balance as its own report (JetPlan)
 - Purpose: Toby asked to drop the WEIGHT AND BALANCE DATA page from the JetPlan release and add an equivalent W&B report separately. JetPlan now writes it to -WBR.pdf (header with airline/flight/date/route/tail/type/RLS, the same load/limits/compartment/cabin table, plus ZFW/TOW/LDW margins, limiting weight and underload, trip burn and landing fuel). release_engine returns it through a new extras dict; the release payload stores wbr_pdf_b64; CCI's All Commands list shows it as WB "Weight & Balance" (download kind wbr); Avio's Flightbox lists it and the W&B nav item opens it.
 - Files: MASTERLOG_JetPlan.py, release_engine.py, server.py, aviobook/views.py, aviobook/__init__.py, aviobook/templates/aviobook/shell.html, tests/test_jetplan_frontier_layout.py
