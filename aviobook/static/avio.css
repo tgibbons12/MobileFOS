@@ -377,23 +377,31 @@ table.oooi-t td.df.late{color:var(--late)}table.oooi-t td.df.ok{color:var(--ok)}
 
 /* document window */
 .pdf.tap{cursor:zoom-in}
-.pdfwin{position:fixed;inset:0;z-index:60;background:rgba(3,29,42,.72);display:none;align-items:center;justify-content:center}
-.pdfwin.open{display:flex}
-.pw{width:min(94vw,1100px);height:90vh;background:var(--bar);display:flex;flex-direction:column;border:1px solid var(--row);border-radius:6px;overflow:hidden;box-shadow:0 14px 48px rgba(0,0,0,.5)}
-.pdfwin.max{background:var(--chrome)}
-.pdfwin.max .pw,.pdfwin:fullscreen .pw{width:100vw;height:100vh;height:100dvh;border:0;border-radius:0}
-.pdfwin:fullscreen{background:var(--chrome)}
-.pw-bar{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--chrome)}
-.pw-title{flex:1;font-size:15px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pw-pages{font-size:12px;margin-right:6px}
-.pw-bar .sq{height:36px;width:40px;font-size:18px;font-family:inherit}
-.pw-bar .btn{height:36px}
-.pw-bar .btn svg.i{width:18px;height:18px}
-.pw-body{flex:1;overflow:auto;background:#566b78;-webkit-overflow-scrolling:touch}
-.pw-body canvas{max-width:none}
+.pdfwin{position:fixed;left:0;right:0;bottom:0;top:0;z-index:60;background:var(--page);display:none}
+.pdfwin.open{display:block}
+.pw{height:100%;display:flex;flex-direction:column}
+.pw-bar{display:flex;align-items:center;gap:4px;padding:6px 12px;background:var(--bar);border-bottom:1px solid var(--chrome);flex:none}
+.pw-title{flex:1;font-size:15px;font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:6px}
+.pt{width:42px;height:40px;flex:none;background:none;border:0;border-radius:4px;color:var(--text);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.pt svg.i{width:22px;height:22px}
+.pt.on{background:var(--sel);color:var(--accent)}
+.pt[data-pw-mark].on svg{fill:currentColor}
+.pw-sep{width:1px;height:24px;background:var(--row);margin:0 6px}
+.pw-pages{min-width:62px;text-align:center;font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+.pw-export{display:none;margin-left:8px;height:36px}
+.pw-export svg.i{width:18px;height:18px}
+.pdfwin.fs .pw-export:not([hidden]){display:inline-flex}
+.pdfwin.max,.pdfwin.fs{top:0!important}
+.pdfwin.fs .pw-bar{padding-top:calc(6px + env(safe-area-inset-top))}
+.pw-body{flex:1;overflow:auto;background:#566b78;-webkit-overflow-scrolling:touch;padding:16px 0;display:block!important}
+.pw-body .pg{position:relative;margin:0 auto 14px;box-shadow:0 2px 10px rgba(0,0,0,.35);background:#fff}
+.pw-body .pg canvas{position:absolute;inset:0;width:100%!important;height:100%!important;margin:0;max-width:none}
+.pw-body .ink{pointer-events:none;touch-action:auto;background:transparent!important;box-shadow:none!important}
+.pw-body.inking .ink{pointer-events:auto;touch-action:none;cursor:crosshair}
+.pw-body.night{background:#0b1a22}
+.pw-body.night .pdfc{filter:invert(.92) hue-rotate(180deg)}
+.pw-body.night .pg{background:#111}
 body.pw-lock .main{overflow:hidden}
-.pw-body{align-items:flex-start}
-.pw-body canvas{margin:0 auto}
 /* anything with nothing behind it */
 .off{opacity:.35;pointer-events:none}
 .tabs a.off,.side a.off{opacity:.35}

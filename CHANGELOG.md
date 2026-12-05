@@ -1,3 +1,7 @@
+## 2026-12-05 — Aviobook document viewer: thumbnail, inline, full screen
+
+- Three steps: document thumbnail card, tap opens the document inline over everything below the top bar, full screen covers the top bar too and adds Export. The viewer bar shows the document title, then pen, bookmark, day/night and previous/next page with "n / N". Pen ink, bookmarks and night mode stay on the device (localStorage). Arrow keys page. Changed aviobook/static/avio.js, avio.css, templates shell.html, _ui.html (icons, export macro), ofp_packet.html, briefing.html. Backup: .backups/20261205T0300Z. Validation: tests/test_aviobook_web.py 13 passed; viewer driven in Chromium (paging, bookmark, night, pen stroke saved, full screen keeps the page and shows Export).
+
 ## 2026-12-05 — Aviobook: no PDF renders inline
 
 - Release packet shows document cards (first-page thumbnail, title, code, Export) instead of an inline full-page viewer; tapping a card or list item opens the PDF window. The NOTAMs tab fallback is a card too. Takeoff data links (tile, phase checklists) open the TLR straight into the window. Changed ofp_packet.html, briefing.html, preflight.html, avio.js, avio.css, shell.html. Backup: .backups/20261205T0255Z. Validation: tests/test_aviobook_web.py 13 passed; rendered in Chromium.

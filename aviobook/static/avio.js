@@ -122,8 +122,14 @@ window.toggleNotamSub = function (id) {
     return loading;
   }
 
+  var store = {
+    get: function (k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  };
+
   // Render url into box at the given CSS width; thumb renders page one only.
-  function render(box, url, width, thumb, count) {
+  // Full renders wrap each page with an ink layer for the pen.
+  function render(box, url, width, thumb, onDoc, onPage) {
     var dpr = window.devicePixelRatio || 1;
     var run = (box._run || 0) + 1;
     box._run = run;
@@ -131,15 +137,26 @@ window.toggleNotamSub = function (id) {
     return lib().then(function (L) {
       return L.getDocument({url: url, standardFontDataUrl: BASE + 'standard_fonts/'}).promise;
     }).then(function (pdf) {
-      if (count) count.textContent = pdf.numPages + (pdf.numPages === 1 ? ' page' : ' pages');
+      if (onDoc) onDoc(pdf.numPages);
       (function page(n) {
         if (box._run !== run || n > (thumb ? 1 : pdf.numPages)) return;
         pdf.getPage(n).then(function (pg) {
           var vp = pg.getViewport({scale: width / pg.getViewport({scale: 1}).width});
           var c = document.createElement('canvas');
+          c.className = 'pdfc';
           c.width = vp.width * dpr; c.height = vp.height * dpr;
           c.style.width = vp.width + 'px'; c.style.height = vp.height + 'px';
-          box.appendChild(c);
+          if (thumb) box.appendChild(c);
+          else {
+            var w = document.createElement('div');
+            w.className = 'pg'; w.dataset.page = n;
+            w.style.width = vp.width + 'px'; w.style.height = vp.height + 'px';
+            var ink = document.createElement('canvas');
+            ink.className = 'ink'; ink.width = c.width; ink.height = c.height;
+            w.appendChild(c); w.appendChild(ink); box.appendChild(w);
+            loadInk(ink, url, n);
+            if (onPage) onPage(n, w);
+          }
           pg.render({canvasContext: c.getContext('2d'), viewport: vp,
                      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null}).promise
             .then(function () { page(n + 1); });
@@ -148,72 +165,155 @@ window.toggleNotamSub = function (id) {
     }).catch(function () { if (!thumb) box.textContent = 'This document could not be opened.'; });
   }
 
+  function inkKey(url, n) { return 'avio-ink:' + url + '#' + n; }
+  function loadInk(ink, url, n) {
+    var d = localStorage.getItem(inkKey(url, n));
+    if (!d) return;
+    var im = new Image();
+    im.onload = function () { ink.getContext('2d').drawImage(im, 0, 0, ink.width, ink.height); };
+    im.src = d;
+  }
+
   document.querySelectorAll('[data-pdf]').forEach(function (box) {
-    var thumb = 'pdfThumb' in box.dataset;
-    render(box, box.dataset.pdf, thumb ? box.clientWidth : Math.min(box.clientWidth - 24, 900), thumb,
-           thumb ? null : document.querySelector('[data-pdf-pages]'));
-    if (!thumb) {
-      box.classList.add('tap');
-      box.addEventListener('click', function () { open(box.dataset.pdf, box.getAttribute('aria-label') || ''); });
-    }
+    render(box, box.dataset.pdf, box.clientWidth, true);
   });
 
   var win = document.getElementById('pdfwin');
   if (!win) return;
   var body = win.querySelector('.pw-body'), title = win.querySelector('.pw-title'),
-      pages = win.querySelector('.pw-pages'), fsBtn = win.querySelector('[data-pw-fs]');
-  var current = null, zoom = 1;
-  function draw() { if (current) render(body, current, Math.max(200, (body.clientWidth - 32) * zoom), false, pages); }
-  function open(url, name) {
-    current = url; zoom = 1;
+      pages = win.querySelector('.pw-pages'), exportBtn = win.querySelector('[data-pw-export]'),
+      penBtn = win.querySelector('[data-pw-pen]'), markBtn = win.querySelector('[data-pw-mark]'),
+      nightBtn = win.querySelector('[data-pw-night]');
+  var current = null, total = 0, at = 1, pen = false, want = 1, pending = false;
+
+  function press(b, on) { b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', !!on); }
+  function place() {
+    var h = document.querySelector('.hdr');
+    win.style.top = isFs() ? '0' : (h ? h.getBoundingClientRect().bottom : 0) + 'px';
+  }
+  function draw() {
+    if (!current) return;
+    place();
+    if (!pending) want = at;
+    pending = want > 1;
+    render(body, current, Math.min(body.clientWidth - 32, 1100), false, function (n) { total = n; label(); },
+           function (n, el) { if (pending && n === want) { body.scrollTop = el.offsetTop - 12; pending = false; } });
+  }
+  function label() {
+    pages.textContent = total ? at + ' / ' + total : '';
+    var marks = store.get('avio-marks', {})[current] || [];
+    press(markBtn, marks.indexOf(at) >= 0);
+  }
+  function open(url, name, from) {
+    current = url; total = 0; at = 1; pending = false;
     title.textContent = name;
     pages.textContent = '';
+    var ex = from && from.dataset.export, leg = from && from.dataset.exportLeg;
+    exportBtn.hidden = !(ex || leg);
+    exportBtn.setAttribute('href', ex || '#');
+    if (leg && !ex) { exportBtn.dataset.sign = 'ffd'; exportBtn.dataset.leg = leg; }
+    else { delete exportBtn.dataset.sign; delete exportBtn.dataset.leg; }
     win.classList.add('open');
     document.body.classList.add('pw-lock');
-    requestAnimationFrame(draw);
+    press(nightBtn, store.get('avio-night', false));
+    body.classList.toggle('night', store.get('avio-night', false));
+    setPen(false);
+    requestAnimationFrame(function () { body.scrollTop = 0; draw(); });
   }
   function close() {
     if (document.fullscreenElement || document.webkitFullscreenElement) exitFs();
     win.classList.remove('open', 'max');
     document.body.classList.remove('pw-lock');
-    body.innerHTML = ''; current = null; fsLabel();
+    body.innerHTML = ''; current = null;
   }
   function isFs() { return !!(document.fullscreenElement || document.webkitFullscreenElement) || win.classList.contains('max'); }
-  function fsLabel() { fsBtn.lastChild.textContent = isFs() ? 'Exit full screen' : 'Enter full screen'; }
   function exitFs() {
     if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
     else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
   }
+  function fsState() { win.classList.toggle('fs', isFs()); setTimeout(draw, 120); }
   function toggleFs() {
-    if (isFs()) { exitFs(); win.classList.remove('max'); setTimeout(function () { fsLabel(); draw(); }, 150); return; }
+    if (isFs()) { exitFs(); win.classList.remove('max'); fsState(); return; }
     var req = win.requestFullscreen || win.webkitRequestFullscreen;
-    var done = function () { setTimeout(function () { fsLabel(); draw(); }, 150); };
-    // Where the browser has no element full screen (iPad home-screen apps), fill the window instead.
-    var fallback = function () { win.classList.add('max'); done(); };
+    // Where the browser has no element full screen (iPad home-screen apps), cover the window instead.
+    var fallback = function () { win.classList.add('max'); fsState(); };
     if (!req) return fallback();
     try {
       var r = req.call(win);
-      if (r && r.then) r.then(done, fallback); else done();
+      if (r && r.then) r.then(fsState, fallback); else fsState();
     } catch (e) { fallback(); }
   }
   ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (ev) {
-    document.addEventListener(ev, function () { fsLabel(); draw(); });
+    document.addEventListener(ev, fsState);
   });
+
+  // Page tools: track the page in view, step with < >.
+  body.addEventListener('scroll', function () {
+    if (pending) return;
+    var mid = body.scrollTop + body.clientHeight / 3, n = 1;
+    body.querySelectorAll('.pg').forEach(function (p) { if (p.offsetTop <= mid) n = +p.dataset.page; });
+    if (n !== at) { at = n; label(); }
+  });
+  function go(d) {
+    var p = body.querySelector('.pg[data-page="' + Math.max(1, Math.min(total, at + d)) + '"]');
+    if (p) { body.scrollTo({top: p.offsetTop - 12, behavior: 'smooth'}); at = +p.dataset.page; label(); }
+  }
+
+  // Pen: draw on the page's ink layer; strokes stay on this device.
+  function setPen(on) { pen = on; press(penBtn, on); body.classList.toggle('inking', on); }
+  var stroke = null;
+  body.addEventListener('pointerdown', function (e) {
+    if (!pen || !e.target.classList.contains('ink')) return;
+    var c = e.target, r = c.getBoundingClientRect(), k = c.width / r.width, g = c.getContext('2d');
+    g.strokeStyle = '#e8453c'; g.lineWidth = 2.5 * k; g.lineCap = g.lineJoin = 'round';
+    g.beginPath(); g.moveTo((e.clientX - r.left) * k, (e.clientY - r.top) * k);
+    stroke = {c: c, r: r, k: k, g: g};
+    c.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  body.addEventListener('pointermove', function (e) {
+    if (!stroke) return;
+    stroke.g.lineTo((e.clientX - stroke.r.left) * stroke.k, (e.clientY - stroke.r.top) * stroke.k);
+    stroke.g.stroke();
+  });
+  function endStroke() {
+    if (!stroke) return;
+    try { localStorage.setItem(inkKey(current, stroke.c.parentNode.dataset.page), stroke.c.toDataURL()); } catch (e) {}
+    stroke = null;
+  }
+  body.addEventListener('pointerup', endStroke);
+  body.addEventListener('pointercancel', endStroke);
+
   document.addEventListener('click', function (e) {
     var t = e.target.closest('[data-pdf-open]');
-    if (t) { e.preventDefault(); open(t.dataset.pdfOpen, t.dataset.title || ''); }
+    if (t) { e.preventDefault(); open(t.dataset.pdfOpen, t.dataset.title || '', t); }
   });
   win.querySelector('[data-pw-close]').addEventListener('click', close);
-  fsBtn.addEventListener('click', toggleFs);
-  win.querySelector('[data-pw-in]').addEventListener('click', function () { zoom = Math.min(3, zoom + 0.25); draw(); });
-  win.querySelector('[data-pw-out]').addEventListener('click', function () { zoom = Math.max(0.5, zoom - 0.25); draw(); });
-  win.addEventListener('click', function (e) { if (e.target === win) close(); });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && win.classList.contains('open') && !isFs()) close(); });
+  win.querySelector('[data-pw-fs]').addEventListener('click', toggleFs);
+  win.querySelector('[data-pw-prev]').addEventListener('click', function () { go(-1); });
+  win.querySelector('[data-pw-next]').addEventListener('click', function () { go(1); });
+  penBtn.addEventListener('click', function () { setPen(!pen); });
+  nightBtn.addEventListener('click', function () {
+    var on = !store.get('avio-night', false);
+    store.set('avio-night', on); press(nightBtn, on); body.classList.toggle('night', on);
+  });
+  markBtn.addEventListener('click', function () {
+    var all = store.get('avio-marks', {}), m = all[current] || [], i = m.indexOf(at);
+    if (i >= 0) m.splice(i, 1); else m.push(at);
+    all[current] = m; store.set('avio-marks', all); label();
+  });
+  exportBtn.addEventListener('click', function (e) { if (exportBtn.getAttribute('href') === '#') e.preventDefault(); });
+  window.addEventListener('resize', function () { if (current) draw(); });
+  document.addEventListener('keydown', function (e) {
+    if (!win.classList.contains('open')) return;
+    if (e.key === 'Escape' && !isFs()) close();
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') go(1);
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') go(-1);
+  });
   window.avioOpenPdf = open;
   var auto = document.querySelector('[data-autoopen]');
   if (auto) {
     var a = auto.querySelector('[data-kind="' + auto.dataset.autoopen + '"]');
-    if (a) open(a.dataset.pdfOpen, a.dataset.title || '');
+    if (a) open(a.dataset.pdfOpen, a.dataset.title || '', a);
   }
 })();
 

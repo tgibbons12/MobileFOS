@@ -76,7 +76,7 @@
     {% if leg.release %}
     <h2 class="sec plain">Attachments</h2>
     <div class="atts">
-    {% for d in leg.release.docs %}<a class="att" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}">
+    {% for d in leg.release.docs %}<a class="att" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" {{ ui.exp(leg, d.kind) }}>
       <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-pdf-thumb></div>
       <div class="nm">{{ ui.ic('pdf') }}<span>{{ d.title }}</span></div></a>{% endfor %}
     </div>
@@ -87,7 +87,7 @@
   {% elif tab == 'notams' %}
     {% if ofp and ofp.notams_html %}{{ ofp.notams_html|safe }}
     {% elif leg.release and 'notams' in leg.release.docs|map(attribute='kind')|list %}
-      <div class="atts"><a class="att" href="#" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" data-title="NOTAMs">
+      <div class="atts"><a class="att" href="#" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" data-title="NOTAMs" {{ ui.exp(leg, 'notams') }}>
         <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind='notams') }}" data-pdf-thumb></div>
         <div class="nm">{{ ui.ic('doc') }}<span>NOTAMs</span></div></a></div>
     {% else %}<div class="empty">No NOTAMs in this flight's OFP.</div>{% endif %}

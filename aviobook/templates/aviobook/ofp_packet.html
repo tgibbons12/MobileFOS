@@ -12,7 +12,7 @@
     <h2 class="sec">Release Packet</h2>
     <div class="lbl" style="margin-bottom:8px">RLS {{ leg.release.number or leg.release.generation }} · Generated {{ leg.release.generated_at }}</div>
     {% for d in leg.release.docs %}
-    <a class="doc" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}">{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>
+    <a class="doc" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" {{ ui.exp(leg, d.kind) }}>{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>
     {% endfor %}
     <div class="toolbar" style="margin-top:12px">
       <button class="btn" type="button" data-post="{{ url_for('aviobook.release', leg_id=leg.id) }}" data-body='{"force":true}' data-busy="REGENERATING…">{{ ui.ic('redo') }}Regenerate</button>
@@ -22,7 +22,7 @@
   <div class="atts docs"{% if request.args.get('open') %} data-autoopen="{{ doc }}"{% endif %}>
     {% for d in leg.release.docs %}
     <div class="att">
-      <a href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" data-kind="{{ d.kind }}">
+      <a href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}" data-pdf-open="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-title="{{ d.title }}" data-kind="{{ d.kind }}" {{ ui.exp(leg, d.kind) }}>
         <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-pdf-thumb></div>
         <div class="nm">{{ ui.ic('doc') }}<span>{{ d.title }}</span></div>
       </a>
