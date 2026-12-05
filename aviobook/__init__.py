@@ -264,6 +264,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         if template == "ofp_navlog":
             context["navlog"] = views.navlog_progress(ofp, leg["atot"])
             context["plan_key"] = views.navlog_plan_key(ofp)
+        if template == "ofp_fuel":
+            context["reference"] = views.preflight_reference(ofp, leg)
         return _screen(template, "ofp", leg=leg, ofp=ofp, section=section,
                        flight_id=flight.id if flight else None, **context)
 

@@ -73,6 +73,21 @@ def flight_label(rec):
     return f"{prefix}{number}" if prefix and not number.startswith(prefix) else number
 
 
+_AIRPORTS = None
+
+
+def _airport(icao):
+    """airportsdata's record for an ICAO code (name, IATA), or {}."""
+    global _AIRPORTS
+    if _AIRPORTS is None:
+        try:
+            import airportsdata
+            _AIRPORTS = airportsdata.load("ICAO")
+        except Exception:
+            _AIRPORTS = {}
+    return _AIRPORTS.get((icao or "").upper()) or {}
+
+
 def leg_view(rec, airport_icao, ofp=None, release=None):
     """One leg for the header, flights list and schedule arc."""
     ofp = ofp or {}
@@ -106,8 +121,10 @@ def leg_view(rec, airport_icao, ofp=None, release=None):
         "destination": rec.get("destination") or "",
         "origin_icao": o.get("icao") or airport_icao(rec.get("origin") or "") or rec.get("origin") or "",
         "destination_icao": d.get("icao") or airport_icao(rec.get("destination") or "") or rec.get("destination") or "",
-        "origin_name": (o.get("name") or "").upper(),
-        "destination_name": (d.get("name") or "").upper(),
+        "origin_name": (o.get("name") or _airport(o.get("icao") or airport_icao(rec.get("origin") or "")).get("name") or "").upper(),
+        "destination_name": (d.get("name") or _airport(d.get("icao") or airport_icao(rec.get("destination") or "")).get("name") or "").upper(),
+        "origin_iata": o.get("iata") or _airport(o.get("icao") or airport_icao(rec.get("origin") or "")).get("iata") or "",
+        "destination_iata": d.get("iata") or _airport(d.get("icao") or airport_icao(rec.get("destination") or "")).get("iata") or "",
         "dep_gate": rec.get("dep_gate") or o.get("gate") or "",
         "arr_gate": rec.get("arr_gate") or d.get("gate") or "",
         "tail": rec.get("tail_number") or (ofp.get("aircraft") or {}).get("reg") or "",
@@ -162,7 +179,8 @@ def fuel_rows(ofp):
     ]
     if _num(f.get("etops")):
         rows.append(("ETOPS", f.get("etops"), f.get("t_etops")))
-    rows.append(("EXTRA", f.get("extra"), f.get("t_extra")))
+    rows.append(("DISPATCH ADD", f.get("extra"), f.get("t_extra")))
+    rows.append(("BALLAST", f.get("ballast"), ""))
     rows += [
         ("MIN T/O", f.get("min_takeoff"), ""),
         ("TAXI", f.get("taxi_out"), f"({colon(f.get('t_taxi'))})" if f.get("t_taxi") else ""),
@@ -176,8 +194,10 @@ def fuel_rows(ofp):
 
 def weight_rows(ofp):
     w = ofp.get("weights") or {}
+    f = ofp.get("fuel") or {}
     rows = [("OEW", w.get("oew"), ""), ("PYLD", w.get("payload"), ""),
-            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("TOW", w.get("takeoff"), w.get("max_tow")),
+            ("ZFW", w.get("zero_fuel"), w.get("max_zfw")), ("MAX PLND", f.get("plan_ramp"), w.get("max_fw")),
+            ("TOW", w.get("takeoff"), w.get("max_tow")),
             ("LGW", w.get("landing"), w.get("max_ldw"))]
     return [{"label": l, "plnd": fmt_num(v), "max": fmt_num(m)} for l, v, m in rows if _num(v) is not None]
 
@@ -350,3 +370,52 @@ def navlog_progress(ofp, actual_takeoff=""):
         "rows": rows, "landing_time": _utc_label(landing_time),
         "landing_fuel": fmt_num(landing_fuel), "landing_weight": fmt_num(landing_weight),
     }
+
+
+def preflight_reference(ofp, leg):
+    """The OFP header block, laid out the way the printed plan reads."""
+    g = ofp.get("general") or {}
+    f = ofp.get("fuel") or {}
+    w = ofp.get("weights") or {}
+    r = ofp.get("route") or {}
+    ap = ofp.get("airports") or {}
+    o, d = ap.get("origin") or {}, ap.get("destination") or {}
+    alts = ofp.get("alternate") or []
+    rel = leg.get("release") or {}
+
+    def stn(a, fallback):
+        icao = a.get("icao") or fallback
+        return f"{icao}/{a['iata']}" if a.get("iata") else icao
+
+    def elev(a):
+        return f"({a['elevation']}')" if a.get("elevation") else ""
+
+    def col(*cells, widths=(26, 28)):
+        out = ""
+        for i, c in enumerate(cells):
+            out += c.ljust(widths[i]) if i < len(widths) and i < len(cells) - 1 else c
+        return out.rstrip()
+
+    wind = f"{g.get('avg_wind_dir') or ''}/{g.get('avg_wind_spd') or ''}".strip("/")
+    lines = [
+        col(f"IFR OFP - {rel.get('number') or rel.get('generation') or 1}", "", f"PLAN# {g.get('plan_number') or ''}"),
+        "",
+        col(f"DEPART: {leg.get('std') or ''}", f"STE/ETE: {colon(g.get('ste'))}/{colon(g.get('ete'))}", f"ARRIVE: {leg.get('sta') or ''}"),
+        col(stn(o, leg.get("origin_icao")), f"FL{leg.get('fl') or ''}", stn(d, leg.get("destination_icao"))),
+        col(elev(o), f"COST INDEX: {g.get('cost_index') or ''}", elev(d)),
+        "",
+        col(f"  TOW: {fmt_num(w.get('takeoff'))}", f"MINIMUM TAKEOFF {fmt_num(f.get('min_takeoff'))}", f"WIND: {wind}"),
+        col(f"  ZFW: {fmt_num(w.get('zero_fuel'))}", f"PLAN ARR FUEL   {fmt_num(f.get('plan_landing'))}", f"TEMP/DEV: {g.get('avg_temp_dev') or ''}"),
+        "",
+    ]
+    names = [a for a in alts if a.get("icao")]
+    if names:
+        lines.append(col(*[f"ALTN {i + 1}: {a['icao']}" for i, a in enumerate(names[:3])]))
+        lines.append(col(*[f"  FUEL: {fmt_num(a.get('burn'))}" for a in names[:3]]))
+        lines.append("")
+    lines += ["ROUTE:", f"{stn(o, leg.get('origin_icao'))} {r.get('route') or ''} {stn(d, leg.get('destination_icao'))}".replace("  ", " "), ""]
+    if g.get("remarks") or g.get("dx_rmk"):
+        lines += ["REMARKS:", g.get("remarks") or g.get("dx_rmk"), ""]
+    if g.get("mel_cdl"):
+        lines += ["MEL/CDL:", g.get("mel_cdl")]
+    return "\n".join(lines).rstrip()

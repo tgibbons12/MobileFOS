@@ -1,3 +1,13 @@
+## 2026-12-05 — Aviobook screens matched to the AvioBook reference shots
+
+- Navlog: FLIGHT LEVEL / OVERFLIGHT / FUEL ON BOARD column groups with MA, PLND, ACT/EST, TREND; plain rows with the cyan confirm bar on the right (green once logged); trends as "+ 00:03 ↑". Landing-estimate strip and an expand/collapse-all button. Long press, swipe left or the bar opens the CONFIRM waypoint popup in the reference layout (PLND FL/TIME/FUEL, ACTUAL inputs pre-filled from the plan, EST TIME AT NEXT WP, CANCEL / DONE).
+- Fuel and weights: PLND / RVSD / TIME and PLND / RVSD / MAX tables, DISPATCH ADD, BALLAST and MAX PLND rows, Preflight Reference as the OFP text block.
+- Briefing ATC: ATC flight plan form (ATC ID through POB) with COPY ROUTE. Flightbox: search, MARK ALL AS READ, Messages accordion, Attachments as page-one thumbnails.
+- Flights: cards show ICAO - IATA with the airport name, plane icons over scheduled and actual/estimated times, block time; selected card keeps the cyan chevron edge.
+- Pairings list shows the routing as BNA-CXO-AUS instead of a Python list. Thinner preflight checklist rows.
+- Changed aviobook/views.py, aviobook/__init__.py, templates ofp_navlog, ofp_fuel, briefing, flights, pairings, _ui, shell, static avio.css, avio.js, navlog-entry.js, tests/test_aviobook_web.py. Backups: .backups/20261205T0200Z.
+- Validation: tests/test_aviobook_web.py 13 passed; every screen rendered in Chromium at 1180×820 against a local database.
+
 ## 2026-12-05 — Aviobook test follows the live navlog headings
 
 - tests/test_aviobook_web.py looked for the old static navlog's "FOB" column; the live navlog (999403a) labels it "Fuel on board". Test-only change. Backup: .backups/20261204T235106Z/test_aviobook_web.main.py.

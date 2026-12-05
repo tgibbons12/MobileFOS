@@ -42,7 +42,7 @@
     </div>
     <h2 class="sec">{{ ui.ic('fuel') }}Fuel</h2>
     <div class="panel grid">
-      {% for r in fuel if r.label in ('ENROUTE','CONT/HOLD','RESERVE','EXTRA','MAX PLND','ARR FUEL') %}
+      {% for r in fuel if r.label in ('ENROUTE','CONT/HOLD','RESERVE','DISPATCH ADD','MAX PLND','ARR FUEL') %}
       <div><div class="lbl">{{ r.label }}</div><div class="val">{{ r.plnd }} {{ leg.units }}</div></div>
       {% endfor %}
     </div>
@@ -57,15 +57,28 @@
     <div class="empty"><button class="btn pri" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING…">Load OFP from SimBrief</button><div class="msg"></div></div>
     {% endif %}
   {% elif tab == 'flightbox' %}
+    <div class="fbtools">
+      <label class="search">{{ ui.ic('search') }}<input id="fb-search" type="search" placeholder="Search..." aria-label="Search messages"></label>
+      <button class="btn tall" type="button" id="fb-read"{% if not messages|rejectattr('acknowledged_at')|list %} disabled{% endif %}>{{ ui.ic('mail') }}Mark all<br>as read</button>
+    </div>
+    <h2 class="sec plain">Messages</h2>
     {% for m in messages %}
-    <div class="fb{{ ' new' if not m.acknowledged_at }}"><div class="t">{{ m.created_at.strftime('%d %b %H:%MZ')|upper if m.created_at }}</div><div class="b">{{ m.body }}</div>
-      {% if not m.acknowledged_at %}<button class="btn" type="button" data-post="{{ url_for('ack_message', msg_id=m.id) }}">Ack</button>{% endif %}</div>
+    {% set first = (m.body or '').strip().split('\n')[0] %}
+    <details class="fbm{{ ' new' if not m.acknowledged_at }}"{% if not m.acknowledged_at %} data-ack="{{ url_for('ack_message', msg_id=m.id) }}"{% endif %}>
+      <summary><span class="ttl">{{ first }}</span><span class="when">{{ m.created_at.strftime('%-d %b %Y - %H:%M')|upper if m.created_at }}</span>{{ ui.ic('chevd') }}</summary>
+      <div class="b">{{ m.body }}</div>
+      {% if not m.acknowledged_at %}<div class="ackrow"><button class="btn" type="button" data-post="{{ url_for('ack_message', msg_id=m.id) }}">Ack</button></div>{% endif %}
+    </details>
     {% else %}
     <div class="empty">No messages for this flight.</div>
     {% endfor %}
     {% if leg.release %}
-    <h2 class="sec">{{ ui.ic('doc') }}Attachments</h2>
-    {% for d in leg.release.docs %}<a class="doc" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">{{ ui.ic('doc') }}{{ d.title }}<span class="c">{{ d.code }}</span></a>{% endfor %}
+    <h2 class="sec plain">Attachments</h2>
+    <div class="atts">
+    {% for d in leg.release.docs %}<a class="att" href="{{ url_for('aviobook.packet', leg_id=leg.id, doc=d.kind) }}">
+      <div class="th" data-pdf="{{ url_for('aviobook.document', leg_id=leg.id, kind=d.kind) }}" data-pdf-thumb></div>
+      <div class="nm">{{ ui.ic('pdf') }}<span>{{ d.title }}</span></div></a>{% endfor %}
+    </div>
     {% endif %}
     <div class="msg"></div>
   {% elif tab == 'weather' %}
@@ -78,21 +91,35 @@
   {% elif tab == 'atc' %}
     {% if ofp %}
     {% set r = ofp.route %}
-    <div class="panel">
-      <div class="lbl">ICAO flight plan</div>
-      <div class="val mono" style="margin-top:8px">(FPL-{{ r.atc_id }}-{{ r.flight_rules }}{{ r.flight_type }}
--{{ r.aircraft_icao }}/{{ r.wake_cat }}-{{ r.equipment }}/{{ r.transponder }}
--{{ leg.origin_icao }}{{ ofp.navlog.sched_off_hhmm }}
--{{ r.speed_atc }}{{ r.level_atc }} {{ r.route_ifps or r.navlog }}
--{{ r.dest_icao }}{{ r.eet_atc|replace(':','') }} {{ r.alt1_atc }}
--{{ r.other_info }})</div>
+    {% set eet = r.eet_atc|replace(':','') %}
+    <div class="atchead"><h2 class="sec plain">ATC flight plan</h2>
+      <button class="btn tall" type="button" id="copy-route">{{ ui.ic('antenna') }}Copy route</button></div>
+    <div class="panel atc">
+      <div><div class="lbl">ATC ID</div><div class="val">{{ r.atc_id or '-' }}</div></div>
+      <div><div class="lbl">Rules</div><div class="val">{{ r.flight_rules or '-' }}</div></div>
+      <div><div class="lbl">Type of flight</div><div class="val">{{ r.flight_type or '-' }}</div></div>
+      <div></div>
+      <div><div class="lbl">Aircraft type</div><div class="val">{{ r.aircraft_icao or '-' }}</div></div>
+      <div><div class="lbl">Wake</div><div class="val">{{ r.wake_cat or '-' }}</div></div>
+      <div><div class="lbl">Equipment</div><div class="val">{{ r.equipment or '-' }}</div></div>
+      <div><div class="lbl">ATC SSR</div><div class="val">{{ r.transponder or '-' }}</div></div>
+      <div><div class="lbl">Dep</div><div class="val">{{ leg.origin_icao or '-' }}</div></div>
+      <div><div class="lbl">Time</div><div class="val">{{ r.dep_time_atc|colon or leg.std or '-' }}</div></div>
+      <div><div class="lbl">Speed</div><div class="val">{{ r.speed_atc or '-' }}</div></div>
+      <div><div class="lbl">Level</div><div class="val">{{ r.level_atc or '-' }}</div></div>
     </div>
-    <div class="panel grid" style="margin-top:10px">
-      <div><div class="lbl">Endurance</div><div class="val">{{ r.endurance }}</div></div>
-      <div><div class="lbl">POB</div><div class="val">{{ r.pob }}</div></div>
-      <div><div class="lbl">Dep rwy</div><div class="val">{{ r.dep_rwy }}</div></div>
-      <div><div class="lbl">SID</div><div class="val">{{ r.sid_ident }}{% if r.sid_trans %}.{{ r.sid_trans }}{% endif %}</div></div>
-      <div><div class="lbl">STAR</div><div class="val">{{ r.star_ident }}{% if r.star_trans %}.{{ r.star_trans }}{% endif %}</div></div>
+    <div class="panel atc one">
+      <div><div class="lbl">Route</div><div class="val" id="atc-route">{{ r.route_ifps or r.route or r.navlog or '-' }}</div></div>
+      {{ ui.ic('bookmark') }}
+    </div>
+    <div class="panel atc">
+      <div><div class="lbl">Dest</div><div class="val">{{ r.dest_icao or leg.destination_icao or '-' }}</div></div>
+      <div><div class="lbl">EET</div><div class="val">{% if eet|length == 4 and eet.isdigit() %}{{ eet[:2]|int }}h {{ eet[2:] }}m{% else %}{{ eet or '-' }}{% endif %}</div></div>
+      <div><div class="lbl">Alt 1</div><div class="val">{{ r.alt1_atc or '-' }}</div></div>
+      <div><div class="lbl">Alt 2</div><div class="val">{{ r.alt2_atc or '-' }}</div></div>
+      <div class="wide"><div class="lbl">Info</div><div class="val">{{ r.other_info or '-' }}</div></div>
+      <div><div class="lbl">Endurance</div><div class="val">{{ r.endurance|colon if r.endurance and r.endurance != '0000' else '-' }}</div></div>
+      <div><div class="lbl">POB</div><div class="val">{{ r.pob or '-' }}</div></div>
     </div>
     {% else %}<div class="empty">No OFP loaded for this flight.</div>{% endif %}
   {% elif tab == 'bookmarks' %}

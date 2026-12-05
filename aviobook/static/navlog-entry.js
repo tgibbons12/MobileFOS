@@ -44,6 +44,19 @@
     }
   }
 
+  // Long press on a waypoint confirms it too.
+  let press;
+  const stopPress = () => { clearTimeout(press); press = null; };
+  table.addEventListener("pointerdown", event => {
+    const row = event.target.closest(".navlog-fix");
+    if (!row || event.target.closest(".fix-entry")) return;
+    stopPress();
+    press = setTimeout(() => { press = null; ignoreSwipeClick = true; openEditor(row.querySelector(".fix-entry")); }, 550);
+  });
+  ["pointermove", "pointerup", "pointercancel", "pointerleave"].forEach(type =>
+    table.addEventListener(type, event => { if (type !== "pointermove" || Math.abs(event.movementX) + Math.abs(event.movementY) > 2) stopPress(); }));
+  table.addEventListener("contextmenu", event => { if (event.target.closest(".navlog-fix")) event.preventDefault(); });
+
   table.addEventListener("pointerup", finishSwipe);
   table.addEventListener("pointercancel", finishSwipe);
   document.addEventListener("pointerdown", () => { ignoreSwipeClick = false; }, true);
@@ -55,27 +68,38 @@
       openEditor(row.querySelector(".fix-entry"));
       return;
     }
+    toggleRow(row);
+  });
+
+  function toggleRow(row, open) {
     const toggle = row.querySelector(".fix-expand");
     const detail = document.getElementById(toggle.getAttribute("aria-controls"));
-    detail.hidden = !detail.hidden;
+    detail.hidden = open === undefined ? !detail.hidden : !open;
     toggle.setAttribute("aria-expanded", String(!detail.hidden));
+  }
+
+  const all = document.querySelector("#fix-all");
+  if (all) all.addEventListener("click", () => {
+    const rows = [...table.querySelectorAll(".navlog-fix")];
+    const open = rows.some(row => row.querySelector(".fix-expand").getAttribute("aria-expanded") !== "true");
+    rows.forEach(row => toggleRow(row, open));
   });
 
   function openEditor(button) {
     if (dialog.open) return;
     current = button;
     const fix = button.dataset;
-    get("title").textContent = fix.ident + " · Waypoint log";
-    get("planned-fl").textContent = "Plan: " + (fix.plannedFl || "—");
-    get("planned-utc").textContent = "Plan: " + (fix.plannedUtc || "—");
-    get("planned-fuel").textContent = "Plan: " + (fix.plannedFuel || "—");
-    fl.value = fix.fl;
-    fuel.value = fix.fuel;
-    utc.value = fix.utc;
+    get("ident").textContent = fix.ident;
+    get("planned-fl").textContent = fix.plannedFl || "-";
+    get("planned-utc").textContent = fix.plannedUtc || "-";
+    get("planned-fuel").textContent = fix.plannedFuel || "-";
+    // Unlogged waypoints open with the plan values, ready to confirm.
+    fl.value = fix.fl || fix.plannedFl;
+    fuel.value = fix.fuel || (fix.plannedFuel || "").replace(/,/g, "");
+    utc.value = fix.utc || fix.plannedUtc;
     nextUtc.value = fix.nextUtc;
     nextUtc.disabled = !fix.nextIdent;
     get("next-field").hidden = nextUtc.disabled;
-    get("next-label").textContent = "ETA at " + fix.nextIdent + " (UTC)";
     clear.hidden = ![fix.fl, fix.fuel, fix.utc, fix.nextUtc].some(Boolean);
     status.textContent = "";
     dialog.showModal();

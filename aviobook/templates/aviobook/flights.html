@@ -8,24 +8,28 @@
   {% for day, rows in days %}
   <div class="day">{{ day }}</div>
   {% for leg in rows %}
-  {% if leg.turn %}<div class="turn">{{ ui.ic('clock') }}TURNAROUND TIME<b>{{ leg.turn }}</b></div>{% endif %}
-  <a class="card{% if leg.id == current_leg %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">
+  {% if leg.turn %}<div class="turn">{{ ui.ic('clock') }}<div>TURNAROUND TIME<b>{{ leg.turn }}</b></div></div>{% endif %}
+  {%- set dep2 = leg.atd or leg.etd -%}{%- set arr2 = leg.ata or leg.eta -%}
+  <a class="card fl{% if leg.id == current_leg %} on{% endif %}" href="{{ url_for('aviobook.preflight', leg_id=leg.id) }}">
+    <span class="pill {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
     <div class="body">
-      <div>
-        <span class="pill {{ leg.pill[1] }}">{{ leg.pill[0] }}</span>
-        <div class="stn">{{ leg.origin }}</div>
-        <div class="nm">{{ leg.origin_name|title if leg.origin_name else leg.origin_icao }}</div>
-        <div class="tm">STD {{ leg.std }}{% if leg.atd %} <span style="color:var(--ok)">ATD {{ leg.atd }}</span>{% elif leg.etd and leg.etd != leg.std %} <span style="color:var(--late)">ETD {{ leg.etd }}</span>{% endif %}</div>
+      <div class="end">
+        <div class="stn">{{ leg.origin_icao }}{% if leg.origin_iata %} - {{ leg.origin_iata }}{% endif %}</div>
+        <div class="nm">{{ leg.origin_name|title }}</div>
+        <div class="tms">{{ ui.ic('dep') }}<span>{{ leg.std }}</span>{% if dep2 %}<span class="{{ 'late' if dep2 > leg.std else 'ok' }}">{{ dep2 }}</span>{% endif %}</div>
       </div>
+      <div class="ln"></div>
       <div class="mid">
         <div class="fn">{{ leg.flight }}</div>
-        <div class="nm">{{ leg.tail }}{% if leg.tail and leg.fleet %} · {% endif %}{{ leg.fleet }}</div>
+        <div class="tl">{{ leg.tail }}{% if leg.tail and leg.fleet %} · {% endif %}{{ leg.fleet }}</div>
         {{ ui.ic('plane') }}
+        <div class="blk">{{ leg.block if leg.block and leg.block != '00:00' else '' }}</div>
       </div>
-      <div class="r">
-        <div class="stn">{{ leg.destination }}</div>
-        <div class="nm">{{ leg.destination_name|title if leg.destination_name else leg.destination_icao }}</div>
-        <div class="tm">STA {{ leg.sta }}{% if leg.ata %} <span style="color:var(--ok)">ATA {{ leg.ata }}</span>{% endif %}</div>
+      <div class="ln"></div>
+      <div class="end r">
+        <div class="stn">{% if leg.destination_iata %}{{ leg.destination_iata }} - {% endif %}{{ leg.destination_icao }}</div>
+        <div class="nm">{{ leg.destination_name|title }}</div>
+        <div class="tms">{{ ui.ic('arr') }}<span>{{ leg.sta }}</span>{% if arr2 %}<span class="{{ 'late' if arr2 > leg.sta else 'ok' }}">{{ arr2 }}</span>{% endif %}</div>
       </div>
     </div>
     <div class="go">{{ ui.ic('chev') }}</div>

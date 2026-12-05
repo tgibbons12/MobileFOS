@@ -153,7 +153,7 @@ class AviobookWeb(unittest.TestCase):
             f'/avio/leg/{leg_id}/briefing/flightbox': ['No messages'],
             f'/avio/leg/{leg_id}/briefing/weather': ['notam-sub-section'],
             f'/avio/leg/{leg_id}/briefing/notams': ['NOTAM'],
-            f'/avio/leg/{leg_id}/briefing/atc': ['(FPL-'],
+            f'/avio/leg/{leg_id}/briefing/atc': ['ATC flight plan'],
             f'/avio/leg/{leg_id}/briefing/bookmarks': ['No bookmarks'],
             '/avio/pairings': ['PAIRINGS'],
             '/avio/': ['NO ACTIVE PAIRING', 'Load OFP'],
