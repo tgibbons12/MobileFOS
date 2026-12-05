@@ -20,7 +20,7 @@
       <form class="library-filters" method="get">
         {% for k,v in pack.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
         <label>Sequence, flight, airport or route<input name="q" type="search" value="{{ request.args.get('q', '') }}"></label>
-        <label>Days<input name="days" type="number" min="1" value="{{ request.args.get('days', '') }}"></label>
+        <label>Days<input name="days" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" value="{{ request.args.get('days', '') }}"></label>
         <button class="btn" type="submit">Search</button>
       </form>
       {% if trip %}

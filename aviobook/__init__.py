@@ -316,10 +316,13 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             return jsonify(error="The OFP changed. Reload the navlog before editing."), 409
         fuel, fl = body.get("fuel"), body.get("fl")
         utc, next_utc = body.get("utc", ""), body.get("next_utc", "")
-        if fuel is not None and (type(fuel) is not int or not 0 <= fuel <= 9999999):
-            return jsonify(error="Enter fuel as a whole number in the displayed units."), 400
-        if fl is not None and (type(fl) is not int or not 0 <= fl <= 600):
-            return jsonify(error="Enter a whole flight level from 0 to 600."), 400
+        isnum = lambda v: type(v) in (int, float) and v == v
+        if fuel is not None and (not isnum(fuel) or not 0 <= fuel <= 9999999):
+            return jsonify(error="Enter fuel as a number in the displayed units."), 400
+        if fl is not None and (not isnum(fl) or not 0 <= fl <= 600):
+            return jsonify(error="Enter a flight level from 0 to 600."), 400
+        fuel = int(fuel) if isnum(fuel) and float(fuel).is_integer() else fuel
+        fl = int(fl) if isnum(fl) and float(fl).is_integer() else fl
         for value in (utc, next_utc):
             if not isinstance(value, str) or (value and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)):
                 return jsonify(error="Enter waypoint times in UTC (HH:MM)."), 400

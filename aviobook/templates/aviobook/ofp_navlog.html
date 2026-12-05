@@ -74,17 +74,18 @@
   </table>
 </div>
 <div class="fixmenu" id="fix-menu" role="menu" hidden>
-  <button type="button" role="menuitem" data-act="divert">{{ ui.ic('route') }}Divert</button>
-  <button type="button" role="menuitem" data-act="edit">{{ ui.ic('penplus') }}Edit route</button>
-  <button type="button" role="menuitem" data-act="direct">{{ ui.ic('send') }}Direct to</button>
-  <button type="button" role="menuitem" data-act="note">{{ ui.ic('notes') }}Add note</button>
-  <button type="button" role="menuitem" data-act="confirm">{{ ui.ic('clock') }}Confirm waypoint</button>
+  <button type="button" role="menuitem" data-act="divert"><span>Divert</span>{{ ui.ic('route') }}</button>
+  <button type="button" role="menuitem" data-act="edit"><span>Edit Route</span>{{ ui.ic('penplus') }}</button>
+  <button type="button" role="menuitem" data-act="direct"><span>Direct To</span>{{ ui.ic('send') }}</button>
+  <button type="button" role="menuitem" data-act="note"><span>Add Note</span>{{ ui.ic('notes') }}</button>
+  <div class="sep"></div>
+  <button type="button" role="menuitem" data-act="confirm"><span>Confirm Waypoint</span>{{ ui.ic('clock') }}</button>
 </div>
-<dialog class="fix-dialog small" id="fix-ask">
+<dialog class="fix-dialog small ios" id="fix-ask">
   <h2 id="ask-title"></h2>
   <form id="ask-form" method="dialog">
     <div class="fix-box"><label><span class="lbl" id="ask-label"></span><input id="ask-input" autocomplete="off"><select id="ask-select" hidden></select></label></div>
-    <div class="row"><button class="btn big" type="button" id="ask-cancel">Cancel</button><button class="btn pri big" type="submit">Done</button></div>
+    <div class="iosbtns"><button type="button" id="ask-cancel">Cancel</button><button type="submit" class="b">Done</button></div>
   </form>
 </dialog>
 <dialog class="fix-dialog" id="fix-dialog" aria-labelledby="fix-title" data-flight-id="{{ flight_id }}" data-plan="{{ plan_key }}">
@@ -96,9 +97,9 @@
         <div><div class="lbl">PLND FL</div><div class="val" id="fix-planned-fl"></div></div>
         <div><div class="lbl">PLND TIME</div><div class="val" id="fix-planned-utc"></div></div>
         <div><div class="lbl">PLND FUEL</div><div class="val" id="fix-planned-fuel"></div></div>
-        <label><span class="lbl">ACTUAL FL</span><input id="fix-fl" type="number" inputmode="numeric" min="0" max="600" step="1"></label>
+        <label><span class="lbl">ACTUAL FL</span><input id="fix-fl" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"></label>
         <label><span class="lbl">ACTUAL TIME</span><input id="fix-utc" type="time"></label>
-        <label><span class="lbl">ACTUAL FUEL</span><input id="fix-fuel" type="number" inputmode="numeric" min="0" max="9999999" step="1"></label>
+        <label><span class="lbl">ACTUAL FUEL</span><input id="fix-fuel" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"></label>
       </div>
     </div>
     <label class="fix-box fix-next" id="fix-next-field"><span class="lbl" id="fix-next-label">EST TIME AT NEXT WP</span><input id="fix-next-utc" type="time"></label>
@@ -112,5 +113,5 @@
 </dialog>
 {% endblock %}
 {% block script %}
-<script src="{{ url_for('aviobook.static', filename='navlog-entry.js', v=5) }}" defer></script>
+<script src="{{ url_for('aviobook.static', filename='navlog-entry.js', v=6) }}" defer></script>
 {% endblock %}

@@ -12,38 +12,62 @@
   let current, saving = false;
 
   const table = document.querySelector(".navlog-table");
-  let swipe, ignoreSwipeClick = false;
-
-  table.addEventListener("pointerdown", event => {
-    if (event.pointerType !== "touch" || !event.isPrimary) return;
-    const row = event.target.closest(".navlog-fix");
-    if (row) swipe = { row, id: event.pointerId, x: event.clientX, y: event.clientY, tracking: false };
-  });
-
-  table.addEventListener("pointermove", event => {
-    if (swipe?.id !== event.pointerId) return;
-    const dx = event.clientX - swipe.x;
-    const dy = Math.abs(event.clientY - swipe.y);
-    if (!swipe.tracking && dy > 8) {
-      swipe = null;
-      return;
+  // Swipe actions, iOS style: the row slides and the action shows underneath.
+  // Touch events with preventDefault, so the table's own sideways scroll can't take the gesture.
+  let swipe = null, ignoreSwipeClick = false;
+  const scroller = table.parentNode;
+  const act = document.createElement("div");
+  act.className = "swipe-act";
+  act.innerHTML = '<span class="sa-r"><i class="sa-dot"></i>Check</span><span class="sa-l">Confirm<i class="sa-tick"></i></span>';
+  scroller.appendChild(act);
+  function swipeStart(row, x, y) { swipe = { row, x, y, dx: 0, on: false }; }
+  function swipeMove(x, y, event) {
+    if (!swipe) return;
+    const dx = x - swipe.x, dy = y - swipe.y;
+    if (!swipe.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { swipe = null; return; }
+      if (Math.abs(dx) < 12) return;
+      swipe.on = true;
+      stopPress();
+      const r = swipe.row.getBoundingClientRect(), s = scroller.getBoundingClientRect();
+      act.style.top = (r.top - s.top + scroller.scrollTop) + "px";
+      act.style.height = r.height + "px";
+      act.style.left = (r.left - s.left + scroller.scrollLeft) + "px";
+      act.style.width = r.width + "px";
+      swipe.row.classList.add("swiping");
     }
-    if (Math.abs(dx) > 18 && dy <= 8) swipe.tracking = true;
-    if (swipe.tracking) swipe.row.classList.toggle("is-swiping", dx < -30 && dy < 30);
-  });
-
-  function finishSwipe(event) {
-    if (swipe?.id !== event.pointerId) return;
-    const { row, tracking, x, y } = swipe;
-    swipe = null;
-    row.classList.remove("is-swiping");
-    if (event.type !== "pointerup" || !tracking) return;
-    ignoreSwipeClick = true;
-    const dx = event.clientX - x;
-    if (Math.abs(event.clientY - y) >= 30) return;
-    if (dx < -60) openEditor(row.querySelector(".fix-entry"));
-    else if (dx > 60) addDot(row);
+    if (event && event.cancelable) event.preventDefault();
+    swipe.dx = Math.max(-150, Math.min(150, dx));
+    swipe.row.style.setProperty("--sx", swipe.dx + "px");
+    act.className = "swipe-act on " + (swipe.dx < 0 ? "left" : "right") + (Math.abs(swipe.dx) > 70 ? " armed" : "");
   }
+  function swipeEnd() {
+    if (!swipe) return;
+    const { row, dx, on } = swipe;
+    swipe = null;
+    if (!on) return;
+    ignoreSwipeClick = true;
+    row.classList.add("settle");
+    row.style.setProperty("--sx", "0px");
+    setTimeout(() => { row.classList.remove("swiping", "settle"); act.className = "swipe-act"; }, 220);
+    if (dx < -70) openEditor(row.querySelector(".fix-entry"));
+    else if (dx > 70) addDot(row);
+  }
+  const swipeRow = target => target.closest("tr.navlog-fix:not(.nv-added)");
+  table.addEventListener("touchstart", e => {
+    const row = e.touches.length === 1 && swipeRow(e.target);
+    if (row) swipeStart(row, e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  table.addEventListener("touchmove", e => { if (e.touches.length === 1) swipeMove(e.touches[0].clientX, e.touches[0].clientY, e); }, { passive: false });
+  table.addEventListener("touchend", swipeEnd);
+  table.addEventListener("touchcancel", swipeEnd);
+  table.addEventListener("pointerdown", e => {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    const row = swipeRow(e.target);
+    if (row) swipeStart(row, e.clientX, e.clientY);
+  });
+  window.addEventListener("pointermove", e => { if (e.pointerType === "mouse" && swipe) swipeMove(e.clientX, e.clientY, e); });
+  window.addEventListener("pointerup", e => { if (e.pointerType === "mouse") swipeEnd(); });
 
   // Long press on a waypoint confirms it too.
   let press;
@@ -58,8 +82,6 @@
     table.addEventListener(type, event => { if (type !== "pointermove" || Math.abs(event.movementX) + Math.abs(event.movementY) > 2) stopPress(); }));
   table.addEventListener("contextmenu", event => { if (event.target.closest(".navlog-fix")) event.preventDefault(); });
 
-  table.addEventListener("pointerup", finishSwipe);
-  table.addEventListener("pointercancel", finishSwipe);
   document.addEventListener("pointerdown", () => { ignoreSwipeClick = false; }, true);
   table.addEventListener("click", event => {
     if (ignoreSwipeClick && event.detail) return;
@@ -106,6 +128,9 @@
     dialog.showModal();
   }
 
+  // Numeric fields use the decimal keypad; accept "350", "350.5" or "350,5".
+  const num = v => { const n = Number(String(v).replace(/,/g, ".").replace(/[^0-9.]/g, "")); return isNaN(n) ? null : n; };
+
   async function save(remove) {
     if (saving || !current) return;
     saving = true;
@@ -115,8 +140,8 @@
       await avioPost(current.dataset.url, {
         flight_id: Number(dialog.dataset.flightId),
         plan: dialog.dataset.plan,
-        fl: remove || fl.value === "" ? null : fl.valueAsNumber,
-        fuel: remove || fuel.value === "" ? null : fuel.valueAsNumber,
+        fl: remove || fl.value.trim() === "" ? null : num(fl.value),
+        fuel: remove || fuel.value.trim() === "" ? null : num(fuel.value),
         utc: remove ? "" : utc.value,
         next_utc: remove || nextUtc.disabled ? "" : nextUtc.value
       });
@@ -179,10 +204,14 @@
   }
 
   const menu = document.querySelector("#fix-menu");
+  const shade = document.createElement("div");
+  shade.className = "menu-shade"; shade.hidden = true;
+  document.body.appendChild(shade);
   let menuRow = null;
   function openMenu(row) {
     menuRow = row;
     const r = row.getBoundingClientRect();
+    shade.hidden = false;
     menu.hidden = false;
     menu.style.top = Math.min(window.innerHeight - menu.offsetHeight - 70, Math.max(70, r.top + r.height / 2 - menu.offsetHeight / 2)) + "px";
     menu.style.left = Math.min(window.innerWidth - menu.offsetWidth - 16, r.left + r.width * 0.42) + "px";
@@ -190,7 +219,7 @@
     const alts = (table.dataset.alternates || "").split(",").filter(Boolean);
     menu.querySelector('[data-act="divert"]').disabled = !alts.length;
   }
-  function closeMenu() { menu.hidden = true; if (menuRow) menuRow.classList.remove("menu-on"); }
+  function closeMenu() { menu.hidden = true; shade.hidden = true; if (menuRow) menuRow.classList.remove("menu-on"); }
   document.addEventListener("pointerdown", e => { if (!menu.hidden && !menu.contains(e.target)) closeMenu(); });
 
   const ask = document.querySelector("#fix-ask"), askInput = ask.querySelector("#ask-input"), askSelect = ask.querySelector("#ask-select");

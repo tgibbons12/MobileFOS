@@ -23,7 +23,7 @@
   <div class="jgrid g3 half">
     <div class="k">Example: 38020</div><div class="k">* Max diff +/- 200ft</div><div></div>
     <div class="k">Capt</div><div class="k">F/O</div><div class="k">Stdby</div>
-    <input class="jin" name="alt_c" inputmode="numeric"><input class="jin" name="alt_f" inputmode="numeric"><input class="jin" name="alt_s" inputmode="numeric">
+    <input class="jin" name="alt_c" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="alt_f" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="alt_s" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*">
   </div>
   <div class="jflag" id="alt-flag" hidden>ALTIMETERS DIFFER BY MORE THAN 200 FT</div>
 
@@ -31,7 +31,7 @@
   <div class="jgrid g4">
     <div class="k">Enter magnetic hdg</div><div></div><div></div><div></div>
     <div class="k">Capt</div><div class="k">F/O</div><div class="k">Stdby</div><div class="k">Deviation</div>
-    <input class="jin" name="hdg_c" inputmode="numeric"><input class="jin" name="hdg_f" inputmode="numeric"><input class="jin" name="hdg_s" inputmode="numeric"><div class="jdev" id="hdg-dev"></div>
+    <input class="jin" name="hdg_c" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="hdg_f" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><input class="jin" name="hdg_s" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*"><div class="jdev" id="hdg-dev"></div>
   </div>
 
   <h2 class="jsec">Attachments</h2>
