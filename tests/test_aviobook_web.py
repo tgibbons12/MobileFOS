@@ -54,19 +54,27 @@ class AviobookWeb(unittest.TestCase):
             self.assertIsNotNone(User.query.filter_by(username=self.name).first())
         self.assertEqual(self.c.get('/').status_code, 200)
 
+    def _sb(self):
+        import simbrief_ofp, types
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(patch.object(render, 'fetch_xml_from_api', return_value=XML))
+        stack.enter_context(patch.object(simbrief_ofp.requests, 'get', return_value=types.SimpleNamespace(
+            text=XML.decode() if isinstance(XML, bytes) else XML, raise_for_status=lambda: None, status_code=200)))
+        return stack
+
     def test_load_and_open_ofp(self):
-        with patch.object(render, 'fetch_xml_from_api', return_value=XML):
+        # A standalone OFP becomes a leg and opens in the leg screens, not the old HTML.
+        with self._sb():
             r = self.post('/avio/generate', json={'username': 'sbuser'})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-        page = self.c.get(r.get_json()['ofp_url']).get_data(as_text=True)
-        self.assertIn('id="av-home"', page)
-        self.assertIn('bottom-nav', page)
-        self.assertNotIn("href='/manifest.json'", page)
-        self.assertNotIn("<a href='/' ", page)
-        self.assertIn("<a href='/avio/' ", page)
+        url = r.get_json()['ofp_url']
+        self.assertRegex(url, r'^/avio/leg/\d+$')
+        page = self.c.get(url).get_data(as_text=True)
+        self.assertNotIn('id="av-home"', page)
         launcher = self.c.get('/avio/').get_data(as_text=True)
-        self.assertIn('CURRENT', launcher)
         self.assertIn('value="sbuser"', launcher)
+        self.assertIn(f'href="{url}"', launcher)
         with server.app.app_context():
             self.assertEqual(User.query.filter_by(username=self.name).one().default_simbrief_user, 'sbuser')
 
@@ -98,7 +106,7 @@ class AviobookWeb(unittest.TestCase):
         self.assertEqual(r.status_code, 409)
 
     def test_flights_are_private(self):
-        with patch.object(render, 'fetch_xml_from_api', return_value=XML):
+        with self._sb():
             url = self.post('/avio/generate', json={'username': 'sbuser'}).get_json()['ofp_url']
         other = AviobookWeb()
         other.setUp()

@@ -282,8 +282,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.route("/")
     def index():
-        flights = (AvioFlight.query.filter_by(user_id=current_user.id, leg_id=None)
-                   .order_by(AvioFlight.created_at.desc()).all())
+        flights = [f for f in AvioFlight.query.filter(AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None))
+                   .order_by(AvioFlight.created_at.desc()).limit(40).all() if (f.ofp or {}).get("standalone")]
         rows = {r.id: r for r in Leg.query.filter_by(user_id=current_user.id).all()}
         active = current_user.active_seq
         seq = next((item for item in sequences() if item.get("seq") == active), None) if active else None
@@ -586,17 +586,17 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.route("/ofp")
     def current_ofp():
-        fid = _current_flight_id()
-        return redirect(url_for("aviobook.flight", flight_id=fid) if fid else url_for("aviobook.index"))
+        row = (AvioFlight.query.filter(AvioFlight.user_id == current_user.id, AvioFlight.leg_id.isnot(None))
+               .order_by(AvioFlight.opened_at.desc()).first())
+        return redirect(url_for("aviobook.ofp", leg_id=row.leg_id) if row else url_for("aviobook.index"))
 
     @bp.route("/flight/<int:flight_id>")
     def flight(flight_id):
         f = AvioFlight.query.filter_by(id=flight_id, user_id=current_user.id).first()
         if not f:
             abort(404)
-        f.opened_at = datetime.now(timezone.utc)
-        db.session.commit()
-        return Response(_home_button(f.html, url_for("aviobook.index")), mimetype="text/html")
+        # The original Aviobook HTML is retired: OFPs open in the leg screens.
+        return redirect(url_for("aviobook.preflight", leg_id=f.leg_id) if f.leg_id else url_for("aviobook.index"))
 
     @bp.route("/flight/<int:flight_id>", methods=["DELETE"])
     def delete_flight(flight_id):
@@ -671,15 +671,33 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
             return jsonify({"error": "SimBrief username required."}), 400
         try:
             av, data = _fetch(username)
-            f = _store(av, data)
+        except Exception:
+            LOG.exception("Aviobook OFP load failed for SimBrief user %r", username)
+            return jsonify({"error": _LOAD_ERROR}), 502
+        # A standalone OFP becomes a real leg (MobileCCI's own SimBrief import, which
+        # also links it to a pairing when it belongs to one) and opens in the leg screens.
+        try:
+            with app.test_request_context("/generate", method="POST", json={"simbrief_user": username},
+                                          headers={"Cookie": request.headers.get("Cookie", "")}):
+                result = app.view_functions["generate"]()
+            resp = app.make_response(result)
+            leg_id = (resp.get_json(silent=True) or {}).get("id")
+            if resp.status_code >= 400 or not leg_id:
+                raise RuntimeError((resp.get_json(silent=True) or {}).get("error") or "no leg")
+            row = Leg.query.filter_by(id=leg_id, user_id=current_user.id).first()
+            if not row:
+                raise RuntimeError("leg not found")
+            data["standalone"] = True
+            _store(av, data, leg_id=row.id)
+            _make_current(row)
         except Exception:
             db.session.rollback()
-            LOG.exception("Aviobook OFP load failed for SimBrief user %r", username)
+            LOG.exception("Aviobook standalone OFP failed for SimBrief user %r", username)
             return jsonify({"error": _LOAD_ERROR}), 502
         if username != (current_user.default_simbrief_user or ""):
             current_user.default_simbrief_user = username
             db.session.commit()
-        return jsonify({"ok": True, "ofp_url": url_for("aviobook.flight", flight_id=f.id)})
+        return jsonify({"ok": True, "ofp_url": url_for("aviobook.preflight", leg_id=row.id)})
 
     @bp.route("/leg/<int:leg_id>", methods=["POST"])
     def open_leg(leg_id):
