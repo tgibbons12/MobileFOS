@@ -95,7 +95,11 @@
 <text x="{{ cx }}" y="{{ y + 16 * s }}" text-anchor="middle" font-size="{{ 16 * s }}" font-weight="800" style="fill:#7bdaff">{{ label }}</text>
 {%- set y = y + 48 * s %}
 {%- endif %}
+{%- if wide -%}
+{%- set rows = [('FLIGHT TIME', leg.block), ('GROUND DISTANCE', leg.distance ~ ' NM' if leg.distance else '')] %}
+{%- else -%}
 {%- set rows = [('FLIGHT TIME', leg.block)] + ([('GROUND DISTANCE', leg.distance ~ ' NM' if leg.distance else ''), ('MAX PLND', leg.max_plnd ~ ' ' ~ leg.units if leg.max_plnd else '')] if center else []) + [('FL', leg.fl)] %}
+{%- endif %}
 {%- set n = namespace(i=0) %}
 {%- for lab, v in rows if v %}
 <text x="{{ cx }}" y="{{ y + n.i * 28 * s }}" text-anchor="middle" font-size="{{ 15 * s }}"><tspan font-weight="700">{{ lab }}</tspan> {{ v }}</text>
