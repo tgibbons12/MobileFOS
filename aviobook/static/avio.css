@@ -371,3 +371,6 @@ table.oooi-t td.df.late{color:var(--late)}table.oooi-t td.df.ok{color:var(--ok)}
 .check .tick{display:none}
 .check.done .st:not(.tick){display:none}
 .check.done .tick{display:inline-flex}
+/* Home-screen app on iPad: the page runs under the status bar and its blur. Start the header below it. */
+.hdr{padding-top:calc(10px + env(safe-area-inset-top))}
+@media (display-mode: standalone){.hdr{padding-top:calc(34px + env(safe-area-inset-top))}}

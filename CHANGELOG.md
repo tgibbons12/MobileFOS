@@ -1,3 +1,7 @@
+## 2026-12-05 — Aviobook header clears the iPad status-bar blur
+
+- As a home-screen app the page runs under the iPad status bar, and its blur softened the first header line. The header now starts below it (safe-area inset plus 24px in standalone mode). Changed aviobook/static/avio.css, shell.html. Backup: .backups/20261205T0222Z/avio.css.
+
 ## 2026-12-05 — Aviobook preflight: working phase-of-flight checklist
 
 - The PREFLIGHT / PUSH BACK / BEFORE TAKEOFF / TAKEOFF / ARRIVAL / POST FLIGHT tabs were dead links. Each now shows its own checklist and the screen opens on the phase the OOOI times put the flight in (no OUT: Preflight; OUT: Before takeoff; OFF: Takeoff; ON: Arrival; IN: Post flight).
