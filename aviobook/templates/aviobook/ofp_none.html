@@ -1,8 +1,88 @@
 {% extends 'aviobook/ofp_base.html' %}
 {% block ofp %}
-<div class="empty">
-  <p>No OFP for {{ leg.flight }} yet.</p>
-  <p style="margin-top:12px"><button class="btn pri" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING…">Load from SimBrief</button></p>
-  <div class="msg"></div>
-</div>
+<section class="sbgen" id="sbgen" data-tz="{{ sb.tz }}" data-open="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}">
+  <h2 class="sec">Generate flight plan · SimBrief</h2>
+  <div class="panel sbform">
+    <label class="w2"><span class="lbl">SimBrief username</span><input id="sb-user" value="{{ sb.user }}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label><span class="lbl">Origin</span><input id="sb-orig" value="{{ sb.orig }}" autocapitalize="characters"></label>
+    <label><span class="lbl">Destination</span><input id="sb-dest" value="{{ sb.dest }}" autocapitalize="characters"></label>
+    <label><span class="lbl">Aircraft type</span><input id="sb-type" value="{{ sb.type }}" autocapitalize="characters" placeholder="ICAO type or airframe ID"></label>
+    <label><span class="lbl">Tail</span><input id="sb-reg" value="{{ sb.reg }}" autocapitalize="characters"></label>
+    <label><span class="lbl">Airline</span><input id="sb-airline" value="{{ sb.airline }}" autocapitalize="characters"></label>
+    <label><span class="lbl">Flight</span><input id="sb-fltnum" value="{{ sb.fltnum }}"></label>
+    <label><span class="lbl">Date</span><input id="sb-date" type="date" value="{{ sb.date }}"></label>
+    <label><span class="lbl">Dep time, local</span><input id="sb-time" type="time" value="{{ sb.time }}"></label>
+    <label class="w4"><span class="lbl">Route</span><textarea id="sb-route" rows="2" autocapitalize="characters" spellcheck="false" placeholder="Blank uses SimBrief's last route for this city pair">{{ sb.route }}</textarea></label>
+  </div>
+  <div class="sbact">
+    <button class="btn pri big" type="button" id="sb-go">Open SimBrief</button>
+    <button class="btn big" type="button" data-post="{{ url_for('aviobook.open_leg', leg_id=leg.id) }}" data-busy="LOADING…">Load OFP</button>
+  </div>
+  <div class="msg" id="sb-msg"></div>
+</section>
+{% endblock %}
+{% block script %}
+<script>
+(function () {
+  var box = document.getElementById('sbgen'), msg = document.getElementById('sb-msg'), go = document.getElementById('sb-go');
+  var v = function (id) { return (document.getElementById('sb-' + id).value || '').trim(); };
+  var MON = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  // Local wall-clock at the origin -> zulu, using the origin's time zone.
+  function zulu(iso, hm, tz) {
+    var d = iso.split('-').map(Number), t = hm.split(':').map(Number);
+    var guess = Date.UTC(d[0], d[1] - 1, d[2], t[0], t[1]);
+    if (!tz) return new Date(guess);
+    try {
+      var f = new Intl.DateTimeFormat('en-US', {timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
+      var p = {}; f.formatToParts(new Date(guess)).forEach(function (x) { p[x.type] = x.value; });
+      var asLocal = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute);
+      return new Date(guess - (asLocal - guess));
+    } catch (e) { return new Date(guess); }
+  }
+  var poll = 0;
+  go.addEventListener('click', function () {
+    var user = v('user'), orig = v('orig').toUpperCase(), dest = v('dest').toUpperCase(), type = v('type').toUpperCase();
+    if (!user || !orig || !dest || !type) { msg.textContent = 'Username, origin, destination and aircraft type are needed.'; return; }
+    var q = new URLSearchParams();
+    var set = function (k, val) { if (val) q.set(k, val); };
+    set('orig', orig); set('dest', dest); set('type', type); set('route', v('route').toUpperCase());
+    set('airline', v('airline').toUpperCase()); set('fltnum', v('fltnum')); set('reg', v('reg').toUpperCase());
+    var iso = v('date'), hm = v('time');
+    if (iso && hm) {
+      var z = zulu(iso, hm, box.dataset.tz);
+      set('date', String(z.getUTCDate()).padStart(2, '0') + MON[z.getUTCMonth()] + String(z.getUTCFullYear()).slice(2));
+      set('deph', String(z.getUTCHours()).padStart(2, '0')); set('depm', String(z.getUTCMinutes()).padStart(2, '0'));
+    } else if (iso) {
+      var dd = iso.split('-'); set('date', dd[2] + MON[+dd[1] - 1] + dd[0].slice(2));
+    }
+    // A real link click, synchronously: standalone iPad web apps ignore window.open.
+    var a = document.createElement('a');
+    a.href = 'https://dispatch.simbrief.com/options/custom?' + q.toString(); a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    avioPost('/settings/simbrief-user', {simbrief_user: user}).catch(function () {});
+    msg.textContent = 'Finish the plan on SimBrief. The OFP loads here once it is generated.';
+    var mine = ++poll, before = null, tries = 0;
+    function stamp() {
+      return fetch('/simbrief-api/generated-at?user=' + encodeURIComponent(user)).then(function (r) { return r.json(); })
+        .then(function (j) { return j.time_generated || ''; }, function () { return null; });
+    }
+    function tick() {
+      if (mine !== poll) return;
+      if (++tries > 180) { msg.textContent = 'No new plan seen. Tap Load OFP once it is generated.'; return; }
+      stamp().then(function (ts) {
+        if (mine !== poll) return;
+        if (ts && before !== null && ts !== before) {
+          msg.textContent = 'Plan ready, loading…';
+          avioPost(box.dataset.open, {}).then(function (j) { location.assign(j.ofp_url || location.href); },
+            function (e) { msg.textContent = e.message; });
+          return;
+        }
+        if (before === null && ts !== null) before = ts;
+        setTimeout(tick, 5000);
+      });
+    }
+    tick();
+  });
+})();
+</script>
 {% endblock %}

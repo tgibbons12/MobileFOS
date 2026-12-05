@@ -331,6 +331,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
         ofp = (flight.ofp if flight else None) or {}
         if not ofp and section not in ("packet", "journey"):
             template = "ofp_none"
+        if template == "ofp_none":
+            context["sb"] = views.simbrief_prefill(row.data, airport_icao, current_user.default_simbrief_user or "")
         if template == "ofp_navlog":
             context["navlog"] = views.navlog_progress(ofp, leg["atot"])
             context["plan_key"] = views.navlog_plan_key(ofp)
