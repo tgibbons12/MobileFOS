@@ -1,3 +1,9 @@
+## 2026-12-05 — Avio: navlog entry sits just above the keypad, delete key keeps the keypad, navlog header gap
+- Purpose: Toby: the navlog entry box jumped to the top with dead space above the keypad, delete made the keypad vanish, and scrolled navlog rows showed through a gap above the column headers on iPad. Number-entry dialogs now sit just above the keypad (bottom-anchored, never move). Keypad keys act on press with touch default prevented (no focus loss, callouts or zoom); delete repeats when held. Navlog headers are sticky per cell with opaque fill over the row gaps (iPad Safari left a sticky thead's gaps see-through).
+- Files: aviobook/static/avio.js (v=10), aviobook/static/avio.css (v=44), aviobook/templates/aviobook/shell.html
+- Backup: .backups/20261205T1815Z
+- Validation: harness with touch: CONFIRM dialog at y=145 bottom 514, keypad 522-810, unchanged through open/type; del,del,2,del leaves 35 with keypad still shown; navlog scrolled 40px shows opaque header.
+
 ## 2026-12-05 — Avio Preflight + widgets, header room, no dead space
 - Purpose: Toby asked for optional widgets behind a + tile, saved to the pilot's profile. + opens a picker: calculator, origin/destination D-ATIS (datis.clowd.io, 2 min cache), destination weather, unit converter (kg/lb, L/USG, C/F, hPa/inHg, m/ft, km/nm), crosswind, W&B, navlog, destination airport. Chosen widgets follow the default tiles, + sits in the next slot. Also: times no longer clip the bottom of the header boxes, less empty space under the checklist, portrait tiles wrap five to a row.
 - Files: models.py (users.avio_widgets), server.py (migration), aviobook/__init__.py (/avio/widgets, /avio/datis/<icao>), aviobook/views.py (WIDGETS, datis), aviobook/templates/aviobook/{preflight,_ui,shell}.html, aviobook/static/{avio.css v=42, widgets.js (new)}

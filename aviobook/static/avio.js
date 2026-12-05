@@ -351,17 +351,28 @@ window.toggleNotamSub = function (id) {
     pad.innerHTML = ['1','2','3','4','5','6','7','8','9','.','0','del'].map(function (k) {
       return '<button type="button" data-k="' + k + '">' + (k === 'del' ? '&#9003;' : k) + '</button>';
     }).join('') + '<button type="button" class="done" data-k="done">Done</button>';
-    pad.addEventListener('pointerdown', function (e) { e.preventDefault(); });
-    pad.addEventListener('click', function (e) {
-      var b = e.target.closest('button'); if (!b || !field) return;
-      var k = b.dataset.k, v = field.value;
+    // Keys act on press (no click), so taps never move focus, raise callouts or zoom; delete repeats while held.
+    var repeat = null;
+    function key(k) {
+      if (!field) return;
+      var v = field.value;
       if (k === 'done') { field.blur(); hide(); return; }
       if (k === 'del') v = v.slice(0, -1);
       else if (k === '.') { if (v.indexOf('.') < 0) v = (v || '0') + '.'; }
       else v += k;
       field.value = v;
       field.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+    function stop() { if (repeat) { clearTimeout(repeat); clearInterval(repeat); repeat = null; } }
+    pad.addEventListener('touchstart', function (e) { e.preventDefault(); }, {passive: false});
+    pad.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      var b = e.target.closest('button'); if (!b) return;
+      var k = b.dataset.k; key(k);
+      if (k === 'del') repeat = setTimeout(function () { repeat = setInterval(function () { key('del'); }, 90); }, 450);
     });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) { pad.addEventListener(t, stop); });
+    pad.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   }
   function show(input) {
     if (!pad) build();
