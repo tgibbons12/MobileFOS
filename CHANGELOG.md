@@ -1,3 +1,8 @@
+## 2026-12-05 — Aviobook preflight: FLIGHTS back link above the flight card
+
+- The "‹ FLIGHTS" link was a column inside the preflight flight card. It is now a small link above the card, as in AvioBook, so the card runs full width. Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html (stylesheet version). Backups: .backups/20261205T0201Z.
+- Validation: tests/test_aviobook_web.py 13 passed; preflight rendered in Chromium at 1180×820.
+
 ## 2026-12-05 — Aviobook screens matched to the AvioBook reference shots
 
 - Navlog: FLIGHT LEVEL / OVERFLIGHT / FUEL ON BOARD column groups with MA, PLND, ACT/EST, TREND; plain rows with the cyan confirm bar on the right (green once logged); trends as "+ 00:03 ↑". Landing-estimate strip and an expand/collapse-all button. Long press, swipe left or the bar opens the CONFIRM waypoint popup in the reference layout (PLND FL/TIME/FUEL, ACTUAL inputs pre-filled from the plan, EST TIME AT NEXT WP, CANCEL / DONE).

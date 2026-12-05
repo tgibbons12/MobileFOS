@@ -3,8 +3,8 @@
 {% block title %}Aviobook · {{ leg.flight }}{% endblock %}
 {% block body %}
 <main class="main" data-msg-scope>
+  <a class="backlink" href="{{ url_for('aviobook.index') }}">&lsaquo; FLIGHTS</a>
   <section class="strip">
-    <a class="back" href="{{ url_for('aviobook.index') }}">&lsaquo; FLIGHTS</a>
     <div class="in">
       <div><div class="c">{{ leg.origin_icao }}</div><div class="n">{{ leg.origin_name }}{% if leg.dep_gate %}<br>GATE: {{ leg.dep_gate }}{% endif %}</div></div>
       <div class="mid arc" style="background:none;padding:0;margin:0">{{ ui.arc(leg, center=False, compact=True) }}</div>
