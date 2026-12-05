@@ -988,6 +988,24 @@ def _build_frontier_release_page(p):
     return "\n".join(L)
 
 
+def _fos_courier_new():
+    """Courier New as the FOS release loads it (assets/fonts/cour.ttf on Railway), else built-in Courier."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.environ.get("FOS_COURIER_NEW_PATH"),
+                 os.path.join(here, "assets", "fonts", "cour.ttf"),
+                 "/System/Library/Fonts/Supplemental/Courier New.ttf",
+                 "/Library/Fonts/Courier New.ttf",
+                 "/usr/share/fonts/truetype/msttcorefonts/cour.ttf",
+                 "/usr/share/fonts/truetype/msttcorefonts/Courier_New.ttf"):
+        if path and os.path.isfile(path):
+            try:
+                pdfmetrics.registerFont(TTFont("FOSCourierNew", path))
+                return "FOSCourierNew"
+            except Exception:
+                continue
+    return "Courier"
+
+
 def save_as_pdf(filename, content):
     """
     Enhanced PDF generator with improved page break logic and larger image support.
@@ -1040,14 +1058,14 @@ def save_as_pdf(filename, content):
         _RAINBOW_MODE = (user_choice == "4")
         _SEMI_BOLD_MODE_FONT = False  # kept for draw logic compatibility
 
-        font_name = "Courier" if user_choice == "1" else None
+        font_name = _fos_courier_new() if user_choice == "1" else None
         if user_choice == "2":
             user_font_path = "/System/Library/Fonts/Menlo.ttc"
         elif user_choice == "3":
             user_font_path = "/Users/tobygibbons/Library/Fonts/couriernew.ttf"
         elif user_choice == "4":
             user_font_path = "/System/Library/Fonts/Supplemental/Comic Sans MS.ttf"
-        else:  # "1": built-in thin Courier (the JetPlan default)
+        else:  # "1": Courier New, the face the FOS release uses (built-in Courier if absent)
             user_font_path = None
 
         if user_font_path and os.path.exists(user_font_path):
@@ -1080,7 +1098,7 @@ def save_as_pdf(filename, content):
         # Register Courier Prime for NOTAM/weather sections if non-courier font selected
         _COURIER_PRIME_PATH = "/Users/tobygibbons/Library/Fonts/CourierPrime-Regular.ttf"
         _notam_font = font_name  # default: same as body
-        _courier_fonts = {"Courier", "Courier-Bold", "FallbackFont"}
+        _courier_fonts = {"Courier", "Courier-Bold", "FallbackFont", "FOSCourierNew"}
         if font_name not in _courier_fonts and os.path.exists(_COURIER_PRIME_PATH):
             try:
                 pdfmetrics.registerFont(TTFont("CourierPrimeNotam", _COURIER_PRIME_PATH))

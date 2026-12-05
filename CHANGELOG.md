@@ -1,3 +1,9 @@
+## 2026-12-05 — JetPlan release in Courier New (the FOS face)
+- Purpose: Toby asked the JetPlan release (Frontier-style, used by Avio) to use the font CCI's FOS release uses; default font choice now loads Courier New from assets/fonts/cour.ttf (installed by railpack build) instead of built-in Courier, falling back to Courier when absent.
+- Files: MASTERLOG_JetPlan.py
+- Backup: .backups/20261205T0745Z
+- Validation: generated JetPlan release from tests/fixtures/northjet.xml embeds CourierNewPSMT; aviobook/delta/pdf_spacing/release_studio/northjet tests pass.
+
 ## 2026-12-05 — Aviobook live METAR/TAF
 - Purpose: Toby asked for live weather. views.live_wx pulls current METAR/TAF from aviationweather.gov (5 min cache, 4 s timeout); Airports and Briefing > Weather show it with the observation time, OFP copy kept as fallback and shown below on Briefing.
 - Files: aviobook/views.py, aviobook/__init__.py, aviobook/templates/aviobook/briefing.html, aviobook/templates/aviobook/airports.html, tests/test_aviobook_web.py
