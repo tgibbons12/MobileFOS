@@ -368,3 +368,6 @@ table.oooi-t td.df.late{color:var(--late)}table.oooi-t td.df.ok{color:var(--ok)}
 .otot{display:flex;gap:28px;justify-content:flex-end;padding:10px 14px;background:var(--panel);margin-top:3px;font-size:16px}
 .otot .lbl{margin-right:6px}
 .otot b{font-weight:600;font-variant-numeric:tabular-nums}
+.check .tick{display:none}
+.check.done .st:not(.tick){display:none}
+.check.done .tick{display:inline-flex}

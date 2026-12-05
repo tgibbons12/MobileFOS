@@ -1,3 +1,10 @@
+## 2026-12-05 — Aviobook preflight: working phase-of-flight checklist
+
+- The PREFLIGHT / PUSH BACK / BEFORE TAKEOFF / TAKEOFF / ARRIVAL / POST FLIGHT tabs were dead links. Each now shows its own checklist and the screen opens on the phase the OOOI times put the flight in (no OUT: Preflight; OUT: Before takeoff; OFF: Takeoff; ON: Arrival; IN: Post flight).
+- Preflight adds ATC - review. Push back: takeoff data, Flightbox, OUT. Before takeoff: ATC route, takeoff data, OFF. Takeoff: navlog waypoint log, destination weather, ON. Arrival: destination NOTAMs, IN. Post flight: OOOI complete, Flightbox, next flight. OOOI rows tick from the saved times; review rows tick once opened (kept on the device).
+- Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html. Backups: .backups/20261205T0222Z.
+- Validation: tests/test_aviobook_web.py 13 passed; phases rendered in Chromium with and without OOOI times.
+
 ## 2026-12-05 — Aviobook preflight: FLIGHTS back link above the flight card
 
 - The "‹ FLIGHTS" link was a column inside the preflight flight card. It is now a small link above the card, as in AvioBook, so the card runs full width. Changed aviobook/templates/aviobook/preflight.html, aviobook/static/avio.css, shell.html (stylesheet version). Backups: .backups/20261205T0201Z.
