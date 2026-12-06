@@ -19,7 +19,7 @@ class AcarsFfd(unittest.TestCase):
  def test_authenticated_packet_sets_visible_cci_ffd_and_rejects_mismatch(self):
   app=Flask(__name__);app.config.update(SECRET_KEY='test',SQLALCHEMY_DATABASE_URI='sqlite://',TESTING=True)
   db.init_app(app);LoginManager(app)
-  register(app,db,Leg,ReleaseCache,lambda i:None,lambda a:a,lambda r:None)
+  register(app,db,Leg,ReleaseCache,lambda i:None,lambda a:a,lambda r,p=None:None)
   with app.app_context():
    db.create_all();user=User(username='ffd-test',password_hash='test');db.session.add(user);db.session.flush()
    token='test-token';data={'flight_number':'831','origin':'KMIA','destination':'KSLC','dep_date':'2026-10-27','aircraft_auth':{'token_hash':hashlib.sha256(token.encode()).hexdigest()},'eflightplan_signature':'keep'}

@@ -13,7 +13,7 @@ class AircraftOOOI(unittest.TestCase):
         app.config.update(SECRET_KEY='test', SQLALCHEMY_DATABASE_URI='sqlite://', TESTING=True)
         db.init_app(app)
         LoginManager(app)
-        register(app, db, Leg, ReleaseCache, lambda i: None, lambda a: a, lambda r: None)
+        register(app, db, Leg, ReleaseCache, lambda i: None, lambda a: a, lambda r, p=None: None)
         with app.app_context():
             db.create_all()
             user = User(username='oooi', password_hash='test')

@@ -603,7 +603,7 @@ def write_takeoff_performance_string(
             try:
                 from aim_cg import planned_737_tow_cg
                 cg_percent = planned_737_tow_cg(xml_root, _canonical_icao)
-            except (ValueError, TypeError, OverflowError, OSError):
+            except (ValueError, TypeError, OverflowError, KeyError, OSError):
                 LOG.warning('737 planned CG unavailable: incomplete OFP identity')
         if is_md11 and (cg_percent is None or zfw_cg_percent is None):
             try:
@@ -634,11 +634,11 @@ def write_takeoff_performance_string(
                                   if zfw_cg_percent is not None else _planned_balance['tow_cg_percent_mac'])
                     cg_display = f'{cg_percent:.1f}'
                     trim_data = get_trim_setting(icaocode_for_trim, cg_percent)
-            except (ValueError, TypeError, OverflowError):
+            except (ValueError, TypeError, OverflowError, KeyError):
                 LOG.warning('A32F planned CG unavailable: incomplete OFP identity')
         if xml_root is not None and (icaocode_for_trim.startswith('MD8') or icaocode_for_trim=='S80'):
-            from md80_master import from_ofp
-            _master=from_ofp(xml_root)
+            from aim_cg import target_from_ofp
+            _master=target_from_ofp(xml_root)
             cg_percent=_master['aim_cg']['value']
             cg_display=f'{cg_percent:.1f}'
         # ===================================================================

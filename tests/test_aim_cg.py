@@ -10,7 +10,11 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(tempfile.mkdtemp(prefix='cg
 os.environ['SECRET_KEY'] = 'cg-packet-tests-only'
 os.environ['FOS_ENV'] = 'development'
 import server
-from aim_cg import build_a321_target
+from cg_fleets import build_load_packet
+
+
+def build_a321_target(record, aircraft):
+    return build_load_packet(dict(record, fleet_type=aircraft))
 from scripts.xppython.aim_cg_client import validate_packet, fetch_aim_cg
 
 

@@ -15,12 +15,12 @@ def load_identity(aircraft, flight, origin, destination, departure):
     return ':'.join(map(str, (aircraft, flight, origin, destination, departure)))
 
 
-def cargo_split(cargo_lbs, identity):
+def cargo_split(cargo_lbs, identity, maximum_lbs=100000):
     try:
         cargo = float(cargo_lbs)
     except (TypeError, ValueError) as exc:
         raise ValueError('Invalid planned cargo weight') from exc
-    if not math.isfinite(cargo) or not 0 <= cargo <= 100000:
+    if not math.isfinite(cargo) or not 0 <= cargo <= maximum_lbs:
         raise ValueError('Invalid planned cargo weight')
     cargo = int(round(cargo))
     adjustment = random.Random(identity + ':wbd-cargo').choice([-200, 0, 200])
@@ -37,7 +37,8 @@ def identity_from_ofp(root):
         root.findtext('origin/icao_code'), root.findtext('destination/icao_code'), day)
 
 
-def build_load_packet(identity, cargo_lbs, pax_count, pax_weight_lbs, planned_zfw_lbs, *, maximum_zfw_lbs=300000):
+def build_load_packet(identity, cargo_lbs, pax_count, pax_weight_lbs, planned_zfw_lbs, *, maximum_zfw_lbs=300000,
+                      maximum_cargo_lbs=100000):
     try:
         values = [float(v) for v in (pax_count,pax_weight_lbs,planned_zfw_lbs)]
     except (TypeError, ValueError) as exc:
@@ -47,7 +48,7 @@ def build_load_packet(identity, cargo_lbs, pax_count, pax_weight_lbs, planned_zf
     pax, pax_weight, zfw = values
     if pax != int(pax) or pax > 400 or not 50 <= pax_weight <= 400 or not 10000 <= zfw <= maximum_zfw_lbs:
         raise ValueError('Planned load outside supported simulator range')
-    planned = dict(cargo_split(cargo_lbs, identity), pax_count=int(pax),
+    planned = dict(cargo_split(cargo_lbs, identity, maximum_cargo_lbs), pax_count=int(pax),
                    pax_weight_lbs=pax_weight, zfw_lbs=zfw)
     # Stable per flight: repeated Fetch/Load never rerolls the accepted load.
     rng = random.Random(identity + ':closeout-variation-v1')

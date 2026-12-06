@@ -5,7 +5,11 @@ from flask import Flask
 from flask_login import LoginManager
 from models import db, User, Leg, ReleaseCache
 from aircraft_exchange import register
-from aim_cg import build_a321_target
+from cg_fleets import build_load_packet
+
+
+def build_a321_target(record, aircraft):
+    return build_load_packet(dict(record, fleet_type=aircraft))
 
 class A330PacketTests(unittest.TestCase):
     def record(self, aircraft='A333', zfw=374771):
@@ -29,7 +33,7 @@ class A330PacketTests(unittest.TestCase):
     def test_authenticated_exchange_returns_a330_load_and_explains_failure(self):
         app=Flask(__name__);app.config.update(SECRET_KEY='test',SQLALCHEMY_DATABASE_URI='sqlite://',TESTING=True)
         db.init_app(app);LoginManager(app)
-        register(app,db,Leg,ReleaseCache,lambda i:None,lambda a:a,lambda r:build_a321_target(r,r['fleet_type']))
+        register(app,db,Leg,ReleaseCache,lambda i:None,lambda a:a,lambda r,p=None:build_load_packet(r,p))
         with app.app_context():
             db.create_all()
             user=User(username='a330-test',password_hash='test');db.session.add(user);db.session.flush()

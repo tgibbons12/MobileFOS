@@ -178,14 +178,12 @@ def register(app, db, Leg, ReleaseCache, owned_row, airport, load_packet):
         state=(row.data or {}).get('aircraft_state') or {}
         acceptance=state.get('acceptance')
         if not release or not acceptance or acceptance.get('releaseToken')!=release['token'] or str(acceptance.get('revision'))!=str(release['revision']):acceptance=None
-        load=payload.get('aircraft_master_load');load_error=None
-        if load is None:
-            # Older MD80 PDFs have no authoritative CG/instructions packet.
-            # Require release regeneration rather than attaching a new plan to an old PDF.
-            fleet=str(row.data.get('fleet_type') or row.data.get('icaocode') or '').upper().replace('-','')
-            if not (fleet.startswith('MD8') or fleet in ('S80','M80')):
-                try:load=load_packet(dict(row.data,id=row.id,**(payload.get('aircraft_load_inputs') or {})))
-                except ValueError as exc:load=None;load_error=str(exc)
+        # One CCI packet for every fleet (cg_fleets); an unlisted fleet or an
+        # MD80/MD-11 release without its master plan gets "no target".
+        load_error=None
+        try:load=load_packet(dict(row.data,id=row.id),payload)
+        except ValueError as exc:load=None;load_error=str(exc)
+        if load and load.get('no_target'):load_error=load.get('reason')
         if identity_error:
             acceptance = None
         from fmc_uplink import released_fmc_uplink
