@@ -99,6 +99,16 @@ class AimCgTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_packet(dict(packet,apply_loading=True),flight)
 
+    def test_plugin_accepts_a320_family_packets(self):
+        for aircraft in ('A319', 'A320', 'A20N'):
+            packet = build_a321_target(dict(id=1, dep_date='2026-12-06', flight_number='4807',
+                origin='KLAX', destination='KDEN'), aircraft)
+            flight = dict(icaocode=aircraft, flight_number='4807', origin_icao='KLAX',
+                          dest_icao='KDEN', date='2026-12-06')
+            self.assertEqual(validate_packet(packet, flight)['aim_cg']['basis'], 'ZFW')
+            with self.assertRaises(ValueError):
+                validate_packet(packet, dict(flight, icaocode='A321'))
+
 
 if __name__ == '__main__':
     unittest.main()

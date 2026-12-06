@@ -1,3 +1,9 @@
+## 2026-12-06 — CCI aim CG for A319 / A320 / A20N
+- Purpose: A319, A320 and A20N OFP loads never fetched the CCI aim CG / CCI load, so the ToLiSS loader had no ZFW target. The backend (aim_cg.build_a321_target, GET /api/plugin/aim-cg) already serves all three; the gate was in the installed plugin's NACCloseout/aircraft_identity.py (fixed in PythonPlugins, see WebACARS/CHANGELOG.md).
+- Files: scripts/xppython/aim_cg_client.py (accepts A319/A320/A20N/A321/A21N/A333/A339, same set as the plugin; the installed plugin uses NACCloseout/aim_cg.py, so this copy is reference/tests only), tests/test_aim_cg.py (A319/A320/A20N packet case)
+- Backup: none needed in git history; no server runtime change, so no redeploy changes behaviour.
+- Validation: tests/test_aim_cg.py 6/6. Packets built for A319/A320/A20N with a planned load carry ZFW aim CG and wbd_load. Not tried in the sim.
+
 ## 2026-12-05 — Avio: every Preflight tile is a removable widget
 - Purpose: Toby couldn't delete all widgets: Briefing cards, origin weather, Takeoff data, OFP and OOOI were fixed tiles. They are now widgets (default set for every pilot), so any tile can be removed, re-added or reordered, down to none. Saved lists get a "_v2" marker; older lists get the defaults put in front once.
 - Files: aviobook/views.py (WIDGETS, DEFAULT_WIDGETS, pilot_widgets), aviobook/__init__.py, aviobook/templates/aviobook/preflight.html
