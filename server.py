@@ -36,7 +36,7 @@ from string import Template
 import aeroapi
 import delay_codes
 import fleet_catalog
-from aim_cg import build_a321_target
+from cg_fleets import build_load_packet as _cci_load_packet
 import pairing_edit
 import pairing_engine
 import turn_times
@@ -257,51 +257,7 @@ def _airport_iata(code):
 # genuinely unknown code is left OUT of this table rather than given a
 # best guess: an unmapped code fails visibly, a wrong one silently feeds
 # SimBrief the wrong airframe and returns plausible but wrong performance.
-_FLEET_TYPE_ICAO = {
-    "19E": "A319", "19F": "A319", "19S": "A319",
-    "1NX": "A21N",
-    "20N": "A20N",
-    "21A": "A321", "21C": "A321", "21D": "A321", "21S": "A321",
-    "21Q": "A21N",
-    "2NX": "A21N", "2NY": "A21N",
-    "32A": "A320", "32B": "A320", "32C": "A320", "32S": "A320",
-    "32N": "A20N",
-    "39E": "B739",
-    "39N": "A339",
-    "738": "B738",
-    "73G": "B737",
-    "73S": "B738", "73W": "B738",
-    "75E": "B753",
-    "75F": "B752", "75P": "B752", "75S": "B752",
-    "76F": "B763", "76J": "B763", "76T": "B763",
-    "77E": "B772",
-    "7M8": "B38M",
-    "DH4": "DH8D",
-    "E70": "E170",
-    "E7L": "E175", "E7S": "E175", "E7W": "E175",
-    "E90": "E190",
-    "E95": "E195",
-    # --- 4-character sub-fleet codes (Smart Routes "AC CODE" column) ---
-    # Same reference, newer scheme — most of the network moved to 4-char
-    # codes while the 3-char ones above stayed in use, so both forms have
-    # to resolve.
-    "319S": "A319", "319W": "A319", "H319": "A319",
-    # F320 (CFM sharklet), 320S (IAE sharklet) and H205 are all A320ceo —
-    # engine/winglet sub-variants, which the ICAO type code doesn't
-    # distinguish. Worth knowing if SimBrief airframe selection ever needs
-    # to tell a CFM56 A320 from a V2500 one: that detail is lost here.
-    "320S": "A320", "F320": "A320", "H205": "A320", "H320": "A320",
-    "320N": "A20N",
-    "321F": "A321", "321K": "A321", "321R": "A321", "321T": "A321",
-    "F321": "A321",
-    "321E": "A21N", "321L": "A21N", "321N": "A21N", "321X": "A21N",
-    "330N": "A339", "339N": "A339",
-    "738K": "B738", "738R": "B738",
-    "738M": "B38M",
-    "772E": "B772", "S80": "MD80",
-    "E4X": "E45X",
-    "EMJ": "E145", "ERD": "E145",
-}
+from fleet_codes import FLEET_TYPE_ICAO as _FLEET_TYPE_ICAO
 
 
 def _fleet_type_icao(code):
@@ -6182,11 +6138,10 @@ def check_messages():
     return jsonify({"unacknowledged": _unacked_message_count()})
 
 
-def _cg_target_packet(record):
-    fleet = str(record.get('fleet_type') or record.get('icaocode') or '').upper()
-    aircraft = _FLEET_TYPE_ICAO.get(fleet, fleet)
-    return build_a321_target(dict(record, origin=_airport_icao(record.get('origin')),
-        destination=_airport_icao(record.get('destination'))), aircraft)
+def _cg_target_packet(record, payload=None):
+    """The one CCI aim-CG / load packet for a leg (cg_fleets registry)."""
+    return _cci_load_packet(dict(record, origin=_airport_icao(record.get('origin')),
+        destination=_airport_icao(record.get('destination'))), payload)
 
 
 @app.route('/fos/<int:leg_id>/load-target', methods=['GET'])
@@ -6194,13 +6149,9 @@ def load_target(leg_id):
     record = _get_leg(leg_id)
     if not record:
         return jsonify(error='not found'), 404
+    cache = ReleaseCache.query.filter_by(leg_id=leg_id).first()
     try:
-        fleet=str(record.get('fleet_type') or record.get('icaocode') or '').upper().replace('-','')
-        if fleet.startswith('MD8') or fleet in ('S80','M80'):
-            cache=ReleaseCache.query.filter_by(leg_id=leg_id).first()
-            packet=(cache.payload if cache else {}).get('aircraft_master_load')
-            if not packet:raise ValueError('SYNC CCI RELEASE FOR MD80 MASTER TPS / WBD')
-        else:packet = _cg_target_packet(record)
+        packet = _cg_target_packet(dict(record, id=leg_id), cache.payload if cache else None)
     except ValueError as exc:
         return jsonify(error=str(exc)), 422
     response = jsonify(packet=packet)
@@ -6215,7 +6166,6 @@ def plugin_load_target():
     # It never reads a user's flight records or exposes private account data.
     try:
         aircraft = request.args.get('aircraft', '').upper()
-        if aircraft.replace('-','').startswith('MD8') or aircraft=='S80':raise ValueError('MD80 loading requires the authenticated CCI master TPS packet')
         number = request.args.get('flight_number', '').upper()
         origin = request.args.get('origin', '').upper()
         destination = request.args.get('destination', '').upper()
@@ -6225,10 +6175,12 @@ def plugin_load_target():
         if not all(re.fullmatch(r'[A-Z]{4}', code) for code in (origin,destination)):
             raise ValueError('ICAO origin and destination required')
         departure = datetime.strptime(departure, '%Y-%m-%d').date().isoformat()
-        packet = build_a321_target(dict(id=None, flight_number=number, origin=origin,
+        # No release here: MD80 (master TPS) and MD-11 (loadplan) come back
+        # as "no target"; their packets come from the leg's release.
+        packet = _cci_load_packet(dict(id=None, icaocode=aircraft, flight_number=number, origin=origin,
             destination=destination, dep_date=departure,
             **({key:request.args.get(key) for key in ('planned_cargo_lbs','planned_pax',
-                'pax_weight_lbs','planned_zfw_lbs')} if 'planned_cargo_lbs' in request.args else {})), aircraft)
+                'pax_weight_lbs','planned_zfw_lbs')} if 'planned_cargo_lbs' in request.args else {})))
     except ValueError as exc:
         return jsonify(error=str(exc)), 422
     response = jsonify(packet)
@@ -6602,18 +6554,7 @@ def generate_release(leg_id):
             from md80_master import from_ofp
             payload['aircraft_master_load']=from_ofp(source_root)
         if loadplan_balance:
-            zfw_cg = round(loadplan_balance['zfw_mac'], 1)
-            payload['aircraft_master_load'] = {
-                'schema_version': 2, 'leg_id': leg_id, 'aircraft': 'MD11',
-                'aircraft_family': 'MD11', 'revision': int(_revision) if _revision.isdigit() else _revision,
-                'flight_number': record['flight_number'], 'departure_date': _source_date,
-                'origin': source_root.findtext('origin/icao_code'),
-                'destination': source_root.findtext('destination/icao_code'),
-                'aim_cg': {'basis': 'ZFW', 'unit': 'percent_mac', 'value': zfw_cg},
-                'cci_planned_balance': {'zfw_cg_percent_mac': zfw_cg,
-                                        'tow_cg_percent_mac': round(loadplan_balance['tow_mac'], 1)},
-                'apply_loading': False, 'envelope_validation': 'required_before_loading',
-            }
+            payload['loadplan_balance'] = {key: loadplan_balance[key] for key in ('zfw_mac', 'tow_mac')}
         payload['aircraft_release']={'revision':_revision,'empId':_emp,'token':hashlib.sha256(_source.encode()).hexdigest()}
         from fmc_uplink import build_fmc_uplink
         try:

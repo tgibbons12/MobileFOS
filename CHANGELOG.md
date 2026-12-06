@@ -1,3 +1,18 @@
+## 2026-12-06 — CCI: one aim-CG / load packet for every fleet
+- Purpose: CCI alone decides, per fleet, whether a flight gets an aim CG, its basis and %MAC range, and the load that goes with it. Receivers apply the packet or report "no target".
+- New `cg_fleets.py`: fleet registry (A319/A320/A20N/A321/A21N and A333/A339 ZFW 20–34 generated; B736/B737/B738/B739/B38M TOW 18–24 planned; MD80 family TOW 8–19 master TPS; MD11 ZFW 9–35 loadplan; E170/E175/E190/E195 TOW 15–25 generated, as Toby chose). Fleet codes resolve through `fleet_codes.FLEET_TYPE_ICAO` (moved from server.py unchanged). One builder, `build_load_packet(record, payload)`. Every packet has `aim_cg {basis, unit, value, range}`, `wbd_load` when planned inputs are known, identity and `apply_loading: false`. An unlisted fleet, or an MD80 / MD-11 release without its master plan, gets `no_target: true` with a reason. schema_version stays 1/2/3 so installed receivers keep working.
+- Callers: `aircraft_exchange.py` (loadPacket; no_target reason in loadError), `GET /api/plugin/aim-cg`, `GET /fos/<id>/load-target`, the TPS writer through `aim_cg.py` (737 TPS CG = packet aim CG; A32F/A339 and MD80 TPS values from the packet). Release generation stores the MD-11 `loadplan_balance` and the builder makes the packet; older cached MD-11/MD80 `aircraft_master_load` packets are served as before, with range added.
+- `loadplan_payload.py`: cargo limit per fleet (MD-11F up to 250,000 lb), so MD-11 legs get a wbd_load.
+- Unchanged values: A32F/A330, 737 and MD80 aim CG / wbd_load are identical to 9ba240b for the same flight (compared on OFP fixtures). MD-11 aim = round(loadplan ZFW MAC, 1), as before.
+- Tests: new tests/test_cg_fleets.py (each family, fleet-code resolution, unknown fleet, exchange no-target); updated test_aim_cg, test_a330_load_packet, test_loadplan (aim_cg now carries range, MD-11 gets wbd_load) and exchange stubs. Full suite: 535 passed; the same 45 failures/7 collection errors as the unmodified tree, none new.
+- Backup: not kept locally (cloud session); 9ba240b in git is the prior version. Roll back by reverting this commit and redeploying.
+
+## 2026-12-06 — CCI aim CG for A319 / A320 / A20N
+- Purpose: A319, A320 and A20N OFP loads never fetched the CCI aim CG / CCI load, so the ToLiSS loader had no ZFW target. The backend (aim_cg.build_a321_target, GET /api/plugin/aim-cg) already serves all three; the gate was in the installed plugin's NACCloseout/aircraft_identity.py (fixed in PythonPlugins, see WebACARS/CHANGELOG.md).
+- Files: scripts/xppython/aim_cg_client.py (accepts A319/A320/A20N/A321/A21N/A333/A339, same set as the plugin; the installed plugin uses NACCloseout/aim_cg.py, so this copy is reference/tests only), tests/test_aim_cg.py (A319/A320/A20N packet case)
+- Backup: none needed in git history; no server runtime change, so no redeploy changes behaviour.
+- Validation: tests/test_aim_cg.py 6/6. Packets built for A319/A320/A20N with a planned load carry ZFW aim CG and wbd_load. Not tried in the sim.
+
 ## 2026-12-05 — Avio: every Preflight tile is a removable widget
 - Purpose: Toby couldn't delete all widgets: Briefing cards, origin weather, Takeoff data, OFP and OOOI were fixed tiles. They are now widgets (default set for every pilot), so any tile can be removed, re-added or reordered, down to none. Saved lists get a "_v2" marker; older lists get the defaults put in front once.
 - Files: aviobook/views.py (WIDGETS, DEFAULT_WIDGETS, pilot_widgets), aviobook/__init__.py, aviobook/templates/aviobook/preflight.html

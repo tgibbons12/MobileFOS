@@ -10,7 +10,11 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(tempfile.mkdtemp(prefix='cg
 os.environ['SECRET_KEY'] = 'cg-packet-tests-only'
 os.environ['FOS_ENV'] = 'development'
 import server
-from aim_cg import build_a321_target
+from cg_fleets import build_load_packet
+
+
+def build_a321_target(record, aircraft):
+    return build_load_packet(dict(record, fleet_type=aircraft))
 from scripts.xppython.aim_cg_client import validate_packet, fetch_aim_cg
 
 
@@ -98,6 +102,16 @@ class AimCgTests(unittest.TestCase):
                 validate_packet(packet,dict(flight,**{key:value}))
         with self.assertRaises(ValueError):
             validate_packet(dict(packet,apply_loading=True),flight)
+
+    def test_plugin_accepts_a320_family_packets(self):
+        for aircraft in ('A319', 'A320', 'A20N'):
+            packet = build_a321_target(dict(id=1, dep_date='2026-12-06', flight_number='4807',
+                origin='KLAX', destination='KDEN'), aircraft)
+            flight = dict(icaocode=aircraft, flight_number='4807', origin_icao='KLAX',
+                          dest_icao='KDEN', date='2026-12-06')
+            self.assertEqual(validate_packet(packet, flight)['aim_cg']['basis'], 'ZFW')
+            with self.assertRaises(ValueError):
+                validate_packet(packet, dict(flight, icaocode='A321'))
 
 
 if __name__ == '__main__':

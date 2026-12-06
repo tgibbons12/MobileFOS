@@ -21,7 +21,7 @@ class DecsPacketTests(unittest.TestCase):
             return db.session.get(User, int(identifier))
         def owned(identifier):
             return Leg.query.filter_by(id=identifier, user_id=current_user.id).first()
-        register(self.app, db, Leg, ReleaseCache, owned, lambda code: code, lambda row: {'planned': True})
+        register(self.app, db, Leg, ReleaseCache, owned, lambda code: code, lambda row, payload=None: {'planned': True})
         self.context = self.app.app_context(); self.context.push()
         db.create_all()
         owner = User(username='owner', password_hash='test')

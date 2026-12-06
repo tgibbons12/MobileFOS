@@ -7,6 +7,8 @@ import urllib.request
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
+CG_TARGET_AIRCRAFT = {'A319', 'A320', 'A20N', 'A321', 'A21N', 'A333', 'A339'}
+
 
 def _flight(value):
     match = re.search(r'(\d+)$', str(value).strip())
@@ -24,7 +26,7 @@ def _departure_date(flight):
 def validate_packet(packet, flight):
     if not isinstance(packet, dict) or packet.get('schema_version') not in {1, 2}:
         raise ValueError('Unsupported CG packet')
-    if packet.get('aircraft') not in {'A321', 'A21N'} or packet['aircraft'] != flight.get('icaocode'):
+    if packet.get('aircraft') not in CG_TARGET_AIRCRAFT or packet['aircraft'] != flight.get('icaocode'):
         raise ValueError('CG packet aircraft does not match the OFP')
     if _flight(packet.get('flight_number')) != _flight(flight.get('flight_number')):
         raise ValueError('CG packet flight number does not match the OFP')

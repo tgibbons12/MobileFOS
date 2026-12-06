@@ -202,7 +202,10 @@ class LoadplanTests(unittest.TestCase):
                             headers={'Authorization': 'Bearer md11-test-device'})
         self.assertEqual(device.status_code, 200)
         self.assertEqual(device.json['loadPacket']['aim_cg'],
-                         {'basis': 'ZFW', 'unit': 'percent_mac', 'value': float(zfw_cg)})
+                         {'basis': 'ZFW', 'unit': 'percent_mac', 'value': float(zfw_cg),
+                          'range': {'min': 9.0, 'max': 35.0}})
+        self.assertIsNone(device.json['loadError'])
+        self.assertIn('actual', device.json['loadPacket']['wbd_load'])
         self.assertEqual(device.json['takeoffData'], data)
         self.assertEqual(data['supplementalSpeeds'], {
             'vfrByFlap': [{'flaps': '15', 'vfr': 188}, {'flaps': '28', 'vfr': 180}],
