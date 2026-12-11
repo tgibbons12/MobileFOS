@@ -8581,31 +8581,32 @@ if (window.matchMedia) {
   .search-row{display:flex;gap:10px;background:var(--card);padding:12px 14px;border-bottom:1px solid var(--border);}
   .search-row .search-block{flex:1;border-bottom:none;padding:0;background:none;}
   /* Send to SimBrief: grouped cards in the Overview style. */
-  .sb-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:4px 16px 0;align-items:start;}
-  .sb-col{display:flex;flex-direction:column;gap:20px;min-width:0;}
+  .sb-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:0 16px;align-items:start;}
+  .sb-col{display:flex;flex-direction:column;gap:16px;min-width:0;}
   #release-view .sb-card{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
-  #release-view .panel-card-hdr{min-height:24px;border-bottom:none;}
-  .sb-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:50px;padding:0 18px;border-top:1px solid var(--border);font-size:16.5px;font-weight:500;color:var(--value);cursor:text;}
+  #release-view .panel-card-hdr{min-height:22px;padding:12px 18px 10px;font-size:18px;border-bottom:none;}
+  .sb-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:0 18px;border-top:1px solid var(--border);font-size:16px;font-weight:500;color:var(--value);cursor:text;}
   .sb-row > span:first-child{flex:0 0 auto;display:flex;flex-direction:column;}
   .sb-row small{font-size:13px;font-weight:400;color:var(--label);}
-  .sb-row input{flex:1 1 auto;min-width:0;border:none;background:none;text-align:right;font:inherit;font-weight:400;color:var(--value);padding:12px 0;outline:none;-webkit-appearance:none;appearance:none;}
+  .sb-row input{flex:1 1 auto;min-width:0;border:none;background:none;text-align:right;font:inherit;font-weight:400;color:var(--value);padding:10px 0;outline:none;-webkit-appearance:none;appearance:none;}
   .sb-row input[type=date],.sb-row input[type=time]{display:flex;justify-content:flex-end;}
   .sb-row input::-webkit-date-and-time-value{text-align:right;}
   .sb-static{cursor:default;}
   .sb-val{font-weight:400;text-align:right;min-width:0;overflow-wrap:anywhere;}
-  .sb-route{border-top:1px solid var(--border);padding:12px 18px;}
+  .sb-route{border-top:1px solid var(--border);padding:10px 18px;}
   .sb-route textarea{width:100%;box-sizing:border-box;border:none;background:none;resize:none;font:inherit;font-size:16px;line-height:1.4;color:var(--value);outline:none;text-transform:uppercase;}
-  .sb-link{background:none;border:none;padding:0;color:var(--blue);font:inherit;font-size:16px;font-weight:500;cursor:pointer;}
+  #release-view .sb-link{width:auto;min-height:0;background:none;border:none;padding:0;margin:0;color:var(--blue);font:inherit;font-size:16px;font-weight:500;line-height:22px;cursor:pointer;}
   .sb-msg{font-size:14px;color:var(--label);padding:0 18px;}
-  .sb-msg:not(:empty){padding:10px 18px;}
+  .sb-msg:not(:empty){padding:8px 18px;}
   .sb-applied{font-size:14px;font-weight:500;color:var(--label);}
-  .sb-actions{padding:24px 16px 32px;display:flex;flex-direction:column;gap:12px;}
-  .sb-actions .sb-msg{padding:0 4px;text-align:center;}
-  .sb-primary,.sb-secondary{width:100%;border:none;border-radius:999px;padding:14px;font:inherit;font-size:17px;font-weight:600;cursor:pointer;}
+  .sb-actions{padding:16px 16px 24px;display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+  .sb-actions .sb-msg:empty{display:none;}
+  .sb-actions .sb-msg{grid-column:1/-1;order:3;padding:0 4px;text-align:center;}
+  .sb-primary,.sb-secondary{width:100%;border:none;border-radius:999px;padding:12px;font:inherit;font-size:16px;font-weight:600;cursor:pointer;}
   .sb-primary{background:var(--blue);color:#fff;}
   .sb-primary:disabled{opacity:.5;}
   .sb-secondary{background:var(--card);color:var(--blue);box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
-  @media (max-width:760px){ .sb-grid{grid-template-columns:1fr;} }
+  @media (max-width:760px){ .sb-grid,.sb-actions{grid-template-columns:1fr;} }
   .tabs{display:flex;gap:8px;padding:0 14px;border-bottom:1px solid var(--border);margin-bottom:10px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
   .tab-btn.active{color:var(--blue-dark);border-bottom-color:var(--blue);}
@@ -9335,28 +9336,24 @@ if (window.matchMedia) {
             <label class="sb-row"><span>Date</span><input id="sbgen-date" type="date"></label>
             <label class="sb-row"><span>Departure (L)</span><input id="sbgen-time" type="time"></label>
           </div>
+        </div>
+        <div class="sb-col">
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr"><span>Route</span><button id="aero-btn" class="sb-link" onclick="fetchAeroSuggestions()">FlightAware</button></div>
+            <div class="sb-route"><textarea id="sbgen-route" rows="2" autocapitalize="characters" spellcheck="false"></textarea></div>
+            <div id="aero-msg" class="sb-msg"></div>
+            <div id="aero-results" style="display:none;">
+              <div class="sb-row sb-static"><span>Suggested</span><span class="sb-val" id="aero-route-val">—</span></div>
+              <div class="sb-row sb-static"><span>Gates</span><span class="sb-val"><span id="aero-gate-orig">—</span> / <span id="aero-gate-dest">—</span></span></div>
+              <div class="sb-row sb-static"><span id="aero-applied" class="sb-applied"></span><button class="sb-link" onclick="applyAeroRoute()">Use route</button></div>
+              <div id="aero-basis" class="sb-msg"></div>
+            </div>
+          </div>
           <div class="panel-card sb-card">
             <div class="panel-card-hdr">Aircraft</div>
             <label class="sb-row"><span>Type<small id="sbgen-type-hint"></small></span><input id="sbgen-type" type="text" placeholder="B738" autocapitalize="characters"></label>
             <label class="sb-row"><span>Tail number</span><input id="sbgen-reg" type="text" autocapitalize="characters"></label>
             <label class="sb-row"><span>Passengers</span><input id="sbgen-pax" type="text" inputmode="numeric" value="$booked_pax"></label>
-          </div>
-        </div>
-        <div class="sb-col">
-          <div class="panel-card sb-card">
-            <div class="panel-card-hdr">Route</div>
-            <div class="sb-route"><textarea id="sbgen-route" rows="3" autocapitalize="characters" spellcheck="false"></textarea></div>
-          </div>
-          <div class="panel-card sb-card">
-            <div class="panel-card-hdr"><span>FlightAware</span><button id="aero-btn" class="sb-link" onclick="fetchAeroSuggestions()">Get suggestions</button></div>
-            <div id="aero-msg" class="sb-msg"></div>
-            <div id="aero-results" style="display:none;">
-              <div class="sb-row sb-static"><span>Route</span><span class="sb-val" id="aero-route-val">—</span></div>
-              <div class="sb-row sb-static"><span>Departure gate</span><span class="sb-val" id="aero-gate-orig">—</span></div>
-              <div class="sb-row sb-static"><span>Arrival gate</span><span class="sb-val" id="aero-gate-dest">—</span></div>
-              <div class="sb-row sb-static"><span id="aero-applied" class="sb-applied"></span><button class="sb-link" onclick="applyAeroRoute()">Use route</button></div>
-              <div id="aero-basis" class="sb-msg"></div>
-            </div>
           </div>
         </div>
       </div>
