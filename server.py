@@ -10521,6 +10521,8 @@ async function prefillSimbriefGen(){
   document.getElementById('sbgen-time').value = dispatchClock(LEG_EST_OUT || LEG_SCHED_OUT || '');
   document.getElementById('sbgen-reg').value = LEG_TAIL_NUMBER || '';
   document.getElementById('sbgen-pax').value = (LEG_ID && localStorage.getItem('fos_pax_' + LEG_ID)) || LEG_BOOKED_PAX || '';
+  const _fl = document.getElementById('sbgen-fl');
+  if(_fl && !_fl.value && /^[0-9]{4,5}$/.test(String(LEG_CRUISE_ALTITUDE).trim())) _fl.value = 'FL' + String(Math.round(Number(LEG_CRUISE_ALTITUDE) / 100)).padStart(3, '0');
   const route = document.getElementById('sbgen-route');
   if(!route.value) route.value = LEG_ROUTE || '';
 
@@ -16092,6 +16094,8 @@ async function submitSimbriefGen(){
   set('altn', document.getElementById('sbgen-altn').value.trim().toUpperCase());
   set('fl', document.getElementById('sbgen-fl').value.trim().toUpperCase());
   set('civalue', document.getElementById('sbgen-ci').value.trim().toUpperCase());
+  // One SimBrief flight per CCI leg: re-sending edits it instead of adding another.
+  if(LEG_ID) set('static_id', 'CCI_' + LEG_ID);
   if(depH && depM){ set('deph', depH); set('depm', depM); }
   const url = 'https://dispatch.simbrief.com/options/custom?' + params.toString();
 
