@@ -69,7 +69,7 @@ class PublishedBlock(unittest.TestCase):
             result=server._signed_mot_details({'seq':'500'},dict(duty_day=3,legs=legs),0,groups)
         self.assertEqual(result['planned_block_minutes'],384)
         self.assertFalse(result['flight_limit_exceeded'])
-        self.assertEqual(result['remaining_minutes'],414) # turn affects MOT, not block
+        self.assertEqual(result['remaining_minutes'],404) # turn affects MOT, not block
         self.assertNotIn('flight time',result['mot_display'])
 
 if __name__=='__main__':unittest.main()

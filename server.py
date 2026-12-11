@@ -265,6 +265,29 @@ def _fleet_type_icao(code):
     return _FLEET_TYPE_ICAO.get(code, code)
 
 
+# Seats per ICAO type, from the cabin configs MASTERLOG_FOS uses for the
+# release (F+C+W+Y), plus regional types it doesn't list.
+_TYPE_SEATS = {
+    "A319": 138, "A320": 170, "A20N": 186, "A321": 194, "A21N": 196,
+    "A339": 309, "B737": 126, "B738": 172, "B38M": 172, "B739": 179,
+    "B752": 170, "B753": 234, "B763": 248, "E170": 70, "E175": 76,
+    "E75L": 76, "E75S": 76, "E190": 100, "E195": 120, "DH8D": 76,
+    "CRJ9": 76, "CRJ7": 70, "E145": 50, "MD80": 140, "MD83": 140,
+}
+
+
+def _booked_pax(ctx):
+    """CCI's booked load for a leg: 70-98% of the type's seats, fixed per
+    flight number, date and city pair so it never changes between views."""
+    seats = _TYPE_SEATS.get(ctx.get("fleet_type_icao") or "")
+    if not seats:
+        return ""
+    key = "|".join(str(ctx.get(k) or "") for k in (
+        "flight_number", "dep_date", "origin", "destination"))
+    frac = 0.70 + (int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % 2801) / 10000
+    return str(min(seats, round(seats * frac)))
+
+
 _CABIN_ZONE_EJET_TYPES = {
     "E170", "E70L", "E70S", "E70W",
     "E175", "E75L", "E75S", "E75W", "E17X",
@@ -345,10 +368,9 @@ def _station_time_html(pairing_sched, current_sched, est):
     late = bool(minutes_late and minutes_late > 0)
     css_class = "est-time late" if late else "est-time"
     html_out = f'<span class="{css_class}">{html.escape(_clock_12h(shown))}</span>'
-    # Keep the scheduled line visible even when the flight is on time.
-    if scheduled:
-        superseded = " superseded" if shown != scheduled else ""
-        html_out += f'<span class="sched-time{superseded}">{html.escape(_clock_12h(scheduled))}</span>'
+    # The struck-through schedule appears only when the time has moved.
+    if scheduled and shown != scheduled:
+        html_out += f'<span class="sched-time superseded">{html.escape(_clock_12h(scheduled))}</span>'
     return html_out
 
 
@@ -441,18 +463,19 @@ def _fmt_display_date(mmddyy):
     mmddyy = (mmddyy or "").strip()
     if not mmddyy:
         return ""
-    try:
-        dt = datetime.strptime(mmddyy, "%m/%d/%y")
-    except ValueError:
-        return mmddyy
-    return dt.strftime("%b %d").upper()
+    for fmt in ("%m/%d/%y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(mmddyy, fmt).strftime("%b %d").upper()
+        except ValueError:
+            pass
+    return mmddyy
 
 
 def _fmt_duration_hm(hhmm):
-    """"02:27" -> "02h 27m". Blank/unparseable in, blank out."""
+    """"02:27" (or PBS "2.27") -> "02h 27m". Unparseable comes back as is."""
     hhmm = (hhmm or "").strip()
     try:
-        h, m = hhmm.split(":")
+        h, m = re.split(r"[:.]", hhmm)
         return f"{int(h):02d}h {int(m):02d}m"
     except ValueError:
         return hhmm
@@ -800,7 +823,7 @@ if (window.matchMedia) {
 <style>
   :root{
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
-    --blue:#007aff; --blue-dark:#007aff; --red:#ff3b30; --inactive:#aeaeb2;
+    --blue:#0062e0; --blue-dark:#0062e0; --red:#ff3b30; --inactive:#aeaeb2;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -814,7 +837,7 @@ if (window.matchMedia) {
     :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   }
   :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
-  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
+  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#0062e0; --blue-dark:#0062e0; }
   html,body{overscroll-behavior:none;background:var(--bg);}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px;color:var(--value);}
   h1{font-size:18px;color:var(--blue-dark);margin:0 0 16px;}
@@ -3050,7 +3073,12 @@ def _signed_mot_details(seq, day, index, groups):
         out = start.astimezone(origin_zone).replace(hour=dep//60, minute=dep%60, second=0, microsecond=0)
         incoming = start.astimezone(dest_zone).replace(hour=arr//60, minute=arr%60, second=0, microsecond=0)
         blocks.append(round((incoming.astimezone(timezone.utc)-out.astimezone(timezone.utc)).total_seconds()/60) % 1440)
-    remaining = sum(blocks[index:]) + 30 * max(0, len(legs)-index-1)
+    # Latest wheels-OFF: what is left of this leg after taxi-out, then
+    # every later turn and block, must still reach the final IN by the
+    # FDP deadline.
+    turns = [round(pbs_parser.turn_hours(leg) * 60) for leg in legs]
+    taxi_out = round(pbs_parser.TAXI_OUT_HOURS * 60)
+    remaining = max(blocks[index] - taxi_out, 0) + sum(turns[j-1] + blocks[j] for j in range(index+1, len(legs)))
     latest = deadline - timedelta(minutes=remaining)
     local = latest.astimezone(display_zone)
     total_block = sum(blocks)
@@ -6840,6 +6868,12 @@ def schedule_root():
     return Response(render_fos_html({"id": ""}), mimetype="text/html")
 
 
+@app.route("/more")
+def more_root():
+    """Leg-independent More (Station Clocks, Fleet Directory)."""
+    return Response(render_fos_html({"id": ""}, default_view="more"), mimetype="text/html")
+
+
 @app.route("/fleet")
 def fleet_root():
     """Leg-independent Fleet Directory, reachable directly from Home."""
@@ -7191,6 +7225,8 @@ def render_fos_html(leg, default_view=""):
     # bid pack's own coarse "OPERATOR / FLEET" family string instead, which
     # is what was showing the internal code here rather than a real type.
     ctx["equipment_type"] = ctx["fleet_type_icao"] or ctx.get("equipment_type", "")
+    ctx["booked_pax"] = _booked_pax(ctx)
+    ctx["booked_pax_display"] = ctx["booked_pax"] or "—"
     # Overview's Aircraft stat row wants one glanceable value — the real
     # tail number if this leg's actually been dispatched (SimBrief-sourced),
     # falling back to the decoded type when only a PBS pairing exists yet.
@@ -7307,6 +7343,13 @@ def render_fos_html(leg, default_view=""):
         + [(k, v["label"] + ("" if v["available"] else " — unavailable"))
            for k, v in release_engine.format_status().items()],
         current_user.ofp_format or "auto")
+    ctx["sb_ofp_format_options"] = _select_options_html(
+        [("auto", "Operator")]
+        + [(k, v["label"]) for k, v in release_engine.format_status().items() if v["available"]],
+        current_user.ofp_format or "auto")
+    ctx["sb_report_type_options"] = _select_options_html(
+        [("AUTO", "Operator"), ("TPS", "TPS + W&B"), ("TLR", "TLR")],
+        current_user.report_type or "AUTO")
     ctx["report_type_options"] = _select_options_html(
         [("AUTO", "Follow the operator"), ("TPS", "TPS — performance sheet + W&B"),
          ("TLR", "TLR — ops release only")],
@@ -7457,7 +7500,7 @@ if (window.matchMedia) {
 <style>
   :root{
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
-    --blue:#007aff; --blue-dark:#007aff; --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2;
+    --blue:#0062e0; --blue-dark:#0062e0; --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -7471,12 +7514,15 @@ if (window.matchMedia) {
     :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   }
   :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
-  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
+  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#0062e0; --blue-dark:#0062e0; }
   html,body{height:100%;overscroll-behavior:none;background:var(--bg);}
+  /* The body is the scroller, not the page, so the fixed tab bar never moves. */
+  html{overflow:hidden;}
+  body{overflow-y:auto;box-sizing:border-box;-webkit-overflow-scrolling:touch;}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px 24px calc(88px + env(safe-area-inset-bottom));color:var(--value);padding-left:calc(24px + env(safe-area-inset-left));padding-right:calc(24px + env(safe-area-inset-right));}
-  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
+  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:none;padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
   .navtab{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;border:none;color:var(--label);cursor:pointer;padding:4px 2px;position:relative;margin:0;}
-  .navtab svg{width:22px;height:22px;}
+  .navtab svg{width:26px;height:26px;stroke-width:2.3;}
   .navtab span{font-size:10px;font-weight:600;}
   .navtab.active{color:var(--blue-dark);}
   .navtab:disabled{opacity:.4;cursor:default;}
@@ -7504,6 +7550,11 @@ if (window.matchMedia) {
     background:var(--blue);color:#fff;border:none;border-radius:7px;cursor:pointer;}
   .settings-fab{position:fixed;top:calc(var(--ack-h,0px) + var(--safe-top, var(--status-bar, 0px)) + var(--topbar-lead, 14px));right:calc(env(safe-area-inset-right) + 16px);z-index:25;background:var(--card);border:1px solid var(--border);border-radius:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;color:var(--blue-dark);cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.12);}
   .settings-fab svg{width:18px;height:18px;flex-shrink:0;}
+  /* ···, reload and settings share one rounded capsule, as in mobileCCI. */
+  .fab-capsule{width:auto;height:36px;border-radius:18px;padding:0 6px;gap:2px;}
+  .fab-capsule button{background:none;border:none;color:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;}
+  .fab-capsule button svg{width:19px;height:19px;}
+  .fab-capsule .syncing svg{animation:spin .8s linear infinite;}
   h1{font-size:18px;color:var(--blue-dark);margin:0 0 16px;}
   label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px;color:var(--value);}
   textarea, select, input[type=text]{width:100%;max-width:640px;font-family:inherit;font-size:13.5px;padding:9px 10px;border:1px solid var(--border);border-radius:5px;box-sizing:border-box;background:var(--card);color:var(--value);}
@@ -7561,9 +7612,13 @@ if (window.matchMedia) {
   </div>
 </div>
 
-<button class="settings-fab" title="Settings" onclick="window.location.href='/schedule?view=settings'">
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1 1.55V21a2 2 0 11-4 0v-.09A1.7 1.7 0 009 19.4a1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.7 1.7 0 004.6 15a1.7 1.7 0 00-1.55-1H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 9a1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06A1.7 1.7 0 009 4.6a1.7 1.7 0 001-1.55V3a2 2 0 114 0v.09a1.7 1.7 0 001 1.55 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06A1.7 1.7 0 0019.4 9a1.7 1.7 0 001.55 1H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.55 1z"/></svg>
-</button>
+<div class="settings-fab fab-capsule">
+  <button type="button" title="More" onclick="homeNavTab('more')"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+  <button type="button" title="Reload" onclick="location.reload()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button>
+  <button type="button" title="Settings" onclick="window.location.href='/schedule?view=settings'">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1 1.55V21a2 2 0 11-4 0v-.09A1.7 1.7 0 009 19.4a1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.7 1.7 0 004.6 15a1.7 1.7 0 00-1.55-1H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 9a1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06A1.7 1.7 0 009 4.6a1.7 1.7 0 001-1.55V3a2 2 0 114 0v.09a1.7 1.7 0 001 1.55 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06A1.7 1.7 0 0019.4 9a1.7 1.7 0 001.55 1H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.55 1z"/></svg>
+  </button>
+</div>
 <div id="home-view" class="sub-view active">
   <header class="home-header topbar"><span class="home-brand">MobileCCI</span><h1>Overview</h1></header>
   <main class="home-layout">
@@ -7738,7 +7793,7 @@ if (window.matchMedia) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 13h5M9.5 16h5"/></svg>
     <span>Docs</span>
   </button>
-  <button class="navtab"$current_leg_disabled id="tab-more" onclick="homeNavTab('more')">
+  <button class="navtab" id="tab-more" onclick="homeNavTab('more')">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
     <span>More</span>
   </button>
@@ -7753,6 +7808,7 @@ const CURRENT_LEG_ID = "$current_leg_id";
 // nothing to show without a real leg, so the buttons are server-rendered
 // disabled in that case rather than silently no-op-ing here.
 function homeNavTab(view){
+  if(view === 'more' && !CURRENT_LEG_ID){ window.location.href = '/more'; return; }
   if(!CURRENT_LEG_ID) return;
   window.location.href = '/fos/' + CURRENT_LEG_ID + '?view=' + view;
 }
@@ -8215,7 +8271,7 @@ if (window.matchMedia) {
 <title>Flight $flight_designator \u2013 MobileCCI</title>
 <style>
   :root{
-    --navy:#1c1c1e; --blue:#007aff; --blue-dark:#007aff;
+    --navy:#1c1c1e; --blue:#0062e0; --blue-dark:#0062e0;
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
     --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2; --radius:10px;
     /* Reserved for explicitly requested non-Apple content. */
@@ -8251,7 +8307,7 @@ if (window.matchMedia) {
     --navy:#2c2c2e; --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff;
   }
   :root[data-theme="light"]{
-    --navy:#1c1c1e; --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff;
+    --navy:#1c1c1e; --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#0062e0; --blue-dark:#0062e0;
   }
   :root[data-theme="dark"] .pdf-page{filter:invert(1) hue-rotate(180deg);}
   :root[data-theme="light"] .pdf-page{filter:none;}
@@ -8265,9 +8321,14 @@ if (window.matchMedia) {
   @media (prefers-reduced-motion: reduce){ *{transition:none !important;animation:none !important;} }
   .app-shell{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh;width:100%;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);}
   .main{flex:1;min-width:0;padding:14px 16px calc(72px + env(safe-area-inset-bottom));}
-  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
+  /* Only .main scrolls (as in /avio): the page itself never moves, so
+     iOS cannot drag or rubber-band the fixed tab bar with it. */
+  html,body{overflow:hidden;}
+  .app-shell{height:100vh;height:100dvh;min-height:0;}
+  .main{min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
+  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:none;padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
   .navtab{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;border:none;color:var(--label);cursor:pointer;padding:4px 2px;position:relative;}
-  .navtab svg{width:22px;height:22px;}
+  .navtab svg{width:26px;height:26px;stroke-width:2.3;}
   .navtab span{font-size:10px;font-weight:600;}
   .navtab.active{color:var(--blue-dark);}
   .navtab:disabled{opacity:.4;cursor:default;}
@@ -8279,14 +8340,14 @@ if (window.matchMedia) {
   .flight-card .station-code{font-size:27px;font-weight:800;}
   .flight-card .est-time{font-size:18px;font-weight:700;color:var(--green);}
   .flight-card .est-time.late{color:var(--red);}
-  .flight-card .sched-time{display:block;font-size:13px;color:var(--label);}
+  .flight-card .sched-time{display:block;font-size:15px;color:var(--value);opacity:.72;}
   .flight-card .sched-time.superseded{text-decoration:line-through;}
-  .flight-card .station-gate{font-size:17px;font-weight:700;color:var(--blue);margin-top:4px;}
-  .flight-card-dur{flex:0 0 auto;align-self:center;display:flex;align-items:center;gap:4px;font-size:15px;font-weight:700;color:var(--label);white-space:nowrap;padding:0 8px;}
+  .flight-card .station-gate{font-size:17px;font-weight:700;color:var(--blue);margin-top:auto;padding-top:4px;}
+  .flight-card-dur{flex:0 0 auto;align-self:center;display:flex;align-items:center;gap:4px;font-size:15px;font-weight:500;color:var(--value);opacity:.8;white-space:nowrap;padding:0 8px;}
   .flight-card-dur .dur-chevron{width:11px;height:11px;color:var(--inactive);flex:0 0 auto;}
   .pill-strip{display:flex;gap:8px;overflow-x:auto;padding:8px 0 12px;scrollbar-width:none;}
   .pill-strip::-webkit-scrollbar{display:none;}
-  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:14px;font-weight:400;padding:8px 17px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
+  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:13px;font-weight:400;padding:3px 9px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
   .leg-pill.selected{background:var(--blue);color:#fff;font-weight:500;}
   .split{display:flex;gap:0;align-items:flex-start;}
   .split-left{flex:0 0 auto;width:340px;display:flex;flex-direction:column;gap:20px;min-width:0;}
@@ -8362,9 +8423,19 @@ if (window.matchMedia) {
   .lead-icon{width:19px;height:19px;color:var(--label);flex:0 0 auto;}
   .mot-row{padding:14px 17px;display:flex;justify-content:space-between;align-items:center;}
   .mot-time{font-size:18px;font-weight:500;}
+  /* Overview cards as on the mobileCCI reference: soft shadow instead of an
+     outline, inset dividers, medium-weight rows under bold headers. */
+  #overview-view .panel-card,#overview-view .stat-row{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
+  #overview-view .panel-card-hdr{border-bottom:none;position:relative;}
+  #overview-view .panel-card-hdr::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--border);}
+  #overview-view .doc-row:not(:last-child)::after{left:0;right:0;}
+  #overview-view .mot-scorecard{border-top:none;}
+  #ov-docs-card .doc-row .code{font-weight:500;}
+  #ov-docs-card .ov-fav-row .code{font-weight:700;}
+  .ov-more-dots{color:var(--blue);font-size:15px;letter-spacing:1px;}
   .mot-scorecard{padding:12px 17px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;color:var(--inactive);}
   .mot-scorecard .code{font-weight:700;font-size:15px;color:var(--value);}
-  .mot-scorecard .desc{font-size:13px;color:var(--value);}
+  .mot-scorecard .desc{font-size:15px;color:var(--value);}
   .mot-scorecard .back-link{color:var(--blue);font-weight:500;}
   .actual-time-form{max-width:660px;padding:20px 17px;}
   .actual-time-form label{display:block;font-size:12px;font-weight:600;color:var(--label);}
@@ -8404,7 +8475,7 @@ if (window.matchMedia) {
   @media (min-width: 768px){ :root{ --topbar-lead:18px; } }
   .back-link{order:1;display:flex;align-items:center;color:var(--value);background:none;border:none;cursor:pointer;padding:6px 4px;text-decoration:none;}
   .topbar{position:sticky;}
-  .topbar-actions{order:3;display:flex;align-items:center;gap:14px;padding-right:38px;}
+  .topbar-actions{order:3;display:flex;align-items:center;gap:14px;padding-right:118px;}
   #pdf-pages{overflow-x:auto;align-items:stretch!important;touch-action:pan-x pan-y;}
   #pdf-pages .pdf-slot{flex-shrink:0;margin:0 auto;}
   #pdf-view{touch-action:pan-x pan-y;}
@@ -8432,6 +8503,11 @@ if (window.matchMedia) {
      actions/title since it's positioned independently. */
   .settings-fab{position:fixed;top:calc(var(--ack-h,0px) + var(--safe-top, var(--status-bar, 0px)) + var(--topbar-lead, 14px));right:calc(env(safe-area-inset-right) + 16px);z-index:25;background:var(--card);border:1px solid var(--border);border-radius:50%;width:34px;height:34px;display:flex;align-items:center;justify-content:center;color:var(--blue-dark);cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.12);}
   .settings-fab svg{width:18px;height:18px;flex-shrink:0;}
+  /* ···, reload and settings share one rounded capsule, as in mobileCCI. */
+  .fab-capsule{width:auto;height:36px;border-radius:18px;padding:0 6px;gap:2px;}
+  .fab-capsule button{background:none;border:none;color:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;}
+  .fab-capsule button svg{width:19px;height:19px;}
+  .fab-capsule .syncing svg{animation:spin .8s linear infinite;}
   .status-bar{background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-radius:var(--radius) var(--radius) 0 0;font-size:13px;font-weight:600;}
   .flight-summary{background:var(--card);display:flex;align-items:center;padding:12px 14px;border-bottom:1px solid var(--border);font-size:13px;gap:18px;flex-wrap:wrap;}
   .flight-summary .fnum{font-size:15px;font-weight:700;}
@@ -8511,6 +8587,34 @@ if (window.matchMedia) {
   .search-block input,.search-block select{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:5px;font-size:13.5px;background:var(--card);color:var(--value);}
   .search-row{display:flex;gap:10px;background:var(--card);padding:12px 14px;border-bottom:1px solid var(--border);}
   .search-row .search-block{flex:1;border-bottom:none;padding:0;background:none;}
+  /* Send to SimBrief: grouped cards in the Overview style. */
+  .sb-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:0 16px;align-items:start;}
+  .sb-row select{flex:1 1 auto;min-width:0;border:none;background:none;text-align:right;text-align-last:right;font:inherit;font-weight:400;color:var(--blue);padding:10px 0;outline:none;-webkit-appearance:none;appearance:none;cursor:pointer;}
+  .sb-col{display:flex;flex-direction:column;gap:16px;min-width:0;}
+  #release-view .sb-card{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
+  #release-view .panel-card-hdr{min-height:22px;padding:12px 18px 10px;font-size:18px;border-bottom:none;}
+  .sb-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:0 18px;border-top:1px solid var(--border);font-size:16px;font-weight:500;color:var(--value);cursor:text;}
+  .sb-row > span:first-child{flex:0 0 auto;display:flex;flex-direction:column;}
+  .sb-row small{font-size:13px;font-weight:400;color:var(--label);}
+  .sb-row input{flex:1 1 auto;min-width:0;border:none;background:none;text-align:right;font:inherit;font-weight:400;color:var(--value);padding:10px 0;outline:none;-webkit-appearance:none;appearance:none;}
+  .sb-row input[type=date],.sb-row input[type=time]{display:flex;justify-content:flex-end;}
+  .sb-row input::-webkit-date-and-time-value{text-align:right;}
+  .sb-static{cursor:default;}
+  .sb-val{font-weight:400;text-align:right;min-width:0;overflow-wrap:anywhere;}
+  .sb-route{border-top:1px solid var(--border);padding:10px 18px;}
+  .sb-route textarea{width:100%;box-sizing:border-box;border:none;background:none;resize:none;font:inherit;font-size:16px;line-height:1.4;color:var(--value);outline:none;text-transform:uppercase;}
+  #release-view .sb-link{width:auto;min-height:0;background:none;border:none;padding:0;margin:0;color:var(--blue);font:inherit;font-size:16px;font-weight:500;line-height:22px;cursor:pointer;}
+  .sb-msg{font-size:14px;color:var(--label);padding:0 18px;}
+  .sb-msg:not(:empty){padding:8px 18px;}
+  .sb-applied{font-size:14px;font-weight:500;color:var(--label);}
+  .sb-actions{padding:16px 16px 24px;display:grid;grid-template-columns:1fr;gap:12px;}
+  .sb-actions .sb-msg:empty{display:none;}
+  .sb-actions .sb-msg{grid-column:1/-1;order:3;padding:0 4px;text-align:center;}
+  .sb-primary{width:100%;border:none;border-radius:999px;padding:12px;font:inherit;font-size:16px;font-weight:600;cursor:pointer;}
+  .sb-primary{background:var(--blue);color:#fff;}
+  .sb-primary:disabled{opacity:.5;}
+  @media (max-width:1000px){ .sb-grid{grid-template-columns:1fr 1fr;} .sb-grid > .sb-col:last-child{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;} }
+  @media (max-width:760px){ .sb-grid,.sb-actions,.sb-grid > .sb-col:last-child{grid-template-columns:1fr;} }
   .tabs{display:flex;gap:8px;padding:0 14px;border-bottom:1px solid var(--border);margin-bottom:10px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
   .tab-btn.active{color:var(--blue-dark);border-bottom-color:var(--blue);}
@@ -8858,9 +8962,13 @@ if (window.matchMedia) {
     </div>
   </div>
 </div>
-<button class="settings-fab" title="Settings" onclick="showView('settings')">
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1 1.55V21a2 2 0 11-4 0v-.09A1.7 1.7 0 009 19.4a1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.7 1.7 0 004.6 15a1.7 1.7 0 00-1.55-1H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 9a1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06A1.7 1.7 0 009 4.6a1.7 1.7 0 001-1.55V3a2 2 0 114 0v.09a1.7 1.7 0 001 1.55 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06A1.7 1.7 0 0019.4 9a1.7 1.7 0 001.55 1H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.55 1z"/></svg>
-</button>
+<div class="settings-fab fab-capsule">
+  <button type="button" title="More" onclick="navTab('more')"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+  <button type="button" id="sync-btn" title="Reload" onclick="LEG_ID &amp;&amp; document.getElementById('overview-view').classList.contains('active') ? syncOverview() : location.reload()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button>
+  <button type="button" title="Settings" onclick="showView('settings')">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.87l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.7 1.7 0 00-1.87-.34 1.7 1.7 0 00-1 1.55V21a2 2 0 11-4 0v-.09A1.7 1.7 0 009 19.4a1.7 1.7 0 00-1.87.34l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.7 1.7 0 004.6 15a1.7 1.7 0 00-1.55-1H3a2 2 0 110-4h.09A1.7 1.7 0 004.6 9a1.7 1.7 0 00-.34-1.87l-.06-.06a2 2 0 112.83-2.83l.06.06A1.7 1.7 0 009 4.6a1.7 1.7 0 001-1.55V3a2 2 0 114 0v.09a1.7 1.7 0 001 1.55 1.7 1.7 0 001.87-.34l.06-.06a2 2 0 112.83 2.83l-.06.06A1.7 1.7 0 0019.4 9a1.7 1.7 0 001.55 1H21a2 2 0 110 4h-.09a1.7 1.7 0 00-1.55 1z"/></svg>
+  </button>
+</div>
 <div class="app-shell">
   <!-- Sits between the header and the tab bar exactly like the loading
        overlay, so both stay visible and usable — the pilot has to be able
@@ -8880,9 +8988,6 @@ if (window.matchMedia) {
       <div class="topbar">
         <a class="back-link" href="/" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></a>
         <div class="topbar-actions">
-          <button class="icon-btn" id="sync-btn" title="Reload and sync" onclick="syncOverview()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-          </button>
         </div>
         <div class="topbar-title">
           <h1 style="color:var(--value);">SEQ $seq</h1>
@@ -8910,28 +9015,32 @@ if (window.matchMedia) {
           </div>
           <div class="panel-card" id="ov-docs-card">
             <div class="panel-card-hdr pf-hdr">
-              <span>Preflight Docs</span>
+              <span>Preflight docs</span>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="showView('saveddocs')">
               <div style="display:flex;align-items:center;gap:10px;">
                 <svg class="lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><path d="M12 11v6"/><path d="M9 14l3 3 3-3"/></svg>
-                <div class="code">Saved Docs</div>
+                <div class="code">Saved docs</div>
               </div>
               <div class="actions"><span class="val" id="ov-saved-count" style="color:var(--label);font-size:13px;">$saved_docs_count</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="openOvAllCommands()">
               <div style="display:flex;align-items:center;gap:10px;">
                 <svg class="lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><circle cx="10.5" cy="14.5" r="2.5"/><path d="M12.3 16.3L14 18"/></svg>
-                <div class="code">All Commands</div>
+                <div class="code">All commands</div>
               </div>
               <div class="actions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
             </div>
+            <div class="doc-row ov-fav-row" style="cursor:pointer;" onclick="openOvAllCommands()">
+              <div class="code">Favorite groups</div>
+              <div class="actions"><span class="ov-more-dots" aria-label="Favorite groups">&bull;&bull;&bull;</span></div>
+            </div>
           </div>
           <div class="panel-card">
-            <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory Off Time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
+            <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory off time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
             <div class="mot-scorecard"><div><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
           </div>
-          <div class="panel-card">
+          <div class="panel-card" id="ov-ext-card">
             <div class="panel-card-hdr">External Apps</div>
             <div class="doc-row" style="cursor:pointer;" onclick="showView('release')">
               <div><div class="code">SimBrief</div><div class="desc">Send to Dispatch</div></div>
@@ -8954,7 +9063,7 @@ if (window.matchMedia) {
         <div class="split-right">
           <div class="stat-row" id="stat-timediff">
             <button class="stat-hdr" onclick="toggleStatRow('timediff')">
-              <span>Time Difference</span><span class="val">$tz_diff <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+              <span>Time difference</span><span class="val">$tz_diff <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
             </button>
             <div class="stat-body">
               <div class="stat-detail-row"><span class="lbl">$origin Local &middot; Departure</span><span class="val" id="td-orig-local">$sched_out</span></div>
@@ -9221,72 +9330,58 @@ if (window.matchMedia) {
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
-          <h1>Flight $flight_designator</h1>
-          <p>Send to SimBrief</p>
+          <h1>Send to SimBrief</h1>
         </div>
       </div>
-      <div class="status-bar"><span>SEQ $seq</span><span>$date</span></div>
-      <p class="placeholder-note">SimBrief username and AeroAPI key are set once under <a href="#" onclick="showView('settings');return false;" style="color:var(--blue-dark);font-weight:600;">Settings</a> and apply to every flight.</p>
-
-      <button class="section-bar" id="aero-bar" onclick="toggleSection('aero')">
-        Route &amp; Gate Suggestions (FlightAware)
-        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-      </button>
-      <div id="aero-body">
-        <div style="padding:14px;background:var(--card);">
-          <button id="aero-btn" onclick="fetchAeroSuggestions()" style="margin:0;width:100%;background:var(--blue);color:#fff;border:none;padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;">Get Suggestions</button>
-          <div id="aero-msg" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
-          <div id="aero-results" style="display:none;margin-top:10px;">
-            <div class="info-row"><span class="lbl">Suggested Route</span><span class="val" id="aero-route-val">—</span></div>
-            <button onclick="applyAeroRoute()" style="margin:8px 0 0;width:100%;background:var(--blue);color:#fff;border:none;padding:9px;border-radius:5px;font-size:13px;font-weight:600;cursor:pointer;">Use This Route</button>
-            <div class="info-row" style="margin-top:10px;"><span class="lbl">Suggested Gate — Origin</span><span class="val" id="aero-gate-orig">—</span></div>
-            <div class="info-row"><span class="lbl">Suggested Gate — Destination</span><span class="val" id="aero-gate-dest">—</span></div>
-            <div id="aero-applied" style="margin:8px 0 0;font-size:13px;font-weight:600;color:var(--blue-dark);"></div>
-            <p class="placeholder-note" id="aero-basis" style="margin-top:8px;"></p>
+      <div class="sb-grid">
+        <div class="sb-col">
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Flight</div>
+            <label class="sb-row"><span>Airline</span><input id="sbgen-airline" type="text" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Flight number</span><input id="sbgen-fltnum" type="text" inputmode="numeric"></label>
+            <label class="sb-row"><span>Origin</span><input id="sbgen-orig" type="text" placeholder="ZZZZ" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Destination</span><input id="sbgen-dest" type="text" placeholder="ZZZZ" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Date</span><input id="sbgen-date" type="date"></label>
+            <label class="sb-row"><span>Departure (L)</span><input id="sbgen-time" type="time"></label>
+          </div>
+        </div>
+        <div class="sb-col">
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Aircraft</div>
+            <label class="sb-row"><span>Type<small id="sbgen-type-hint"></small></span><input id="sbgen-type" type="text" placeholder="B738" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Tail number</span><input id="sbgen-reg" type="text" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Passengers</span><input id="sbgen-pax" type="text" inputmode="numeric" value="$booked_pax"></label>
+          </div>
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Planning</div>
+            <label class="sb-row"><span>Alternate</span><input id="sbgen-altn" type="text" placeholder="Auto" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Cruise level</span><input id="sbgen-fl" type="text" placeholder="Auto" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Cost index</span><input id="sbgen-ci" type="text" placeholder="Auto" autocapitalize="characters"></label>
+          </div>
+        </div>
+        <div class="sb-col">
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr"><span>Route</span><button id="aero-btn" class="sb-link" onclick="fetchAeroSuggestions()">FlightAware</button></div>
+            <div class="sb-route"><textarea id="sbgen-route" rows="3" autocapitalize="characters" spellcheck="false"></textarea></div>
+            <div id="aero-msg" class="sb-msg"></div>
+            <div id="aero-results" style="display:none;">
+              <div class="sb-row sb-static"><span>Suggested</span><span class="sb-val" id="aero-route-val">—</span></div>
+              <div class="sb-row sb-static"><span>Gates</span><span class="sb-val"><span id="aero-gate-orig">—</span> / <span id="aero-gate-dest">—</span></span></div>
+              <div class="sb-row sb-static"><span id="aero-applied" class="sb-applied"></span><button class="sb-link" onclick="applyAeroRoute()">Use route</button></div>
+              <div id="aero-basis" class="sb-msg"></div>
+            </div>
+          </div>
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Release</div>
+            <label class="sb-row"><span>Release format</span><select id="sb-ofp-format" onchange="saveSbReleaseFormat()">$sb_ofp_format_options</select></label>
+            <label class="sb-row"><span>Performance</span><select id="sb-report-type" onchange="saveSbReleaseFormat()">$sb_report_type_options</select></label>
           </div>
         </div>
       </div>
-
-      <button class="section-bar" id="sbgen-bar" onclick="toggleSection('sbgen')">
-        Generate Flight Plan (SimBrief)
-        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-      </button>
-      <div id="sbgen-body">
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-orig">Origin (ICAO)</label><input id="sbgen-orig" type="text" placeholder="ZZZZ"></div>
-          <div class="search-block"><label for="sbgen-dest">Destination (ICAO)</label><input id="sbgen-dest" type="text" placeholder="ZZZZ"></div>
-        </div>
-        <div class="search-block">
-          <label for="sbgen-type">Aircraft Type — ICAO code (B738) or your saved airframe's Internal ID (123456_1582090020)</label>
-          <input id="sbgen-type" type="text" placeholder="B738 or 123456_1582090020">
-          <div id="sbgen-type-hint" style="margin-top:4px;font-size:12px;color:var(--label);"></div>
-        </div>
-        <div class="search-block">
-          <label for="sbgen-route">Route (optional — blank uses SimBrief's last-used route for this city pair)</label>
-          <input id="sbgen-route" type="text" placeholder="optional">
-        </div>
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-airline">Airline (ICAO)</label><input id="sbgen-airline" type="text"></div>
-          <div class="search-block"><label for="sbgen-fltnum">Flight Number</label><input id="sbgen-fltnum" type="text"></div>
-        </div>
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-date">Date</label><input id="sbgen-date" type="date"></div>
-          <div class="search-block"><label for="sbgen-time">Dep Time, local</label><input id="sbgen-time" type="time"></div>
-        </div>
-        <div class="search-block">
-          <label for="sbgen-reg">Tail Number (optional)</label>
-          <input id="sbgen-reg" type="text" placeholder="optional">
-        </div>
-        <p class="placeholder-note">Everything else — fuel, alternates, crew, output options — is set on SimBrief's own dispatch page after you tap below.</p>
-        <div style="padding:14px;background:var(--card);">
-          <button id="sbgen-btn" onclick="submitSimbriefGen()" style="margin:0;width:100%;background:var(--blue);color:#fff;border:none;padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;">Open in SimBrief Dispatch</button>
-          <div id="sbgen-msg" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
-        </div>
+      <div class="sb-actions">
+        <button id="sbgen-btn" class="sb-primary" onclick="submitSimbriefGen()">Open in SimBrief Dispatch</button>
+        <div id="sbgen-msg" class="sb-msg"></div>
       </div>
-      <div style="padding:14px;">
-        <button class="docs-btn" type="button" onclick="showView('confirm')">Takeoff performance &amp; release</button>
-      </div>
-
     </section>
     <section id="settings-view" class="view ui-page">
       <div class="topbar">
@@ -9419,7 +9514,7 @@ if (window.matchMedia) {
     </section>
     <section id="more-view" class="view ui-page">
       <div class="topbar">
-        <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button class="back-link" onclick="backFromMore()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>More</h1></div>
       </div>
       <div class="panel-card">
@@ -9552,6 +9647,7 @@ const LEG_SCHED_OUT = "$sched_out";
 const LEG_EST_OUT = "$est_out";
 const LEG_FLEET_TYPE = "$fleet_lookup_code";
 const LEG_FLEET_TYPE_ICAO = "$fleet_type_icao";
+const LEG_BOOKED_PAX = "$booked_pax";
 const LEG_EQUIPMENT_TYPE = "$equipment_type";
 const LEG_ORIGIN_ICAO = "$origin_icao";
 const LEG_DESTINATION_ICAO = "$destination_icao";
@@ -9573,6 +9669,22 @@ const LEG_PENDING_DATE_SLIP = $pending_date_slip_json;
 // is always a dead-end detour, never itself a jumping-off point to a
 // third view.
 let _preSettingsView = 'overview';
+// iPad landscape: External Apps starts just below the tab bar, so the
+// first screen ends with Mandatory off time as on mobileCCI.
+function placeExtApps(){
+  const c = document.getElementById('ov-ext-card');
+  if(!c) return;
+  c.style.marginTop = '';
+  if(!c.offsetParent || !matchMedia('(orientation: landscape) and (min-width: 900px)').matches) return;
+  const main = document.querySelector('.main');
+  const tab = document.querySelector('.tabbar');
+  const fold = tab ? tab.getBoundingClientRect().top : window.innerHeight;
+  const top = c.getBoundingClientRect().top;
+  const gap = fold + 8 - top - (main ? main.scrollTop : 0);
+  if(gap > 0) c.style.marginTop = gap + 'px';
+}
+window.addEventListener('resize', placeExtApps);
+window.addEventListener('load', placeExtApps);
 function showView(view){
   if(!document.getElementById(view + '-view')) view = LEG_ID ? 'overview' : 'pairing';
   const sectionHeading = document.getElementById(view + '-view').querySelector('.topbar h1');
@@ -9603,6 +9715,7 @@ function showView(view){
   document.getElementById('more-view').classList.toggle('active', view==='more');
   document.getElementById('fleet-view').classList.toggle('active', view==='fleet');
   document.getElementById('station-clocks-view').classList.toggle('active', view==='station-clocks');
+  if(view === 'overview') requestAnimationFrame(placeExtApps);
   document.getElementById('aircraft-view').classList.toggle('active', view==='aircraft');
   document.getElementById('decs-view').classList.toggle('active', view==='decs');
   document.getElementById('tab-overview').classList.toggle('active', view==='overview');
@@ -9614,7 +9727,7 @@ function showView(view){
   // dedicated Release icon, but does put settings at top right, not
   // under More).
   document.getElementById('tab-more').classList.toggle('active', view==='release' || view==='confirm' || view==='more' || view==='fleet' || view==='aircraft' || view==='station-clocks');
-  window.scrollTo(0,0);
+  (document.querySelector('.main') || window).scrollTo(0,0);
   if(view === 'release') initReleaseView();
   if(view === 'confirm') initConfirmView();
   if(view === 'decs') loadDecsPacket();
@@ -9656,11 +9769,18 @@ function navTab(view){
   // tab works with no leg loaded instead of bouncing to Home like the
   // genuinely leg-scoped tabs do.
   if(view === 'doclocker'){ if(!LEG_ID){ window.location.href = '/docs'; return; } showView(view); return; }
+  // More (Station Clocks, Fleet) is not scoped to a leg either.
+  if(view === 'more'){ _moreVisited = true; showView(view); return; }
   if(!LEG_ID){ window.location.href = '/'; return; }
   showView(view);
 }
-function backFromStationClocks(){
+let _moreVisited = (new URLSearchParams(location.search).get("view") || "$default_view") === "more";
+function backFromMore(){
   if(!LEG_ID){ window.location.href = '/'; return; }
+  showView('overview');
+}
+function backFromStationClocks(){
+  if(!LEG_ID && !_moreVisited){ window.location.href = '/'; return; }
   showView('more');
 }
 function backFromFleet(){
@@ -9671,7 +9791,7 @@ function backFromFleet(){
     loadFleetDirectory();
     return;
   }
-  if(!LEG_ID){ window.location.href = '/'; return; }
+  if(!LEG_ID && !_moreVisited){ window.location.href = '/'; return; }
   showView('more');
 }
 // Settings' own back chevron — go to whichever view was actually active
@@ -9940,9 +10060,17 @@ function saveAeroApiKey(value){
     .then(()=>{ document.getElementById('settings-msg').textContent = 'Saved.'; })
     .catch(()=>{ document.getElementById('settings-msg').textContent = 'Could not save — try again.'; });
 }
+function saveSbReleaseFormat(){
+  document.getElementById('ofp-format-select').value = document.getElementById('sb-ofp-format').value;
+  document.getElementById('report-type-select').value = document.getElementById('sb-report-type').value;
+  saveReleaseFormat();
+}
 async function saveReleaseFormat(){
   const fmt = document.getElementById('ofp-format-select').value;
   const rpt = document.getElementById('report-type-select').value;
+  const sbF = document.getElementById('sb-ofp-format'), sbR = document.getElementById('sb-report-type');
+  if(sbF) sbF.value = fmt;
+  if(sbR) sbR.value = rpt;
   try {
     const r = await fetch('/settings/release-format', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -10385,12 +10513,13 @@ async function prefillSimbriefGen(){
   // the raw PBS code alongside the decoded type when they actually
   // differ, so that's visible before sending.
   document.getElementById('sbgen-type-hint').textContent =
-    (LEG_FLEET_TYPE && LEG_FLEET_TYPE_ICAO && LEG_FLEET_TYPE !== LEG_FLEET_TYPE_ICAO) ? 'PBS code: ' + LEG_FLEET_TYPE : '';
+    (LEG_FLEET_TYPE && LEG_FLEET_TYPE_ICAO && LEG_FLEET_TYPE !== LEG_FLEET_TYPE_ICAO) ? 'PBS ' + LEG_FLEET_TYPE : '';
   document.getElementById('sbgen-fltnum').value = LEG_FLIGHT_NUMBER || '';
   document.getElementById('sbgen-date').value = LEG_DEP_DATE ? mmddyyToISO(LEG_DEP_DATE) : todayZuluISO();
   const dispatchClock = value => /^[0-9]{4}$/.test(value || '') ? value.slice(0, 2) + ':' + value.slice(2) : value;
   document.getElementById('sbgen-time').value = dispatchClock(LEG_EST_OUT || LEG_SCHED_OUT || '');
   document.getElementById('sbgen-reg').value = LEG_TAIL_NUMBER || '';
+  document.getElementById('sbgen-pax').value = (LEG_ID && localStorage.getItem('fos_pax_' + LEG_ID)) || LEG_BOOKED_PAX || '';
   const route = document.getElementById('sbgen-route');
   if(!route.value) route.value = LEG_ROUTE || '';
 
@@ -11206,12 +11335,12 @@ window.addEventListener('resize', () => {
 // The overlay is positioned from the header's measured bottom edge, and a
 // sticky header's bottom edge moves while the browser chrome collapses on
 // scroll. Without this it keeps a stale top and creeps over the header.
-window.addEventListener('scroll', () => {
+document.addEventListener('scroll', () => {
   const overlay = document.getElementById('load-overlay');
   if(overlay && !overlay.hidden) _positionLoadOverlay();
   const lock = document.getElementById('doc-lock');
   if(lock && !lock.hidden) _positionDocLock();
-}, {passive: true});
+}, {passive: true, capture: true});
 
 let toastTimer;
 function showToast(msg){
@@ -11433,6 +11562,8 @@ function bindPdfPinch(container){
   }, {passive:false, capture:true});
 }
 
+function _pageScroller(){ return document.querySelector('.main') || window; }
+
 function _teardownPdfObserver(){
   if(_pdfObserver){ _pdfObserver.disconnect(); _pdfObserver = null; }
 }
@@ -11565,8 +11696,8 @@ async function renderPdfInline(bytes, fitPage = false){
       let after = anchor.slot.getBoundingClientRect();
       if(focal){
         container.scrollLeft += after.left + fractionX * after.width - focal.nextX;
-        window.scrollBy(0, after.top + fractionY * after.height - focal.nextY);
-      } else window.scrollBy(0, after.top - before.top);
+        _pageScroller().scrollBy(0, after.top + fractionY * after.height - focal.nextY);
+      } else _pageScroller().scrollBy(0, after.top - before.top);
     }
     if(!preview) slots.filter(nearby).forEach(fill);
   };
@@ -12735,27 +12866,6 @@ function renderTripNavigator(body, seqData, position){
     button.append(text, arrow);
     button.onclick = () => jump(day); nav.appendChild(button);
   });
-  const flightRow = document.createElement('div'); flightRow.className = 'trip-flight-picker';
-  const flightLabel = document.createElement('label'); flightLabel.htmlFor = 'trip-flight-choice';
-  flightLabel.textContent = 'Flight';
-  const select = document.createElement('select');
-  select.id = 'trip-flight-choice';
-  select.setAttribute('aria-label', 'Open a flight in this trip');
-  const placeholder = document.createElement('option');
-  placeholder.textContent = 'Choose a flight…'; placeholder.value = '';
-  select.appendChild(placeholder);
-  days.forEach(day => (day.legs || []).forEach((leg, i) => {
-    const option = document.createElement('option');
-    option.value = day.duty_day + ':' + i;
-    option.textContent = 'Day ' + _dayCalendarNumber(day) + ' · Leg ' + (i+1) + ' · ' + leg.flight_number + ' ' + leg.origin + ' → ' + leg.destination;
-    select.appendChild(option);
-  }));
-  select.onchange = () => {
-    if(!select.value) return;
-    const parts = select.value.split(':').map(Number);
-    generatePairingLeg(seqData.seq, parts[0], parts[1], position);
-  };
-  flightRow.append(flightLabel, select);
   if(seqData.start_date){
     const calendar = document.createElement('div');
     let month = new Date(seqData.start_date + 'T12:00:00'); month.setDate(1);
@@ -12805,13 +12915,9 @@ function renderTripNavigator(body, seqData, position){
     const legend = document.createElement('p'); legend.className = 'trip-calendar-legend';
     legend.innerHTML = '<span><i></i> Duty</span><span><i class="rest-dot"></i> Rest</span>';
     calendarCard.appendChild(legend);
-  } else {
-    const note = document.createElement('p'); note.className = 'trip-calendar-note';
-    note.textContent = 'Choose a start date to see this trip on the calendar.';
-    calendarCard.appendChild(note);
   }
   calendarCard.appendChild(status);
-  panel.append(calendarCard, flightRow, nav);
+  panel.append(calendarCard, nav);
   body.appendChild(panel);
 }
 function openLegActions(row, seqData, day, i, leg){
@@ -12864,16 +12970,6 @@ function renderPairing(seqData){
     summary.prepend(dot);
   }
   body.appendChild(summary);
-  const editTools=document.createElement('div');editTools.className='trip-editor-toolbar';
-  const upcoming=dutyDays.flatMap(day=>(day.legs||[]).map((leg,i)=>({day,leg,i}))).find(item=>!item.leg.edit_locked);
-  const lockedCount=dutyDays.reduce((n,day)=>n+(day.legs||[]).filter(leg=>leg.logged).length,0);
-  const retained=document.createElement('span');retained.textContent=lockedCount+' recorded flight'+(lockedCount===1?'':'s')+' retained';editTools.appendChild(retained);
-  if(upcoming){
-    const edit=document.createElement('button');edit.type='button';edit.textContent='Edit upcoming flight';edit.onclick=()=>toggleLegEditForm(null,seqData.seq,upcoming.day.duty_day,upcoming.i,upcoming.leg);
-    const replan=document.createElement('button');replan.type='button';replan.textContent='Replan remaining pairing';replan.onclick=()=>{openRecovery(seqData,upcoming.day,upcoming.i,upcoming.leg);_recKind='reassigned';renderRecovery();};
-    editTools.append(edit,replan);
-  }
-  body.appendChild(editTools);
   const workspace = document.createElement('div'); workspace.className = 'trip-workspace';
   const sidebar = document.createElement('aside'); sidebar.className = 'trip-sidebar';
   const content = document.createElement('div'); content.className = 'trip-content';
@@ -12939,10 +13035,6 @@ function renderPairing(seqData){
   cacheMsg.style.cssText = 'margin-top:8px;font-size:12.5px;color:var(--label);';
   cacheBtn.onclick = () => cacheAllPairingLegs(seqData, position, cacheMsg);
   cacheWrap.appendChild(cacheBtn);
-  const prepareNote = document.createElement('p');
-  prepareNote.className = 'trip-action-note';
-  prepareNote.textContent = 'Prepare upcoming flights.';
-  cacheWrap.appendChild(prepareNote);
   cacheWrap.appendChild(cacheMsg);
   content.appendChild(cacheWrap);
 
@@ -14617,8 +14709,8 @@ function openRecovery(seqData, day, legIndex, leg, authorizedAt){
 function closeRecovery(){
   if(recoveryAccepting) return;
   invalidateRecovery();
+  showView('pairing');
   if(_recSeq) myTripShowDetail(_recSeq.seq, true);
-  else showView('pairing');
 }
 
 function _recLeg(){
@@ -15955,7 +16047,7 @@ async function submitSimbriefGen(){
   const type = document.getElementById('sbgen-type').value.trim().toUpperCase();
   const orig = document.getElementById('sbgen-orig').value.trim().toUpperCase();
   const dest = document.getElementById('sbgen-dest').value.trim().toUpperCase();
-  const route = document.getElementById('sbgen-route').value.trim();
+  const route = document.getElementById('sbgen-route').value.replace(/\s+/g, ' ').trim().toUpperCase();
   const airline = document.getElementById('sbgen-airline').value.trim().toUpperCase();
   const fltnum = document.getElementById('sbgen-fltnum').value.trim();
   const isoDate = document.getElementById('sbgen-date').value;
@@ -15993,6 +16085,12 @@ async function submitSimbriefGen(){
   const set = (k, v) => { if(v) params.set(k, v); };
   set('orig', orig); set('dest', dest); set('type', type); set('route', route);
   set('airline', airline); set('fltnum', fltnum); set('date', date); set('reg', reg);
+  const pax = document.getElementById('sbgen-pax').value.replace(/[^0-9]/g, '');
+  if(pax && LEG_ID) localStorage.setItem('fos_pax_' + LEG_ID, pax);
+  set('pax', pax);
+  set('altn', document.getElementById('sbgen-altn').value.trim().toUpperCase());
+  set('fl', document.getElementById('sbgen-fl').value.trim().toUpperCase());
+  set('civalue', document.getElementById('sbgen-ci').value.trim().toUpperCase());
   if(depH && depM){ set('deph', depH); set('depm', depM); }
   const url = 'https://dispatch.simbrief.com/options/custom?' + params.toString();
 
