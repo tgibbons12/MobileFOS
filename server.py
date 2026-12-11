@@ -345,10 +345,9 @@ def _station_time_html(pairing_sched, current_sched, est):
     late = bool(minutes_late and minutes_late > 0)
     css_class = "est-time late" if late else "est-time"
     html_out = f'<span class="{css_class}">{html.escape(_clock_12h(shown))}</span>'
-    # Keep the scheduled line visible even when the flight is on time.
-    if scheduled:
-        superseded = " superseded" if shown != scheduled else ""
-        html_out += f'<span class="sched-time{superseded}">{html.escape(_clock_12h(scheduled))}</span>'
+    # The struck-through schedule appears only when the time has moved.
+    if scheduled and shown != scheduled:
+        html_out += f'<span class="sched-time superseded">{html.escape(_clock_12h(scheduled))}</span>'
     return html_out
 
 
@@ -441,11 +440,12 @@ def _fmt_display_date(mmddyy):
     mmddyy = (mmddyy or "").strip()
     if not mmddyy:
         return ""
-    try:
-        dt = datetime.strptime(mmddyy, "%m/%d/%y")
-    except ValueError:
-        return mmddyy
-    return dt.strftime("%b %d").upper()
+    for fmt in ("%m/%d/%y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(mmddyy, fmt).strftime("%b %d").upper()
+        except ValueError:
+            pass
+    return mmddyy
 
 
 def _fmt_duration_hm(hhmm):
@@ -7488,7 +7488,7 @@ if (window.matchMedia) {
   html{overflow:hidden;}
   body{overflow-y:auto;box-sizing:border-box;-webkit-overflow-scrolling:touch;}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px 24px calc(88px + env(safe-area-inset-bottom));color:var(--value);padding-left:calc(24px + env(safe-area-inset-left));padding-right:calc(24px + env(safe-area-inset-right));}
-  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
+  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:none;padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
   .navtab{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;border:none;color:var(--label);cursor:pointer;padding:4px 2px;position:relative;margin:0;}
   .navtab svg{width:26px;height:26px;stroke-width:2.3;}
   .navtab span{font-size:10px;font-weight:600;}
@@ -8294,7 +8294,7 @@ if (window.matchMedia) {
   html,body{overflow:hidden;}
   .app-shell{height:100vh;height:100dvh;min-height:0;}
   .main{min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
-  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
+  .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:none;padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
   .navtab{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;border:none;color:var(--label);cursor:pointer;padding:4px 2px;position:relative;}
   .navtab svg{width:26px;height:26px;stroke-width:2.3;}
   .navtab span{font-size:10px;font-weight:600;}
@@ -8315,7 +8315,7 @@ if (window.matchMedia) {
   .flight-card-dur .dur-chevron{width:11px;height:11px;color:var(--inactive);flex:0 0 auto;}
   .pill-strip{display:flex;gap:8px;overflow-x:auto;padding:8px 0 12px;scrollbar-width:none;}
   .pill-strip::-webkit-scrollbar{display:none;}
-  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:15px;font-weight:400;padding:4px 11px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
+  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:13px;font-weight:400;padding:3px 9px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
   .leg-pill.selected{background:var(--blue);color:#fff;font-weight:500;}
   .split{display:flex;gap:0;align-items:flex-start;}
   .split-left{flex:0 0 auto;width:340px;display:flex;flex-direction:column;gap:20px;min-width:0;}

@@ -47,10 +47,10 @@ class MobileCciReferenceFormattingTests(unittest.TestCase):
         self.assertIn('>5:00 PM<', rendered)
         self.assertNotIn('>2:26 PM<', rendered)
 
-    def test_scheduled_label_stays_visible_on_time_and_without_pairing(self):
+    def test_scheduled_label_hidden_on_time_and_shown_without_pairing(self):
         rendered = server._station_time_html("", "16:28", "")
-        self.assertIn('class="sched-time">4:28 PM<', rendered)
-        self.assertNotIn('superseded', rendered)
+        self.assertIn('>4:28 PM<', rendered)
+        self.assertNotIn('sched-time', rendered)
         fallback = server._station_time_html("14:26", "", "17:00")
         self.assertIn('class="sched-time superseded">2:26 PM<', fallback)
 
@@ -71,7 +71,7 @@ class MobileCciReferenceFormattingTests(unittest.TestCase):
         self.assertEqual(server._airport_iata("ONT"), "ONT")
 
     def test_reference_font_weights_and_mot_layout_are_in_template(self):
-        self.assertIn(".leg-pill{flex:0 0 auto;font-family:inherit;font-size:15px;font-weight:400", server.FOS_TEMPLATE)
+        self.assertIn(".leg-pill{flex:0 0 auto;font-family:inherit;font-size:13px;font-weight:400", server.FOS_TEMPLATE)
         self.assertIn(".leg-pill.selected{background:var(--blue);color:#fff;font-weight:500", server.FOS_TEMPLATE)
         self.assertIn('<span>Mandatory off time</span><span class="mot-time"', server.FOS_TEMPLATE)
         self.assertIn(".mot-scorecard .desc{font-size:15px;color:var(--value);}", server.FOS_TEMPLATE)
