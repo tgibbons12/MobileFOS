@@ -8310,7 +8310,7 @@ if (window.matchMedia) {
   .flight-card .est-time.late{color:var(--red);}
   .flight-card .sched-time{display:block;font-size:15px;color:var(--value);opacity:.72;}
   .flight-card .sched-time.superseded{text-decoration:line-through;}
-  .flight-card .station-gate{font-size:17px;font-weight:700;color:var(--blue);margin-top:4px;}
+  .flight-card .station-gate{font-size:17px;font-weight:700;color:var(--blue);margin-top:auto;padding-top:4px;}
   .flight-card-dur{flex:0 0 auto;align-self:center;display:flex;align-items:center;gap:4px;font-size:15px;font-weight:500;color:var(--value);opacity:.8;white-space:nowrap;padding:0 8px;}
   .flight-card-dur .dur-chevron{width:11px;height:11px;color:var(--inactive);flex:0 0 auto;}
   .pill-strip{display:flex;gap:8px;overflow-x:auto;padding:8px 0 12px;scrollbar-width:none;}
