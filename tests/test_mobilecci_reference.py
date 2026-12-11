@@ -71,10 +71,10 @@ class MobileCciReferenceFormattingTests(unittest.TestCase):
         self.assertEqual(server._airport_iata("ONT"), "ONT")
 
     def test_reference_font_weights_and_mot_layout_are_in_template(self):
-        self.assertIn(".leg-pill{flex:0 0 auto;font-family:inherit;font-size:14px;font-weight:400", server.FOS_TEMPLATE)
+        self.assertIn(".leg-pill{flex:0 0 auto;font-family:inherit;font-size:16px;font-weight:400", server.FOS_TEMPLATE)
         self.assertIn(".leg-pill.selected{background:var(--blue);color:#fff;font-weight:500", server.FOS_TEMPLATE)
-        self.assertIn('<span>Mandatory Off Time</span><span class="mot-time"', server.FOS_TEMPLATE)
-        self.assertIn(".mot-scorecard .desc{font-size:13px;color:var(--value);}", server.FOS_TEMPLATE)
+        self.assertIn('<span>Mandatory off time</span><span class="mot-time"', server.FOS_TEMPLATE)
+        self.assertIn(".mot-scorecard .desc{font-size:15px;color:var(--value);}", server.FOS_TEMPLATE)
 
 
 if __name__ == "__main__":

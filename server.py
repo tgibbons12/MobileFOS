@@ -449,10 +449,10 @@ def _fmt_display_date(mmddyy):
 
 
 def _fmt_duration_hm(hhmm):
-    """"02:27" -> "02h 27m". Blank/unparseable in, blank out."""
+    """"02:27" (or PBS "2.27") -> "02h 27m". Unparseable comes back as is."""
     hhmm = (hhmm or "").strip()
     try:
-        h, m = hhmm.split(":")
+        h, m = re.split(r"[:.]", hhmm)
         return f"{int(h):02d}h {int(m):02d}m"
     except ValueError:
         return hhmm
@@ -8299,14 +8299,14 @@ if (window.matchMedia) {
   .flight-card .station-code{font-size:27px;font-weight:800;}
   .flight-card .est-time{font-size:18px;font-weight:700;color:var(--green);}
   .flight-card .est-time.late{color:var(--red);}
-  .flight-card .sched-time{display:block;font-size:13px;color:var(--label);}
+  .flight-card .sched-time{display:block;font-size:15px;color:var(--value);opacity:.72;}
   .flight-card .sched-time.superseded{text-decoration:line-through;}
   .flight-card .station-gate{font-size:17px;font-weight:700;color:var(--blue);margin-top:4px;}
-  .flight-card-dur{flex:0 0 auto;align-self:center;display:flex;align-items:center;gap:4px;font-size:15px;font-weight:700;color:var(--label);white-space:nowrap;padding:0 8px;}
+  .flight-card-dur{flex:0 0 auto;align-self:center;display:flex;align-items:center;gap:4px;font-size:15px;font-weight:500;color:var(--value);opacity:.8;white-space:nowrap;padding:0 8px;}
   .flight-card-dur .dur-chevron{width:11px;height:11px;color:var(--inactive);flex:0 0 auto;}
   .pill-strip{display:flex;gap:8px;overflow-x:auto;padding:8px 0 12px;scrollbar-width:none;}
   .pill-strip::-webkit-scrollbar{display:none;}
-  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:14px;font-weight:400;padding:8px 17px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
+  .leg-pill{flex:0 0 auto;font-family:inherit;font-size:16px;font-weight:400;padding:8px 17px;border-radius:20px;border:none;background:transparent;color:var(--value);cursor:pointer;white-space:nowrap;}
   .leg-pill.selected{background:var(--blue);color:#fff;font-weight:500;}
   .split{display:flex;gap:0;align-items:flex-start;}
   .split-left{flex:0 0 auto;width:340px;display:flex;flex-direction:column;gap:20px;min-width:0;}
@@ -8382,9 +8382,18 @@ if (window.matchMedia) {
   .lead-icon{width:19px;height:19px;color:var(--label);flex:0 0 auto;}
   .mot-row{padding:14px 17px;display:flex;justify-content:space-between;align-items:center;}
   .mot-time{font-size:18px;font-weight:500;}
+  /* Overview cards as on the mobileCCI reference: soft shadow instead of an
+     outline, inset dividers, medium-weight rows under bold headers. */
+  #overview-view .panel-card,#overview-view .stat-row{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
+  #overview-view .panel-card-hdr{border-bottom:none;position:relative;}
+  #overview-view .panel-card-hdr::after{content:'';position:absolute;left:17px;right:17px;bottom:0;height:1px;background:var(--border);}
+  #overview-view .mot-scorecard{border-top:none;}
+  #ov-docs-card .doc-row .code{font-weight:500;}
+  #ov-docs-card .ov-fav-row .code{font-weight:700;}
+  .ov-more-dots{color:var(--blue);font-size:15px;letter-spacing:1px;}
   .mot-scorecard{padding:12px 17px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;color:var(--inactive);}
   .mot-scorecard .code{font-weight:700;font-size:15px;color:var(--value);}
-  .mot-scorecard .desc{font-size:13px;color:var(--value);}
+  .mot-scorecard .desc{font-size:15px;color:var(--value);}
   .mot-scorecard .back-link{color:var(--blue);font-weight:500;}
   .actual-time-form{max-width:660px;padding:20px 17px;}
   .actual-time-form label{display:block;font-size:12px;font-weight:600;color:var(--label);}
@@ -8930,25 +8939,29 @@ if (window.matchMedia) {
           </div>
           <div class="panel-card" id="ov-docs-card">
             <div class="panel-card-hdr pf-hdr">
-              <span>Preflight Docs</span>
+              <span>Preflight docs</span>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="showView('saveddocs')">
               <div style="display:flex;align-items:center;gap:10px;">
                 <svg class="lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><path d="M12 11v6"/><path d="M9 14l3 3 3-3"/></svg>
-                <div class="code">Saved Docs</div>
+                <div class="code">Saved docs</div>
               </div>
               <div class="actions"><span class="val" id="ov-saved-count" style="color:var(--label);font-size:13px;">$saved_docs_count</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="openOvAllCommands()">
               <div style="display:flex;align-items:center;gap:10px;">
                 <svg class="lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><circle cx="10.5" cy="14.5" r="2.5"/><path d="M12.3 16.3L14 18"/></svg>
-                <div class="code">All Commands</div>
+                <div class="code">All commands</div>
               </div>
               <div class="actions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
             </div>
+            <div class="doc-row ov-fav-row" style="cursor:pointer;" onclick="openOvAllCommands()">
+              <div class="code">Favorite groups</div>
+              <div class="actions"><span class="ov-more-dots" aria-label="Favorite groups">&bull;&bull;&bull;</span></div>
+            </div>
           </div>
           <div class="panel-card">
-            <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory Off Time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
+            <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory off time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
             <div class="mot-scorecard"><div><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
           </div>
           <div class="panel-card">
@@ -8974,7 +8987,7 @@ if (window.matchMedia) {
         <div class="split-right">
           <div class="stat-row" id="stat-timediff">
             <button class="stat-hdr" onclick="toggleStatRow('timediff')">
-              <span>Time Difference</span><span class="val">$tz_diff <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+              <span>Time difference</span><span class="val">$tz_diff <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
             </button>
             <div class="stat-body">
               <div class="stat-detail-row"><span class="lbl">$origin Local &middot; Departure</span><span class="val" id="td-orig-local">$sched_out</span></div>
