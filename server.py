@@ -265,6 +265,29 @@ def _fleet_type_icao(code):
     return _FLEET_TYPE_ICAO.get(code, code)
 
 
+# Seats per ICAO type, from the cabin configs MASTERLOG_FOS uses for the
+# release (F+C+W+Y), plus regional types it doesn't list.
+_TYPE_SEATS = {
+    "A319": 138, "A320": 170, "A20N": 186, "A321": 194, "A21N": 196,
+    "A339": 309, "B737": 126, "B738": 172, "B38M": 172, "B739": 179,
+    "B752": 170, "B753": 234, "B763": 248, "E170": 70, "E175": 76,
+    "E75L": 76, "E75S": 76, "E190": 100, "E195": 120, "DH8D": 76,
+    "CRJ9": 76, "CRJ7": 70, "E145": 50, "MD80": 140, "MD83": 140,
+}
+
+
+def _booked_pax(ctx):
+    """CCI's booked load for a leg: 70-98% of the type's seats, fixed per
+    flight number, date and city pair so it never changes between views."""
+    seats = _TYPE_SEATS.get(ctx.get("fleet_type_icao") or "")
+    if not seats:
+        return ""
+    key = "|".join(str(ctx.get(k) or "") for k in (
+        "flight_number", "dep_date", "origin", "destination"))
+    frac = 0.70 + (int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % 2801) / 10000
+    return str(min(seats, round(seats * frac)))
+
+
 _CABIN_ZONE_EJET_TYPES = {
     "E170", "E70L", "E70S", "E70W",
     "E175", "E75L", "E75S", "E75W", "E17X",
@@ -800,7 +823,7 @@ if (window.matchMedia) {
 <style>
   :root{
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
-    --blue:#007aff; --blue-dark:#007aff; --red:#ff3b30; --inactive:#aeaeb2;
+    --blue:#0062e0; --blue-dark:#0062e0; --red:#ff3b30; --inactive:#aeaeb2;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -814,7 +837,7 @@ if (window.matchMedia) {
     :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   }
   :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
-  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
+  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#0062e0; --blue-dark:#0062e0; }
   html,body{overscroll-behavior:none;background:var(--bg);}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px;color:var(--value);}
   h1{font-size:18px;color:var(--blue-dark);margin:0 0 16px;}
@@ -7202,6 +7225,8 @@ def render_fos_html(leg, default_view=""):
     # bid pack's own coarse "OPERATOR / FLEET" family string instead, which
     # is what was showing the internal code here rather than a real type.
     ctx["equipment_type"] = ctx["fleet_type_icao"] or ctx.get("equipment_type", "")
+    ctx["booked_pax"] = _booked_pax(ctx)
+    ctx["booked_pax_display"] = ctx["booked_pax"] or "—"
     # Overview's Aircraft stat row wants one glanceable value — the real
     # tail number if this leg's actually been dispatched (SimBrief-sourced),
     # falling back to the decoded type when only a PBS pairing exists yet.
@@ -7468,7 +7493,7 @@ if (window.matchMedia) {
 <style>
   :root{
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
-    --blue:#007aff; --blue-dark:#007aff; --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2;
+    --blue:#0062e0; --blue-dark:#0062e0; --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2;
     /* iOS was falling all the way through to the generic monospace,
        which is Courier: ui-monospace is not honoured everywhere and a
        bare "Menlo" does not match on iOS. SFMono-Regular is the name
@@ -7482,7 +7507,7 @@ if (window.matchMedia) {
     :root{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   }
   :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
-  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
+  :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#0062e0; --blue-dark:#0062e0; }
   html,body{height:100%;overscroll-behavior:none;background:var(--bg);}
   /* The body is the scroller, not the page, so the fixed tab bar never moves. */
   html{overflow:hidden;}
@@ -8239,7 +8264,7 @@ if (window.matchMedia) {
 <title>Flight $flight_designator \u2013 MobileCCI</title>
 <style>
   :root{
-    --navy:#1c1c1e; --blue:#007aff; --blue-dark:#007aff;
+    --navy:#1c1c1e; --blue:#0062e0; --blue-dark:#0062e0;
     --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e;
     --red:#ff3b30; --green:#34c759; --inactive:#aeaeb2; --radius:10px;
     /* Reserved for explicitly requested non-Apple content. */
@@ -8275,7 +8300,7 @@ if (window.matchMedia) {
     --navy:#2c2c2e; --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff;
   }
   :root[data-theme="light"]{
-    --navy:#1c1c1e; --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff;
+    --navy:#1c1c1e; --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#0062e0; --blue-dark:#0062e0;
   }
   :root[data-theme="dark"] .pdf-page{filter:invert(1) hue-rotate(180deg);}
   :root[data-theme="light"] .pdf-page{filter:none;}
@@ -8395,7 +8420,8 @@ if (window.matchMedia) {
      outline, inset dividers, medium-weight rows under bold headers. */
   #overview-view .panel-card,#overview-view .stat-row{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
   #overview-view .panel-card-hdr{border-bottom:none;position:relative;}
-  #overview-view .panel-card-hdr::after{content:'';position:absolute;left:17px;right:17px;bottom:0;height:1px;background:var(--border);}
+  #overview-view .panel-card-hdr::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--border);}
+  #overview-view .doc-row:not(:last-child)::after{left:0;right:0;}
   #overview-view .mot-scorecard{border-top:none;}
   #ov-docs-card .doc-row .code{font-weight:500;}
   #ov-docs-card .ov-fav-row .code{font-weight:700;}
@@ -8554,6 +8580,7 @@ if (window.matchMedia) {
   .search-block input,.search-block select{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:5px;font-size:13.5px;background:var(--card);color:var(--value);}
   .search-row{display:flex;gap:10px;background:var(--card);padding:12px 14px;border-bottom:1px solid var(--border);}
   .search-row .search-block{flex:1;border-bottom:none;padding:0;background:none;}
+  .sbgen-static{padding:12px 0;font-size:16px;font-weight:600;color:var(--value);}
   .tabs{display:flex;gap:8px;padding:0 14px;border-bottom:1px solid var(--border);margin-bottom:10px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
   .tab-btn.active{color:var(--blue-dark);border-bottom-color:var(--blue);}
@@ -8979,7 +9006,7 @@ if (window.matchMedia) {
             <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory off time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
             <div class="mot-scorecard"><div><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
           </div>
-          <div class="panel-card">
+          <div class="panel-card" id="ov-ext-card">
             <div class="panel-card-hdr">External Apps</div>
             <div class="doc-row" style="cursor:pointer;" onclick="showView('release')">
               <div><div class="code">SimBrief</div><div class="desc">Send to Dispatch</div></div>
@@ -9321,9 +9348,9 @@ if (window.matchMedia) {
           <div class="search-block"><label for="sbgen-date">Date</label><input id="sbgen-date" type="date"></div>
           <div class="search-block"><label for="sbgen-time">Dep Time, local</label><input id="sbgen-time" type="time"></div>
         </div>
-        <div class="search-block">
-          <label for="sbgen-reg">Tail Number (optional)</label>
-          <input id="sbgen-reg" type="text" placeholder="optional">
+        <div class="search-row">
+          <div class="search-block"><label for="sbgen-reg">Tail Number (optional)</label><input id="sbgen-reg" type="text" placeholder="optional"></div>
+          <div class="search-block"><label>Passengers</label><div id="sbgen-pax" class="sbgen-static">$booked_pax_display</div></div>
         </div>
         <p class="placeholder-note">Everything else — fuel, alternates, crew, output options — is set on SimBrief's own dispatch page after you tap below.</p>
         <div style="padding:14px;background:var(--card);">
@@ -9600,6 +9627,7 @@ const LEG_SCHED_OUT = "$sched_out";
 const LEG_EST_OUT = "$est_out";
 const LEG_FLEET_TYPE = "$fleet_lookup_code";
 const LEG_FLEET_TYPE_ICAO = "$fleet_type_icao";
+const LEG_BOOKED_PAX = "$booked_pax";
 const LEG_EQUIPMENT_TYPE = "$equipment_type";
 const LEG_ORIGIN_ICAO = "$origin_icao";
 const LEG_DESTINATION_ICAO = "$destination_icao";
@@ -9621,6 +9649,22 @@ const LEG_PENDING_DATE_SLIP = $pending_date_slip_json;
 // is always a dead-end detour, never itself a jumping-off point to a
 // third view.
 let _preSettingsView = 'overview';
+// iPad landscape: External Apps starts just below the tab bar, so the
+// first screen ends with Mandatory off time as on mobileCCI.
+function placeExtApps(){
+  const c = document.getElementById('ov-ext-card');
+  if(!c) return;
+  c.style.marginTop = '';
+  if(!c.offsetParent || !matchMedia('(orientation: landscape) and (min-width: 900px)').matches) return;
+  const main = document.querySelector('.main');
+  const tab = document.querySelector('.tabbar');
+  const fold = tab ? tab.getBoundingClientRect().top : window.innerHeight;
+  const top = c.getBoundingClientRect().top;
+  const gap = fold + 8 - top - (main ? main.scrollTop : 0);
+  if(gap > 0) c.style.marginTop = gap + 'px';
+}
+window.addEventListener('resize', placeExtApps);
+window.addEventListener('load', placeExtApps);
 function showView(view){
   if(!document.getElementById(view + '-view')) view = LEG_ID ? 'overview' : 'pairing';
   const sectionHeading = document.getElementById(view + '-view').querySelector('.topbar h1');
@@ -9651,6 +9695,7 @@ function showView(view){
   document.getElementById('more-view').classList.toggle('active', view==='more');
   document.getElementById('fleet-view').classList.toggle('active', view==='fleet');
   document.getElementById('station-clocks-view').classList.toggle('active', view==='station-clocks');
+  if(view === 'overview') requestAnimationFrame(placeExtApps);
   document.getElementById('aircraft-view').classList.toggle('active', view==='aircraft');
   document.getElementById('decs-view').classList.toggle('active', view==='decs');
   document.getElementById('tab-overview').classList.toggle('active', view==='overview');
@@ -16011,6 +16056,7 @@ async function submitSimbriefGen(){
   const set = (k, v) => { if(v) params.set(k, v); };
   set('orig', orig); set('dest', dest); set('type', type); set('route', route);
   set('airline', airline); set('fltnum', fltnum); set('date', date); set('reg', reg);
+  set('pax', LEG_BOOKED_PAX);
   if(depH && depM){ set('deph', depH); set('depm', depM); }
   const url = 'https://dispatch.simbrief.com/options/custom?' + params.toString();
 
