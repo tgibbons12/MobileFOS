@@ -7343,6 +7343,13 @@ def render_fos_html(leg, default_view=""):
         + [(k, v["label"] + ("" if v["available"] else " — unavailable"))
            for k, v in release_engine.format_status().items()],
         current_user.ofp_format or "auto")
+    ctx["sb_ofp_format_options"] = _select_options_html(
+        [("auto", "Operator")]
+        + [(k, v["label"]) for k, v in release_engine.format_status().items() if v["available"]],
+        current_user.ofp_format or "auto")
+    ctx["sb_report_type_options"] = _select_options_html(
+        [("AUTO", "Operator"), ("TPS", "TPS + W&B"), ("TLR", "TLR")],
+        current_user.report_type or "AUTO")
     ctx["report_type_options"] = _select_options_html(
         [("AUTO", "Follow the operator"), ("TPS", "TPS — performance sheet + W&B"),
          ("TLR", "TLR — ops release only")],
@@ -8581,7 +8588,8 @@ if (window.matchMedia) {
   .search-row{display:flex;gap:10px;background:var(--card);padding:12px 14px;border-bottom:1px solid var(--border);}
   .search-row .search-block{flex:1;border-bottom:none;padding:0;background:none;}
   /* Send to SimBrief: grouped cards in the Overview style. */
-  .sb-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:0 16px;align-items:start;}
+  .sb-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:0 16px;align-items:start;}
+  .sb-row select{flex:1 1 auto;min-width:0;border:none;background:none;text-align:right;text-align-last:right;font:inherit;font-weight:400;color:var(--blue);padding:10px 0;outline:none;-webkit-appearance:none;appearance:none;cursor:pointer;}
   .sb-col{display:flex;flex-direction:column;gap:16px;min-width:0;}
   #release-view .sb-card{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
   #release-view .panel-card-hdr{min-height:22px;padding:12px 18px 10px;font-size:18px;border-bottom:none;}
@@ -8599,14 +8607,15 @@ if (window.matchMedia) {
   .sb-msg{font-size:14px;color:var(--label);padding:0 18px;}
   .sb-msg:not(:empty){padding:8px 18px;}
   .sb-applied{font-size:14px;font-weight:500;color:var(--label);}
-  .sb-actions{padding:16px 16px 24px;display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+  .sb-actions{padding:16px 16px 24px;display:grid;grid-template-columns:2fr 1fr;gap:16px;}
   .sb-actions .sb-msg:empty{display:none;}
   .sb-actions .sb-msg{grid-column:1/-1;order:3;padding:0 4px;text-align:center;}
   .sb-primary,.sb-secondary{width:100%;border:none;border-radius:999px;padding:12px;font:inherit;font-size:16px;font-weight:600;cursor:pointer;}
   .sb-primary{background:var(--blue);color:#fff;}
   .sb-primary:disabled{opacity:.5;}
   .sb-secondary{background:var(--card);color:var(--blue);box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
-  @media (max-width:760px){ .sb-grid,.sb-actions{grid-template-columns:1fr;} }
+  @media (max-width:1000px){ .sb-grid,.sb-actions{grid-template-columns:1fr 1fr;} .sb-grid > .sb-col:last-child{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;} }
+  @media (max-width:760px){ .sb-grid,.sb-actions,.sb-grid > .sb-col:last-child{grid-template-columns:1fr;} }
   .tabs{display:flex;gap:8px;padding:0 14px;border-bottom:1px solid var(--border);margin-bottom:10px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
   .tab-btn.active{color:var(--blue-dark);border-bottom-color:var(--blue);}
@@ -9339,8 +9348,22 @@ if (window.matchMedia) {
         </div>
         <div class="sb-col">
           <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Aircraft</div>
+            <label class="sb-row"><span>Type<small id="sbgen-type-hint"></small></span><input id="sbgen-type" type="text" placeholder="B738" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Tail number</span><input id="sbgen-reg" type="text" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Passengers</span><input id="sbgen-pax" type="text" inputmode="numeric" value="$booked_pax"></label>
+          </div>
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Planning</div>
+            <label class="sb-row"><span>Alternate</span><input id="sbgen-altn" type="text" placeholder="Auto" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Cruise level</span><input id="sbgen-fl" type="text" placeholder="Auto" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Cost index</span><input id="sbgen-ci" type="text" placeholder="Auto" autocapitalize="characters"></label>
+          </div>
+        </div>
+        <div class="sb-col">
+          <div class="panel-card sb-card">
             <div class="panel-card-hdr"><span>Route</span><button id="aero-btn" class="sb-link" onclick="fetchAeroSuggestions()">FlightAware</button></div>
-            <div class="sb-route"><textarea id="sbgen-route" rows="2" autocapitalize="characters" spellcheck="false"></textarea></div>
+            <div class="sb-route"><textarea id="sbgen-route" rows="3" autocapitalize="characters" spellcheck="false"></textarea></div>
             <div id="aero-msg" class="sb-msg"></div>
             <div id="aero-results" style="display:none;">
               <div class="sb-row sb-static"><span>Suggested</span><span class="sb-val" id="aero-route-val">—</span></div>
@@ -9350,10 +9373,9 @@ if (window.matchMedia) {
             </div>
           </div>
           <div class="panel-card sb-card">
-            <div class="panel-card-hdr">Aircraft</div>
-            <label class="sb-row"><span>Type<small id="sbgen-type-hint"></small></span><input id="sbgen-type" type="text" placeholder="B738" autocapitalize="characters"></label>
-            <label class="sb-row"><span>Tail number</span><input id="sbgen-reg" type="text" autocapitalize="characters"></label>
-            <label class="sb-row"><span>Passengers</span><input id="sbgen-pax" type="text" inputmode="numeric" value="$booked_pax"></label>
+            <div class="panel-card-hdr">Release</div>
+            <label class="sb-row"><span>Release format</span><select id="sb-ofp-format" onchange="saveSbReleaseFormat()">$sb_ofp_format_options</select></label>
+            <label class="sb-row"><span>Performance</span><select id="sb-report-type" onchange="saveSbReleaseFormat()">$sb_report_type_options</select></label>
           </div>
         </div>
       </div>
@@ -10040,9 +10062,17 @@ function saveAeroApiKey(value){
     .then(()=>{ document.getElementById('settings-msg').textContent = 'Saved.'; })
     .catch(()=>{ document.getElementById('settings-msg').textContent = 'Could not save — try again.'; });
 }
+function saveSbReleaseFormat(){
+  document.getElementById('ofp-format-select').value = document.getElementById('sb-ofp-format').value;
+  document.getElementById('report-type-select').value = document.getElementById('sb-report-type').value;
+  saveReleaseFormat();
+}
 async function saveReleaseFormat(){
   const fmt = document.getElementById('ofp-format-select').value;
   const rpt = document.getElementById('report-type-select').value;
+  const sbF = document.getElementById('sb-ofp-format'), sbR = document.getElementById('sb-report-type');
+  if(sbF) sbF.value = fmt;
+  if(sbR) sbR.value = rpt;
   try {
     const r = await fetch('/settings/release-format', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -16060,6 +16090,9 @@ async function submitSimbriefGen(){
   const pax = document.getElementById('sbgen-pax').value.replace(/[^0-9]/g, '');
   if(pax && LEG_ID) localStorage.setItem('fos_pax_' + LEG_ID, pax);
   set('pax', pax);
+  set('altn', document.getElementById('sbgen-altn').value.trim().toUpperCase());
+  set('fl', document.getElementById('sbgen-fl').value.trim().toUpperCase());
+  set('civalue', document.getElementById('sbgen-ci').value.trim().toUpperCase());
   if(depH && depM){ set('deph', depH); set('depm', depM); }
   const url = 'https://dispatch.simbrief.com/options/custom?' + params.toString();
 
