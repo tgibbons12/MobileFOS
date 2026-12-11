@@ -6845,6 +6845,12 @@ def schedule_root():
     return Response(render_fos_html({"id": ""}), mimetype="text/html")
 
 
+@app.route("/more")
+def more_root():
+    """Leg-independent More (Station Clocks, Fleet Directory)."""
+    return Response(render_fos_html({"id": ""}, default_view="more"), mimetype="text/html")
+
+
 @app.route("/fleet")
 def fleet_root():
     """Leg-independent Fleet Directory, reachable directly from Home."""
@@ -7746,7 +7752,7 @@ if (window.matchMedia) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 13h5M9.5 16h5"/></svg>
     <span>Docs</span>
   </button>
-  <button class="navtab"$current_leg_disabled id="tab-more" onclick="homeNavTab('more')">
+  <button class="navtab" id="tab-more" onclick="homeNavTab('more')">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
     <span>More</span>
   </button>
@@ -7761,6 +7767,7 @@ const CURRENT_LEG_ID = "$current_leg_id";
 // nothing to show without a real leg, so the buttons are server-rendered
 // disabled in that case rather than silently no-op-ing here.
 function homeNavTab(view){
+  if(view === 'more' && !CURRENT_LEG_ID){ window.location.href = '/more'; return; }
   if(!CURRENT_LEG_ID) return;
   window.location.href = '/fos/' + CURRENT_LEG_ID + '?view=' + view;
 }
@@ -9432,7 +9439,7 @@ if (window.matchMedia) {
     </section>
     <section id="more-view" class="view ui-page">
       <div class="topbar">
-        <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button class="back-link" onclick="backFromMore()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title"><h1>More</h1></div>
       </div>
       <div class="panel-card">
@@ -9669,11 +9676,18 @@ function navTab(view){
   // tab works with no leg loaded instead of bouncing to Home like the
   // genuinely leg-scoped tabs do.
   if(view === 'doclocker'){ if(!LEG_ID){ window.location.href = '/docs'; return; } showView(view); return; }
+  // More (Station Clocks, Fleet) is not scoped to a leg either.
+  if(view === 'more'){ _moreVisited = true; showView(view); return; }
   if(!LEG_ID){ window.location.href = '/'; return; }
   showView(view);
 }
-function backFromStationClocks(){
+let _moreVisited = (new URLSearchParams(location.search).get("view") || "$default_view") === "more";
+function backFromMore(){
   if(!LEG_ID){ window.location.href = '/'; return; }
+  showView('overview');
+}
+function backFromStationClocks(){
+  if(!LEG_ID && !_moreVisited){ window.location.href = '/'; return; }
   showView('more');
 }
 function backFromFleet(){
@@ -9684,7 +9698,7 @@ function backFromFleet(){
     loadFleetDirectory();
     return;
   }
-  if(!LEG_ID){ window.location.href = '/'; return; }
+  if(!LEG_ID && !_moreVisited){ window.location.href = '/'; return; }
   showView('more');
 }
 // Settings' own back chevron — go to whichever view was actually active
@@ -12750,27 +12764,6 @@ function renderTripNavigator(body, seqData, position){
     button.append(text, arrow);
     button.onclick = () => jump(day); nav.appendChild(button);
   });
-  const flightRow = document.createElement('div'); flightRow.className = 'trip-flight-picker';
-  const flightLabel = document.createElement('label'); flightLabel.htmlFor = 'trip-flight-choice';
-  flightLabel.textContent = 'Flight';
-  const select = document.createElement('select');
-  select.id = 'trip-flight-choice';
-  select.setAttribute('aria-label', 'Open a flight in this trip');
-  const placeholder = document.createElement('option');
-  placeholder.textContent = 'Choose a flight…'; placeholder.value = '';
-  select.appendChild(placeholder);
-  days.forEach(day => (day.legs || []).forEach((leg, i) => {
-    const option = document.createElement('option');
-    option.value = day.duty_day + ':' + i;
-    option.textContent = 'Day ' + _dayCalendarNumber(day) + ' · Leg ' + (i+1) + ' · ' + leg.flight_number + ' ' + leg.origin + ' → ' + leg.destination;
-    select.appendChild(option);
-  }));
-  select.onchange = () => {
-    if(!select.value) return;
-    const parts = select.value.split(':').map(Number);
-    generatePairingLeg(seqData.seq, parts[0], parts[1], position);
-  };
-  flightRow.append(flightLabel, select);
   if(seqData.start_date){
     const calendar = document.createElement('div');
     let month = new Date(seqData.start_date + 'T12:00:00'); month.setDate(1);
@@ -12820,13 +12813,9 @@ function renderTripNavigator(body, seqData, position){
     const legend = document.createElement('p'); legend.className = 'trip-calendar-legend';
     legend.innerHTML = '<span><i></i> Duty</span><span><i class="rest-dot"></i> Rest</span>';
     calendarCard.appendChild(legend);
-  } else {
-    const note = document.createElement('p'); note.className = 'trip-calendar-note';
-    note.textContent = 'Choose a start date to see this trip on the calendar.';
-    calendarCard.appendChild(note);
   }
   calendarCard.appendChild(status);
-  panel.append(calendarCard, flightRow, nav);
+  panel.append(calendarCard, nav);
   body.appendChild(panel);
 }
 function openLegActions(row, seqData, day, i, leg){
@@ -12879,16 +12868,6 @@ function renderPairing(seqData){
     summary.prepend(dot);
   }
   body.appendChild(summary);
-  const editTools=document.createElement('div');editTools.className='trip-editor-toolbar';
-  const upcoming=dutyDays.flatMap(day=>(day.legs||[]).map((leg,i)=>({day,leg,i}))).find(item=>!item.leg.edit_locked);
-  const lockedCount=dutyDays.reduce((n,day)=>n+(day.legs||[]).filter(leg=>leg.logged).length,0);
-  const retained=document.createElement('span');retained.textContent=lockedCount+' recorded flight'+(lockedCount===1?'':'s')+' retained';editTools.appendChild(retained);
-  if(upcoming){
-    const edit=document.createElement('button');edit.type='button';edit.textContent='Edit upcoming flight';edit.onclick=()=>toggleLegEditForm(null,seqData.seq,upcoming.day.duty_day,upcoming.i,upcoming.leg);
-    const replan=document.createElement('button');replan.type='button';replan.textContent='Replan remaining pairing';replan.onclick=()=>{openRecovery(seqData,upcoming.day,upcoming.i,upcoming.leg);_recKind='reassigned';renderRecovery();};
-    editTools.append(edit,replan);
-  }
-  body.appendChild(editTools);
   const workspace = document.createElement('div'); workspace.className = 'trip-workspace';
   const sidebar = document.createElement('aside'); sidebar.className = 'trip-sidebar';
   const content = document.createElement('div'); content.className = 'trip-content';
@@ -12954,10 +12933,6 @@ function renderPairing(seqData){
   cacheMsg.style.cssText = 'margin-top:8px;font-size:12.5px;color:var(--label);';
   cacheBtn.onclick = () => cacheAllPairingLegs(seqData, position, cacheMsg);
   cacheWrap.appendChild(cacheBtn);
-  const prepareNote = document.createElement('p');
-  prepareNote.className = 'trip-action-note';
-  prepareNote.textContent = 'Prepare upcoming flights.';
-  cacheWrap.appendChild(prepareNote);
   cacheWrap.appendChild(cacheMsg);
   content.appendChild(cacheWrap);
 
