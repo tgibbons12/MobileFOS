@@ -308,6 +308,39 @@ def _pbs_duration_hours(value):
     return int(hours) + int(minutes) / 60
 
 
+# Scheduled taxi-out between OUT and OFF; MOT is an OFF time.
+TAXI_OUT_HOURS = 10 / 60
+# Turn assumed between legs when the pack has no ground time for it.
+DEFAULT_TURN_HOURS = 0.5
+
+
+def turn_hours(leg):
+    """Published ground time after this leg, in hours."""
+    try:
+        return _pbs_duration_hours(leg.get("ground"))
+    except (TypeError, ValueError):
+        return DEFAULT_TURN_HOURS
+
+
+def _headroom_after_final_in(day, fdp_end, report):
+    """FDP end minus the scheduled final block-in, both measured from report.
+
+    Built from durations only (first departure after report, then each
+    block and turn), so it holds across timezones. None when the pack
+    lacks a departure or a block time to build it from."""
+    legs = day.get("legs") or []
+    published = day.get("report")
+    if not legs or not published or not legs[0].get("dep_local"):
+        return None
+    try:
+        lead = (_hhmm_to_dec(legs[0]["dep_local"]) - _hhmm_to_dec(published)) % 24
+        flying = sum(_pbs_duration_hours(l.get("block")) for l in legs)
+    except (TypeError, ValueError):
+        return None
+    turns = sum(turn_hours(l) for l in legs[:-1])
+    return fdp_end - _hhmm_to_dec(report) - (lead + flying + turns)
+
+
 def mot_for_leg(day, leg_index, report_override=None):
     """Mandatory Off Time for one leg — the latest the CURRENT duty day
     could still release and stay inside the legal FAR 117 duty period,
@@ -355,6 +388,18 @@ def mot_for_leg(day, leg_index, report_override=None):
         duty_total = _pbs_duration_hours(day.get("duty"))
     except (TypeError, ValueError):
         duty_total = None
+
+    headroom = _headroom_after_final_in(day, fdp_end, report)
+    dep = legs[leg_index].get("dep_local")
+    if headroom is not None and dep:
+        # MOT is the latest wheels-OFF that still lands the day's final IN
+        # inside the FDP. FDP ends at block-in (debrief is duty, not FDP),
+        # and what is spare is the same for every leg, so each leg's MOT is
+        # its own scheduled OFF (departure + taxi-out) plus that headroom.
+        shift = 0.0
+        if report_override and day.get("report"):
+            shift = _hhmm_to_dec(report_override) - _hhmm_to_dec(day["report"])
+        return _dec_to_hhmm(_hhmm_to_dec(dep) + shift + TAXI_OUT_HOURS + headroom)
 
     if duty_total is not None:
         # Slack is what the day has spare: the FDP it is allowed, less the

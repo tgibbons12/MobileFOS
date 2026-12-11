@@ -3050,7 +3050,12 @@ def _signed_mot_details(seq, day, index, groups):
         out = start.astimezone(origin_zone).replace(hour=dep//60, minute=dep%60, second=0, microsecond=0)
         incoming = start.astimezone(dest_zone).replace(hour=arr//60, minute=arr%60, second=0, microsecond=0)
         blocks.append(round((incoming.astimezone(timezone.utc)-out.astimezone(timezone.utc)).total_seconds()/60) % 1440)
-    remaining = sum(blocks[index:]) + 30 * max(0, len(legs)-index-1)
+    # Latest wheels-OFF: what is left of this leg after taxi-out, then
+    # every later turn and block, must still reach the final IN by the
+    # FDP deadline.
+    turns = [round(pbs_parser.turn_hours(leg) * 60) for leg in legs]
+    taxi_out = round(pbs_parser.TAXI_OUT_HOURS * 60)
+    remaining = max(blocks[index] - taxi_out, 0) + sum(turns[j-1] + blocks[j] for j in range(index+1, len(legs)))
     latest = deadline - timedelta(minutes=remaining)
     local = latest.astimezone(display_zone)
     total_block = sum(blocks)

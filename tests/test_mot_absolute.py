@@ -19,9 +19,9 @@ class AbsoluteMOT(unittest.TestCase):
             final = server._signed_mot_details({},day,2,groups)
             middle = server._signed_mot_details({},day,1,groups)
             self.assertEqual(final['fdp_deadline'],'2026-09-26T08:07:00+00:00')
-            self.assertEqual(final['remaining_minutes'],133)
-            self.assertEqual(final['mot_display'],'23:54 CST · Sep 25 / 05:54Z')
-            self.assertEqual(middle['mot_display'],'22:18 CDT · Sep 25 / 03:18Z')
+            self.assertEqual(final['remaining_minutes'],123)
+            self.assertEqual(final['mot_display'],'00:04 CST · Sep 26 / 06:04Z')
+            self.assertEqual(middle['mot_display'],'22:28 CDT · Sep 25 / 03:28Z')
             self.assertIn('16:07 EDT',final['duty_start_display'])
             day['duty'] = '20.00'
             self.assertEqual(server._signed_mot_details({},day,2,groups)['mot_display'],final['mot_display'])
