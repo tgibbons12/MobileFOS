@@ -4281,7 +4281,8 @@ def view_fos(leg_id):
     _refresh_turn_estimates(record.get("seq"))
     db.session.commit()
     record = _get_leg(leg_id)
-    return Response(render_fos_html(record), mimetype="text/html")
+    return Response(render_fos_html(record), mimetype="text/html",
+                    headers={"Cache-Control": "no-store"})
 
 
 @app.route("/fos/<int:leg_id>/signin", methods=["POST"])
@@ -16161,7 +16162,12 @@ async function pollSimbriefReady(user, beforeTs, el, btn, attempt, poll){
       const r2 = await fetch('/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({simbrief_user: user, carry_gates_from: LEG_ID})});
       const data2 = await r2.json();
       if(!r2.ok){ el.textContent = data2.error || 'Generated, but could not load it into FOS'; el.style.color = '#c0392b'; setSbgenBusy(false); return; }
-      window.location.href = data2.fos_url + '?view=confirm';
+      // Unique URL every time: when the plan lands on this same leg, Safari
+      // can otherwise treat the navigation as a no-op and leave the page
+      // sitting on "loading it…".
+      const target = data2.fos_url + '?view=confirm&t=' + Date.now();
+      window.location.replace(target);
+      setTimeout(() => { if(!location.href.includes(target)) location.href = target; }, 3000);
     } catch(e) {
       el.textContent = 'Generated, but loading it failed: ' + e;
       el.style.color = '#c0392b';
