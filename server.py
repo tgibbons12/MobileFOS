@@ -7473,6 +7473,9 @@ if (window.matchMedia) {
   :root[data-theme="dark"]{ --bg:#000; --card:#1c1c1e; --border:#38383a; --label:#8e8e93; --value:#fff; --inactive:#636366; --blue:#0a84ff; --blue-dark:#0a84ff; }
   :root[data-theme="light"]{ --bg:#f2f2f7; --card:#fff; --border:#c6c6c8; --label:#8e8e93; --value:#1c1c1e; --inactive:#aeaeb2; --blue:#007aff; --blue-dark:#007aff; }
   html,body{height:100%;overscroll-behavior:none;background:var(--bg);}
+  /* The body is the scroller, not the page, so the fixed tab bar never moves. */
+  html{overflow:hidden;}
+  body{overflow-y:auto;box-sizing:border-box;-webkit-overflow-scrolling:touch;}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px 24px calc(88px + env(safe-area-inset-bottom));color:var(--value);padding-left:calc(24px + env(safe-area-inset-left));padding-right:calc(24px + env(safe-area-inset-right));}
   .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
   .navtab{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;border:none;color:var(--label);cursor:pointer;padding:4px 2px;position:relative;margin:0;}
@@ -8265,6 +8268,11 @@ if (window.matchMedia) {
   @media (prefers-reduced-motion: reduce){ *{transition:none !important;animation:none !important;} }
   .app-shell{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh;width:100%;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);}
   .main{flex:1;min-width:0;padding:14px 16px calc(72px + env(safe-area-inset-bottom));}
+  /* Only .main scrolls (as in /avio): the page itself never moves, so
+     iOS cannot drag or rubber-band the fixed tab bar with it. */
+  html,body{overflow:hidden;}
+  .app-shell{height:100vh;height:100dvh;min-height:0;}
+  .main{min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
   .tabbar{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--border);padding:5px 0 calc(5px + env(safe-area-inset-bottom));z-index:20;}
   .navtab{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;border:none;color:var(--label);cursor:pointer;padding:4px 2px;position:relative;}
   .navtab svg{width:22px;height:22px;}
@@ -9614,7 +9622,7 @@ function showView(view){
   // dedicated Release icon, but does put settings at top right, not
   // under More).
   document.getElementById('tab-more').classList.toggle('active', view==='release' || view==='confirm' || view==='more' || view==='fleet' || view==='aircraft' || view==='station-clocks');
-  window.scrollTo(0,0);
+  (document.querySelector('.main') || window).scrollTo(0,0);
   if(view === 'release') initReleaseView();
   if(view === 'confirm') initConfirmView();
   if(view === 'decs') loadDecsPacket();
@@ -11206,12 +11214,12 @@ window.addEventListener('resize', () => {
 // The overlay is positioned from the header's measured bottom edge, and a
 // sticky header's bottom edge moves while the browser chrome collapses on
 // scroll. Without this it keeps a stale top and creeps over the header.
-window.addEventListener('scroll', () => {
+document.addEventListener('scroll', () => {
   const overlay = document.getElementById('load-overlay');
   if(overlay && !overlay.hidden) _positionLoadOverlay();
   const lock = document.getElementById('doc-lock');
   if(lock && !lock.hidden) _positionDocLock();
-}, {passive: true});
+}, {passive: true, capture: true});
 
 let toastTimer;
 function showToast(msg){
@@ -11433,6 +11441,8 @@ function bindPdfPinch(container){
   }, {passive:false, capture:true});
 }
 
+function _pageScroller(){ return document.querySelector('.main') || window; }
+
 function _teardownPdfObserver(){
   if(_pdfObserver){ _pdfObserver.disconnect(); _pdfObserver = null; }
 }
@@ -11565,8 +11575,8 @@ async function renderPdfInline(bytes, fitPage = false){
       let after = anchor.slot.getBoundingClientRect();
       if(focal){
         container.scrollLeft += after.left + fractionX * after.width - focal.nextX;
-        window.scrollBy(0, after.top + fractionY * after.height - focal.nextY);
-      } else window.scrollBy(0, after.top - before.top);
+        _pageScroller().scrollBy(0, after.top + fractionY * after.height - focal.nextY);
+      } else _pageScroller().scrollBy(0, after.top - before.top);
     }
     if(!preview) slots.filter(nearby).forEach(fill);
   };
@@ -14617,8 +14627,8 @@ function openRecovery(seqData, day, legIndex, leg, authorizedAt){
 function closeRecovery(){
   if(recoveryAccepting) return;
   invalidateRecovery();
+  showView('pairing');
   if(_recSeq) myTripShowDetail(_recSeq.seq, true);
-  else showView('pairing');
 }
 
 function _recLeg(){
