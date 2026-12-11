@@ -8580,7 +8580,32 @@ if (window.matchMedia) {
   .search-block input,.search-block select{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:5px;font-size:13.5px;background:var(--card);color:var(--value);}
   .search-row{display:flex;gap:10px;background:var(--card);padding:12px 14px;border-bottom:1px solid var(--border);}
   .search-row .search-block{flex:1;border-bottom:none;padding:0;background:none;}
-  .sbgen-static{padding:12px 0;font-size:16px;font-weight:600;color:var(--value);}
+  /* Send to SimBrief: grouped cards in the Overview style. */
+  .sb-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:4px 16px 0;align-items:start;}
+  .sb-col{display:flex;flex-direction:column;gap:20px;min-width:0;}
+  #release-view .sb-card{border:none;box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
+  #release-view .panel-card-hdr{min-height:24px;border-bottom:none;}
+  .sb-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:50px;padding:0 18px;border-top:1px solid var(--border);font-size:16.5px;font-weight:500;color:var(--value);cursor:text;}
+  .sb-row > span:first-child{flex:0 0 auto;display:flex;flex-direction:column;}
+  .sb-row small{font-size:13px;font-weight:400;color:var(--label);}
+  .sb-row input{flex:1 1 auto;min-width:0;border:none;background:none;text-align:right;font:inherit;font-weight:400;color:var(--value);padding:12px 0;outline:none;-webkit-appearance:none;appearance:none;}
+  .sb-row input[type=date],.sb-row input[type=time]{display:flex;justify-content:flex-end;}
+  .sb-row input::-webkit-date-and-time-value{text-align:right;}
+  .sb-static{cursor:default;}
+  .sb-val{font-weight:400;text-align:right;min-width:0;overflow-wrap:anywhere;}
+  .sb-route{border-top:1px solid var(--border);padding:12px 18px;}
+  .sb-route textarea{width:100%;box-sizing:border-box;border:none;background:none;resize:none;font:inherit;font-size:16px;line-height:1.4;color:var(--value);outline:none;text-transform:uppercase;}
+  .sb-link{background:none;border:none;padding:0;color:var(--blue);font:inherit;font-size:16px;font-weight:500;cursor:pointer;}
+  .sb-msg{font-size:14px;color:var(--label);padding:0 18px;}
+  .sb-msg:not(:empty){padding:10px 18px;}
+  .sb-applied{font-size:14px;font-weight:500;color:var(--label);}
+  .sb-actions{padding:24px 16px 32px;display:flex;flex-direction:column;gap:12px;}
+  .sb-actions .sb-msg{padding:0 4px;text-align:center;}
+  .sb-primary,.sb-secondary{width:100%;border:none;border-radius:999px;padding:14px;font:inherit;font-size:17px;font-weight:600;cursor:pointer;}
+  .sb-primary{background:var(--blue);color:#fff;}
+  .sb-primary:disabled{opacity:.5;}
+  .sb-secondary{background:var(--card);color:var(--blue);box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
+  @media (max-width:760px){ .sb-grid{grid-template-columns:1fr;} }
   .tabs{display:flex;gap:8px;padding:0 14px;border-bottom:1px solid var(--border);margin-bottom:10px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
   .tab-btn.active{color:var(--blue-dark);border-bottom-color:var(--blue);}
@@ -9296,72 +9321,50 @@ if (window.matchMedia) {
       <div class="topbar">
         <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="topbar-title">
-          <h1>Flight $flight_designator</h1>
-          <p>Send to SimBrief</p>
+          <h1>Send to SimBrief</h1>
         </div>
       </div>
-      <div class="status-bar"><span>SEQ $seq</span><span>$date</span></div>
-      <p class="placeholder-note">SimBrief username and AeroAPI key are set once under <a href="#" onclick="showView('settings');return false;" style="color:var(--blue-dark);font-weight:600;">Settings</a> and apply to every flight.</p>
-
-      <button class="section-bar" id="aero-bar" onclick="toggleSection('aero')">
-        Route &amp; Gate Suggestions (FlightAware)
-        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-      </button>
-      <div id="aero-body">
-        <div style="padding:14px;background:var(--card);">
-          <button id="aero-btn" onclick="fetchAeroSuggestions()" style="margin:0;width:100%;background:var(--blue);color:#fff;border:none;padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;">Get Suggestions</button>
-          <div id="aero-msg" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
-          <div id="aero-results" style="display:none;margin-top:10px;">
-            <div class="info-row"><span class="lbl">Suggested Route</span><span class="val" id="aero-route-val">—</span></div>
-            <button onclick="applyAeroRoute()" style="margin:8px 0 0;width:100%;background:var(--blue);color:#fff;border:none;padding:9px;border-radius:5px;font-size:13px;font-weight:600;cursor:pointer;">Use This Route</button>
-            <div class="info-row" style="margin-top:10px;"><span class="lbl">Suggested Gate — Origin</span><span class="val" id="aero-gate-orig">—</span></div>
-            <div class="info-row"><span class="lbl">Suggested Gate — Destination</span><span class="val" id="aero-gate-dest">—</span></div>
-            <div id="aero-applied" style="margin:8px 0 0;font-size:13px;font-weight:600;color:var(--blue-dark);"></div>
-            <p class="placeholder-note" id="aero-basis" style="margin-top:8px;"></p>
+      <div class="sb-grid">
+        <div class="sb-col">
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Flight</div>
+            <label class="sb-row"><span>Airline</span><input id="sbgen-airline" type="text" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Flight number</span><input id="sbgen-fltnum" type="text" inputmode="numeric"></label>
+            <label class="sb-row"><span>Origin</span><input id="sbgen-orig" type="text" placeholder="ZZZZ" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Destination</span><input id="sbgen-dest" type="text" placeholder="ZZZZ" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Date</span><input id="sbgen-date" type="date"></label>
+            <label class="sb-row"><span>Departure (L)</span><input id="sbgen-time" type="time"></label>
+          </div>
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Aircraft</div>
+            <label class="sb-row"><span>Type<small id="sbgen-type-hint"></small></span><input id="sbgen-type" type="text" placeholder="B738" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Tail number</span><input id="sbgen-reg" type="text" autocapitalize="characters"></label>
+            <label class="sb-row"><span>Passengers</span><input id="sbgen-pax" type="text" inputmode="numeric" value="$booked_pax"></label>
+          </div>
+        </div>
+        <div class="sb-col">
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr">Route</div>
+            <div class="sb-route"><textarea id="sbgen-route" rows="3" autocapitalize="characters" spellcheck="false"></textarea></div>
+          </div>
+          <div class="panel-card sb-card">
+            <div class="panel-card-hdr"><span>FlightAware</span><button id="aero-btn" class="sb-link" onclick="fetchAeroSuggestions()">Get suggestions</button></div>
+            <div id="aero-msg" class="sb-msg"></div>
+            <div id="aero-results" style="display:none;">
+              <div class="sb-row sb-static"><span>Route</span><span class="sb-val" id="aero-route-val">—</span></div>
+              <div class="sb-row sb-static"><span>Departure gate</span><span class="sb-val" id="aero-gate-orig">—</span></div>
+              <div class="sb-row sb-static"><span>Arrival gate</span><span class="sb-val" id="aero-gate-dest">—</span></div>
+              <div class="sb-row sb-static"><span id="aero-applied" class="sb-applied"></span><button class="sb-link" onclick="applyAeroRoute()">Use route</button></div>
+              <div id="aero-basis" class="sb-msg"></div>
+            </div>
           </div>
         </div>
       </div>
-
-      <button class="section-bar" id="sbgen-bar" onclick="toggleSection('sbgen')">
-        Generate Flight Plan (SimBrief)
-        <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-      </button>
-      <div id="sbgen-body">
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-orig">Origin (ICAO)</label><input id="sbgen-orig" type="text" placeholder="ZZZZ"></div>
-          <div class="search-block"><label for="sbgen-dest">Destination (ICAO)</label><input id="sbgen-dest" type="text" placeholder="ZZZZ"></div>
-        </div>
-        <div class="search-block">
-          <label for="sbgen-type">Aircraft Type — ICAO code (B738) or your saved airframe's Internal ID (123456_1582090020)</label>
-          <input id="sbgen-type" type="text" placeholder="B738 or 123456_1582090020">
-          <div id="sbgen-type-hint" style="margin-top:4px;font-size:12px;color:var(--label);"></div>
-        </div>
-        <div class="search-block">
-          <label for="sbgen-route">Route (optional — blank uses SimBrief's last-used route for this city pair)</label>
-          <input id="sbgen-route" type="text" placeholder="optional">
-        </div>
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-airline">Airline (ICAO)</label><input id="sbgen-airline" type="text"></div>
-          <div class="search-block"><label for="sbgen-fltnum">Flight Number</label><input id="sbgen-fltnum" type="text"></div>
-        </div>
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-date">Date</label><input id="sbgen-date" type="date"></div>
-          <div class="search-block"><label for="sbgen-time">Dep Time, local</label><input id="sbgen-time" type="time"></div>
-        </div>
-        <div class="search-row">
-          <div class="search-block"><label for="sbgen-reg">Tail Number (optional)</label><input id="sbgen-reg" type="text" placeholder="optional"></div>
-          <div class="search-block"><label>Passengers</label><div id="sbgen-pax" class="sbgen-static">$booked_pax_display</div></div>
-        </div>
-        <p class="placeholder-note">Everything else — fuel, alternates, crew, output options — is set on SimBrief's own dispatch page after you tap below.</p>
-        <div style="padding:14px;background:var(--card);">
-          <button id="sbgen-btn" onclick="submitSimbriefGen()" style="margin:0;width:100%;background:var(--blue);color:#fff;border:none;padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;">Open in SimBrief Dispatch</button>
-          <div id="sbgen-msg" style="margin-top:10px;font-size:13px;color:var(--label);"></div>
-        </div>
+      <div class="sb-actions">
+        <button id="sbgen-btn" class="sb-primary" onclick="submitSimbriefGen()">Open in SimBrief Dispatch</button>
+        <div id="sbgen-msg" class="sb-msg"></div>
+        <button class="sb-secondary" type="button" onclick="showView('confirm')">Takeoff performance &amp; release</button>
       </div>
-      <div style="padding:14px;">
-        <button class="docs-btn" type="button" onclick="showView('confirm')">Takeoff performance &amp; release</button>
-      </div>
-
     </section>
     <section id="settings-view" class="view ui-page">
       <div class="topbar">
@@ -10485,12 +10488,13 @@ async function prefillSimbriefGen(){
   // the raw PBS code alongside the decoded type when they actually
   // differ, so that's visible before sending.
   document.getElementById('sbgen-type-hint').textContent =
-    (LEG_FLEET_TYPE && LEG_FLEET_TYPE_ICAO && LEG_FLEET_TYPE !== LEG_FLEET_TYPE_ICAO) ? 'PBS code: ' + LEG_FLEET_TYPE : '';
+    (LEG_FLEET_TYPE && LEG_FLEET_TYPE_ICAO && LEG_FLEET_TYPE !== LEG_FLEET_TYPE_ICAO) ? 'PBS ' + LEG_FLEET_TYPE : '';
   document.getElementById('sbgen-fltnum').value = LEG_FLIGHT_NUMBER || '';
   document.getElementById('sbgen-date').value = LEG_DEP_DATE ? mmddyyToISO(LEG_DEP_DATE) : todayZuluISO();
   const dispatchClock = value => /^[0-9]{4}$/.test(value || '') ? value.slice(0, 2) + ':' + value.slice(2) : value;
   document.getElementById('sbgen-time').value = dispatchClock(LEG_EST_OUT || LEG_SCHED_OUT || '');
   document.getElementById('sbgen-reg').value = LEG_TAIL_NUMBER || '';
+  document.getElementById('sbgen-pax').value = (LEG_ID && localStorage.getItem('fos_pax_' + LEG_ID)) || LEG_BOOKED_PAX || '';
   const route = document.getElementById('sbgen-route');
   if(!route.value) route.value = LEG_ROUTE || '';
 
@@ -16018,7 +16022,7 @@ async function submitSimbriefGen(){
   const type = document.getElementById('sbgen-type').value.trim().toUpperCase();
   const orig = document.getElementById('sbgen-orig').value.trim().toUpperCase();
   const dest = document.getElementById('sbgen-dest').value.trim().toUpperCase();
-  const route = document.getElementById('sbgen-route').value.trim();
+  const route = document.getElementById('sbgen-route').value.replace(/\s+/g, ' ').trim().toUpperCase();
   const airline = document.getElementById('sbgen-airline').value.trim().toUpperCase();
   const fltnum = document.getElementById('sbgen-fltnum').value.trim();
   const isoDate = document.getElementById('sbgen-date').value;
@@ -16056,7 +16060,9 @@ async function submitSimbriefGen(){
   const set = (k, v) => { if(v) params.set(k, v); };
   set('orig', orig); set('dest', dest); set('type', type); set('route', route);
   set('airline', airline); set('fltnum', fltnum); set('date', date); set('reg', reg);
-  set('pax', LEG_BOOKED_PAX);
+  const pax = document.getElementById('sbgen-pax').value.replace(/[^0-9]/g, '');
+  if(pax && LEG_ID) localStorage.setItem('fos_pax_' + LEG_ID, pax);
+  set('pax', pax);
   if(depH && depM){ set('deph', depH); set('depm', depM); }
   const url = 'https://dispatch.simbrief.com/options/custom?' + params.toString();
 
