@@ -8607,14 +8607,13 @@ if (window.matchMedia) {
   .sb-msg{font-size:14px;color:var(--label);padding:0 18px;}
   .sb-msg:not(:empty){padding:8px 18px;}
   .sb-applied{font-size:14px;font-weight:500;color:var(--label);}
-  .sb-actions{padding:16px 16px 24px;display:grid;grid-template-columns:2fr 1fr;gap:16px;}
+  .sb-actions{padding:16px 16px 24px;display:grid;grid-template-columns:1fr;gap:12px;}
   .sb-actions .sb-msg:empty{display:none;}
   .sb-actions .sb-msg{grid-column:1/-1;order:3;padding:0 4px;text-align:center;}
-  .sb-primary,.sb-secondary{width:100%;border:none;border-radius:999px;padding:12px;font:inherit;font-size:16px;font-weight:600;cursor:pointer;}
+  .sb-primary{width:100%;border:none;border-radius:999px;padding:12px;font:inherit;font-size:16px;font-weight:600;cursor:pointer;}
   .sb-primary{background:var(--blue);color:#fff;}
   .sb-primary:disabled{opacity:.5;}
-  .sb-secondary{background:var(--card);color:var(--blue);box-shadow:0 1px 4px rgba(0,0,0,.10),0 0 0 .5px rgba(0,0,0,.05);}
-  @media (max-width:1000px){ .sb-grid,.sb-actions{grid-template-columns:1fr 1fr;} .sb-grid > .sb-col:last-child{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;} }
+  @media (max-width:1000px){ .sb-grid{grid-template-columns:1fr 1fr;} .sb-grid > .sb-col:last-child{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;} }
   @media (max-width:760px){ .sb-grid,.sb-actions,.sb-grid > .sb-col:last-child{grid-template-columns:1fr;} }
   .tabs{display:flex;gap:8px;padding:0 14px;border-bottom:1px solid var(--border);margin-bottom:10px;}
   .tab-btn{margin:0;background:none;color:var(--label);border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 4px;font-size:14px;font-weight:600;cursor:pointer;}
@@ -9382,7 +9381,6 @@ if (window.matchMedia) {
       <div class="sb-actions">
         <button id="sbgen-btn" class="sb-primary" onclick="submitSimbriefGen()">Open in SimBrief Dispatch</button>
         <div id="sbgen-msg" class="sb-msg"></div>
-        <button class="sb-secondary" type="button" onclick="showView('confirm')">Takeoff performance &amp; release</button>
       </div>
     </section>
     <section id="settings-view" class="view ui-page">
