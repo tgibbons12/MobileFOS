@@ -17,6 +17,7 @@ from flask import (Blueprint, Response, abort, g, jsonify, redirect,
                    render_template, request, send_file, url_for)
 from flask_login import current_user, login_user, logout_user
 
+from fos_pages import operator_name
 from security import safe_login_destination
 
 from . import views
@@ -112,6 +113,7 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
     bp = Blueprint("aviobook", __name__, url_prefix="/avio",
                    template_folder="templates", static_folder="static")
     bp.add_app_template_filter(views.colon, "colon")
+    bp.add_app_template_filter(operator_name, "opr_name")
 
     # --- auth: MobileCCI's accounts, Aviobook's own screens --------------
 
@@ -709,7 +711,8 @@ def register(app, db, User, Leg, AvioFlight, airport_icao, archive_rows, generat
 
     @bp.get("/pairings/library")
     def pairing_library():
-        packs = app.view_functions["list_packs"]().get_json()
+        packs = sorted(app.view_functions["list_packs"]().get_json(),
+                       key=lambda p: (operator_name(p["opr"]), p["base"], p["fleet"]))
         chosen = next((p for p in packs if [p["opr"], p["base"], p["fleet"]] ==
                        [request.args.get("opr"), request.args.get("base"), request.args.get("fleet")]), None)
         if not chosen and packs:
