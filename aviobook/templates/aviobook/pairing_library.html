@@ -9,14 +9,14 @@
     <div class="grp">BID PACKS</div>
     <div class="bid-pack-list">
     {% for p in packs %}
-    <a class="pr{{ ' on' if selected == p else '' }}" href="{{ url_for('aviobook.pairing_library', opr=p.opr, base=p.base, fleet=p.fleet) }}">{{ p.opr }} · {{ p.base }} · {{ p.fleet }} <span class="s">{{ p.seq_count }}</span></a>
+    <a class="pr{{ ' on' if selected == p else '' }}" href="{{ url_for('aviobook.pairing_library', opr=p.opr, base=p.base, fleet=p.fleet) }}">{{ p.opr|opr_name }} · {{ p.base }} · {{ p.fleet }} <span class="s">{{ p.seq_count }}</span></a>
     {% else %}<div class="empty">No bid packs available.</div>{% endfor %}
     </div>
   </aside>
   <section class="pdet" data-msg-scope>
     {% if selected %}
     {% set pack = dict(opr=selected.opr, base=selected.base, fleet=selected.fleet) %}
-    <div class="ptop"><div class="h">{{ selected.opr }} · {{ selected.base }} · {{ selected.fleet }}</div></div>
+    <div class="ptop"><div class="h">{{ selected.opr|opr_name }} · {{ selected.base }} · {{ selected.fleet }}</div></div>
     <div class="main">
       <form class="library-filters" method="get">
         {% for k,v in pack.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}

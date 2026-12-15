@@ -215,7 +215,7 @@ function openNetworkFlight(flight){
       for(const pack of data){
         const option=document.createElement('button');
         option.type='button'; option.className='network-reverse';
-        option.textContent='SEQ '+pack.seq+' · '+pack.opr+' '+pack.base+'/'+pack.fleet+' · Duty day '+pack.days.join(', ');
+        option.textContent='SEQ '+pack.seq+' · '+oprName(pack.opr)+' '+pack.base+'/'+pack.fleet+' · Duty day '+pack.days.join(', ');
         option.onclick=async()=>{
           dialog.close();
           showScheduleTab('library');

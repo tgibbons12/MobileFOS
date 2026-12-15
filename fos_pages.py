@@ -62,6 +62,24 @@ AIRLINE_NAME = {
 }
 
 
+# Operator codes as pilots read them on pairing screens (bid packs, library).
+OPERATOR_NAMES = {
+    'NAC': 'Northern Airways',
+    'PFT': 'Pioneer',
+    'AAH': 'Aloha Airlines',
+    'AUR': 'Aurora',
+    'SSX': 'Cascadian',
+    'EMY': 'Embassy',
+    'RBD': 'Cardinal',
+    'RVF': 'Corvus',
+}
+
+
+def operator_name(code):
+    code = (code or "").strip().upper()
+    return OPERATOR_NAMES.get(code, code)
+
+
 def airline_iata(icao, xml_iata=""):
     """Two-letter operator code: XML first, then the map, then a truncation."""
     if (xml_iata or "").strip():

@@ -50,7 +50,7 @@ from nac_qualifications import can_cover, position
 import release_engine
 from dispatch_tps_override import (OverrideError, parse_many as parse_many_dispatch_tps_overrides,
                                    parse as parse_dispatch_tps_override)
-from fos_pages import AIRLINE_IATA, synthesize_crew
+from fos_pages import AIRLINE_IATA, OPERATOR_NAMES, synthesize_crew
 from models import (
     db, User, Leg, PbsImport, PairingPack, SignatureLog, ReleaseCache, TripCheckIn,
     Document, DocumentAck, Message, ScheduleWorkbook, AvioFlight,
@@ -7219,6 +7219,7 @@ def render_fos_html(leg, default_view=""):
     ctx["dispatch_airline_json"] = json.dumps(
         ctx.get("airline_icao") or _IATA_TO_ICAO.get(ctx.get("airline_iata"), ctx.get("airline_iata")) or ""
     ).replace("</", "<\\/")
+    ctx["operator_names_json"] = json.dumps(OPERATOR_NAMES)
     ctx["fleet_type_icao"] = _fleet_type_icao(ctx.get("fleet_type", ""))
     # Overview shows two parallel readings of the same aircraft: Fleet Type
     # stays the raw PBS sub-fleet code (e.g. "32A"), Equipment Type is the
@@ -8948,7 +8949,7 @@ if (window.matchMedia) {
 <script src="/static/flight_log.js?v=4" defer></script>
 <link rel="stylesheet" href="/static/network-map.css?v=3">
 <script src="/static/network-map.js?v=5" defer></script>
-<script src="/static/network.js?v=6" defer></script>
+<script src="/static/network.js?v=7" defer></script>
 <script src="/static/station_clocks.js?v=1" defer></script>
 </head>
 <body>
@@ -9631,6 +9632,8 @@ const AERO_SUGGESTION = $aero_suggestion_json;
 const LEG_FLIGHT_NUMBER = "$flight_number";
 const LEG_FLIGHT_DESIGNATOR = "$flight_designator";
 const LEG_DISPATCH_AIRLINE = $dispatch_airline_json;
+const OPERATOR_NAMES = $operator_names_json;
+function oprName(code){ return OPERATOR_NAMES[code] || code; }
 const LEG_ORIGIN = "$origin";
 const LEG_DESTINATION = "$destination";
 const LEG_ROUTE = "$route";
@@ -13185,7 +13188,7 @@ function renderLibraryShortcutBar(){
       const link = document.createElement('a');
       link.className = 'arow-link';
       link.href = '#';
-      link.textContent = 'SEQ ' + p.seq + ' · ' + p.opr + ' ' + p.base + '/' + p.fleet;
+      link.textContent = 'SEQ ' + p.seq + ' · ' + oprName(p.opr) + ' ' + p.base + '/' + p.fleet;
       link.onclick = (event) => {
         event.preventDefault();
         _libraryPath = {opr: p.opr, base: p.base, fleet: p.fleet};
@@ -13253,7 +13256,7 @@ async function toggleSavedPairing(opr, base, fleet, seq, btnEl, remove = false){
 function libraryCrumb(extraLabel){
   const p = _libraryPath;
   const parts = [{label: 'Operators', fn: libraryShowOprs}];
-  if(p.opr) parts.push({label: p.opr, fn: libraryShowBases});
+  if(p.opr) parts.push({label: oprName(p.opr), fn: libraryShowBases});
   if(p.base) parts.push({label: p.base, fn: libraryShowFleets});
   if(p.fleet) parts.push({label: p.eqp ? p.eqp + (p.division ? ' · /' + p.division : '') : p.fleet, fn: libraryShowSequences});
   const el = document.createElement('div');
@@ -13451,14 +13454,14 @@ async function libraryShowOprs(){
     body.innerHTML = '';
     body.appendChild(libraryFleetBrowser(packs));
     body.appendChild(libraryCrumb());
-    const names = Object.keys(oprs).sort();
+    const names = Object.keys(oprs).sort((a, b) => oprName(a).localeCompare(oprName(b)));
     if(!names.length){
       body.innerHTML += '<p class="placeholder-note">No pairing packs imported yet.</p>';
       return;
     }
     const {pane, list} = libraryPane('Operators', null);
-    names.forEach(oprName => {
-      list.appendChild(libraryGroupRow(oprName, oprs[oprName], () => { _libraryPath.opr = oprName; libraryShowBases(); }));
+    names.forEach(code => {
+      list.appendChild(libraryGroupRow(oprName(code), oprs[code], () => { _libraryPath.opr = code; libraryShowBases(); }));
     });
     body.appendChild(pane);
   } catch(e) { body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>'; }
@@ -13546,7 +13549,7 @@ function sequenceListRow(s, onClick){
   if(s.fleet && s.base && s.opr){
     const scope = document.createElement('div');
     scope.className = 'desc';
-    scope.textContent = [s.opr, s.base, s.eqp || s.fleet, s.division_code ? '/' + s.division_code : ''].filter(Boolean).join(' · ');
+    scope.textContent = [oprName(s.opr), s.base, s.eqp || s.fleet, s.division_code ? '/' + s.division_code : ''].filter(Boolean).join(' · ');
     left.appendChild(scope);
     if(s.qualification_tier || (s.qualifications || []).length){
       const quals = document.createElement('div');
@@ -13723,7 +13726,7 @@ function layerRow(layer){
   const code = document.createElement('div'); code.className = 'code'; code.textContent = layer.name;
   const desc = document.createElement('div'); desc.className = 'desc';
   const layerCount = (layer.criteria || _criteriaFromLegacyProperties(layer.properties)).length;
-  desc.textContent = [layer.opr, layer.base, layer.eqp === 'ALL' ? 'All EQP' : layer.eqp,
+  desc.textContent = [oprName(layer.opr), layer.base, layer.eqp === 'ALL' ? 'All EQP' : layer.eqp,
     layer.division ? '/' + layer.division : 'All divisions'].filter(Boolean).join(' · ')
     + ' · ' + layerCount + ' layer' + (layerCount === 1 ? '' : 's');
   left.appendChild(code); left.appendChild(desc);
@@ -13923,7 +13926,7 @@ async function layerShowForm(existing){
   // there is, instead of being pinned to one exact pack.
   const fillSelect = (sel, values, selectedVal) => {
     sel.replaceChildren(new Option('All', 'ALL'));
-    for(const value of values) sel.add(new Option(sel === divisionSel ? '/' + value : value, value));
+    for(const value of values) sel.add(new Option(sel === divisionSel ? '/' + value : sel === oprSel ? oprName(value) : value, value));
     if(selectedVal && [...sel.options].some(o => o.value === selectedVal)) sel.value = selectedVal;
   };
   const oprs = [...new Set(packs.map(pk => pk.opr))].sort();
@@ -14261,7 +14264,7 @@ function _bidDraftPanel(layer){
       row.className = 'doc-row';
       const title = document.createElement('span');
       title.textContent = entry.start + (entry.end === entry.start ? '' : ' – ' + entry.end)
-        + ' · SEQ ' + entry.seq + ' · ' + [entry.opr, entry.base, entry.fleet].join(' ');
+        + ' · SEQ ' + entry.seq + ' · ' + [oprName(entry.opr), entry.base, entry.fleet].join(' ');
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'layer-move-btn';
