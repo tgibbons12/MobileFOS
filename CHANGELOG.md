@@ -1,3 +1,9 @@
+## 2026-12-20 — FlightKeys dispatch packet and MobileCCI integration
+
+- MASTERLOG.py adjusts the flight plan and navlog layout, adds estimated step climb points at 1,000 ft/min and handles missing runway assignments. simbrief_ofp.py, fos_pages.py, server.py and release_schedule.py share saved crews, station clocks and gates. New fil_apax.py resolves crew sources and same-tail continuations. Printed CNX values can be simulated and carry no footnote. See README.md for assumptions.
+- Updated tests/test_release_reference_layout.py. Added tests/test_fky_cci.py and tests/test_fil_apax.py. 33 targeted checks passed against the main-based build, along with a mocked import, gate reassignment, reimport and PDF generation. No live flight tested. No database migration.
+- Local backup .backups/20261221T000157Z-fil-final/production/ for the modified production files. Added files have no prior versions. Revert this commit to roll back.
+
 ## 2026-12-06 — CCI: one aim-CG / load packet for every fleet
 - Purpose: CCI alone decides, per fleet, whether a flight gets an aim CG, its basis and %MAC range, and the load that goes with it. Receivers apply the packet or report "no target".
 - New `cg_fleets.py`: fleet registry (A319/A320/A20N/A321/A21N and A333/A339 ZFW 20–34 generated; B736/B737/B738/B739/B38M TOW 18–24 planned; MD80 family TOW 8–19 master TPS; MD11 ZFW 9–35 loadplan; E170/E175/E190/E195 TOW 15–25 generated, as Toby chose). Fleet codes resolve through `fleet_codes.FLEET_TYPE_ICAO` (moved from server.py unchanged). One builder, `build_load_packet(record, payload)`. Every packet has `aim_cg {basis, unit, value, range}`, `wbd_load` when planned inputs are known, identity and `apply_loading: false`. An unlisted fleet, or an MD80 / MD-11 release without its master plan, gets `no_target: true` with a reason. schema_version stays 1/2/3 so installed receivers keep working.

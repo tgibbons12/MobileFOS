@@ -56,7 +56,7 @@ from write_tps_section import load_full_runway_index as _full_runway_index
 from fos_pages import (airline_iata as _fos_iata,
                        banner as _fos_banner,
                        routing_line as _fos_routing,
-                       build_context as _fos_context,
+                       flightkeys_context,
                        build_fi_page, build_fil_page,
                        build_fuel_service_page, build_nsc_page,
                        build_wbd_page)
@@ -399,15 +399,17 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
     """
     from reportlab.lib import colors
     PW, PH   = A4                   # 595 × 842 pts842 pts
-    L_MARGIN = 80
-    R_MARGIN = 106
-    TOP_Y    = PH - 63
-    BOT_Y    = 50
-    TW       = PW - L_MARGIN - R_MARGIN   # 437 pts
-
-    FS      = font_size
-    ROW_H   = FS * 2.1          # row height
-    HDR_H   = ROW_H * 1.8      # header band
+    # Envoy 3936, page 5. Keep each fix on two closely spaced baselines.
+    L_MARGIN = 79.37
+    TOP_Y = PH - 62.4
+    BOT_Y = 50
+    TW = 410
+    FS = font_size
+    ROW_H = min(19.635, FS * 2.1)
+    HDR_H = min(35, ROW_H * 1.8)
+    BANNER_H = 23
+    LEADING = 12
+    FIRST_BASELINE = (ROW_H * 2 - LEADING + FS * .6) / 2
 
     MONO    = font_name
     BOLD    = font_name
@@ -429,7 +431,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         ("SB",   "TTLB",  0.080, "R"),   # segment fuel
         ("",     "TH",    0.055, "R"),   # tropopause
     ]
-    reference_widths = [76, 25.5, 45, 51.5, 25.5, 25.5, 25.5, 25.5, 25.5, 32.2, 32.2, 18.8]
+    reference_widths = [76, 25, 45, 51, 25, 25, 25, 25, 29, 32, 32, 20]
     COLS = [(a, b, width, align) for (a, b, _, align), width in zip(COLS, reference_widths)]
     _frac_sum = sum(f for _, _, f, _ in COLS)
     COLS = [(la, lb, f / _frac_sum, al) for la, lb, f, al in COLS]
@@ -449,8 +451,8 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         canvas.setFillColor(colors.black)
         for ci, (la, lb, _, al) in enumerate(COLS):
             cx = _cx(ci)
-            top_y = y - HDR_H * 0.35   # shifted down from 0.25
-            bot_y = y - HDR_H * 0.75   # shifted down from 0.68
+            top_y = y - 14
+            bot_y = top_y - LEADING
             for label, ly in ((la, top_y), (lb, bot_y)):
                 if not label:
                     continue
@@ -482,7 +484,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         pair_h = _pair_height(vals_a, vals_b)
         canvas.setFont(MONO, FS)
         for ri, vals in enumerate((vals_a, vals_b)):
-            row_y = y - ROW_H * ri - ROW_H + ROW_H * 0.25
+            row_y = y - FIRST_BASELINE - LEADING * ri
             for ci, val in enumerate(vals):
                 if ci == 0 or not val:
                     continue
@@ -499,7 +501,7 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
             printed = _safe_latin1(name)
             measured = canvas.stringWidth(printed, MONO, FS)
             canvas.setFont(MONO, min(FS, FS * (col_w[0] - PAD * 2) / max(1, measured)))
-            canvas.drawString(L_MARGIN + PAD, y - ROW_H * row - ROW_H * .75,
+            canvas.drawString(L_MARGIN + PAD, y - FIRST_BASELINE - LEADING * row,
                               printed)
         canvas.setFont(MONO, FS)
         canvas.setStrokeColor(colors.black)
@@ -699,8 +701,8 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         # ── Alternate section banner ──────────────────────────────────────────
         if ra.strip().startswith("[ALTN_BANNER:"):
             banner_text = ra.strip()[len("[ALTN_BANNER:"):-1]
-            # Page-break check before drawing banner + header (needs ~3 rows of space)
-            if y - ROW_H * 3 < BOT_Y + 4:
+            # Keep the banner, column labels and first alternate fix together.
+            if y - BANNER_H - HDR_H - ROW_H * 2 < BOT_Y + 4:
                 _border(c, pg_top, y)
                 if footer_fn:
                     footer_fn(c, PW, PH)
@@ -710,13 +712,11 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
                 c.setFont(MONO, FS)
                 if header_fn:
                     header_fn(c, PW, PH)
-                y      = _draw_header(c, TOP_Y)
-                pg_top = TOP_Y
+                y = pg_top = TOP_Y
             c.setStrokeColor(colors.black)
             c.setLineWidth(2.0)
             c.line(L_MARGIN + 0.5, y, L_MARGIN + TW - 0.5, y)  # thick line above banner
             # Draw banner as a full-width grey band INSIDE the table (no border close)
-            BANNER_H = ROW_H * 1.17
             c.setFillColor(NAV_BG)
             c.rect(L_MARGIN, y - BANNER_H, TW, BANNER_H, fill=1, stroke=0)
             c.setFont(BOLD, FS)
@@ -1749,6 +1749,11 @@ def save_as_pdf(filename, content):
 
         while i < len(lines):
             line = lines[i]
+            if i == _ph_line_index:
+                # Only the flight plan uses the larger grid. The index, WBD
+                # and subsequent DECS pages retain their original metrics.
+                font_size, left_margin, line_height = 10, 79.37, 12
+                c.setFont(font_name, font_size)
             # Empty spacing at a page edge is not a new page of content.
             if not str(line).strip() and (y >= height - page_margin or y - line_height < page_margin):
                 i += 1
@@ -1872,9 +1877,9 @@ def save_as_pdf(filename, content):
                     _txt = _tmpl.replace("{PAGE}", str(_pn)) if _tmpl else f"PAGE {_pn}"
                     _navlog_page_offset[0] += 1
                     cv.saveState()
-                    cv.setFont(_fn, 8)
+                    cv.setFont(_fn, font_size)
                     cv.setFillColorRGB(0, 0, 0)
-                    cv.drawString(79, pg_h - 36, _txt)
+                    cv.drawString(left_margin, pg_h - page_margin, _txt)
                     cv.restoreState()
 
                 _nav_pages = _draw_navlog_table(c, navlog_lines, font_name, font_size=font_size,
@@ -1944,7 +1949,9 @@ def save_as_pdf(filename, content):
                 continue
             # ── Weather marker — stop drawing release footer after this point ──
             if "[WEATHER_MARKER]" in str(line):
-                _ph_active     = False
+                _ph_active = False
+                font_size, left_margin, line_height = 9, 75, 11
+                c.setFont(font_name, font_size)
                 i += 1
                 continue
 
@@ -2069,6 +2076,11 @@ def save_as_pdf(filename, content):
             # Keep column headings with their first data row.
             lines_needed = max(lines_needed, minimum_block_lines(line))
             # Calculate space needed
+            if _ph_active and _ph_line_index >= 0 and i >= _ph_line_index:
+                if line_str_raw.startswith("ENGINE OUT DRIFTDOWN"):
+                    lines_needed = 4
+                elif line_str_raw.startswith("ON TIME ANALYSIS"):
+                    lines_needed = 5
             space_needed = lines_needed * line_height
 
             # Automatic page break only if truly necessary
@@ -2089,6 +2101,7 @@ def save_as_pdf(filename, content):
                         _hdr_line = _ph_l1_template.replace("{PAGE}", str(max(1, page_count - _ph_offset)))
                         lines.insert(i, _hdr_line)
                         lines.insert(i + 1, "")
+                        continue  # Process the inserted header before the displaced line.
 
             # Draw text line
             try:
@@ -2104,10 +2117,14 @@ def save_as_pdf(filename, content):
                 # Sanitize: ReportLab's built-in Courier/Helvetica are Latin-1.
                 # Characters above U+00FF render as blank squares.
                 line_str = _safe_latin1(line_str)
-                if False:  # semi-bold mode removed
-                    # Fake semi-bold: draw twice with tiny offset
+                available = width - left_margin - 36
+                measured = c.stringWidth(line_str, font_name, font_size)
+                if _ph_active and 0 <= _ph_line_index <= i and measured > available:
+                    # Preserve fixed-column data on unusually wide rows.
+                    c.saveState()
+                    c.setFont(font_name, font_size * available / measured)
                     c.drawString(left_margin, y, line_str)
-                    c.drawString(left_margin + 0.3, y, line_str)
+                    c.restoreState()
                 elif _RAINBOW_MODE and line_str.strip():
                     _RAINBOW_COLORS = [
                         (0.93, 0.11, 0.14),  # red
@@ -2729,8 +2746,11 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         tow_lim = get_text("weights/tow_limit_code")
 
         # Crew data
-        cptn = get_text("crew/cpt", "N/A")
-        fo = get_text("crew/fo", "N/A")
+        _fos_ctx = flightkeys_context(root)
+        cptn = _fos_ctx.get("CA", get_text("crew/cpt", "N/A"))
+        fo = _fos_ctx.get("FO", get_text("crew/fo", "N/A"))
+        gate = _fos_ctx.get("dep_gate", gate)
+        arr_gate = _fos_ctx.get("arr_gate", arr_gate)
         PID = get_text("crew/pilot_id", "N/A")
         dispatcher = get_text("crew/dx", "N/A")
         dx_rmks = get_all('general/dx_rmk')
@@ -2960,11 +2980,11 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         _hdr_flt   = ''.join(c for c in f"{icao_airline}{flight_number}" if c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789- /')
 
         # Template for page header line — {PAGE} replaced per page by save_as_pdf
-        _ph_template = f"PAGE {{PAGE}}  RELEASE {_rls_ver}  {_hdr_dt}  {_hdr_route}  {_hdr_flt}"
+        _ph_template = f"PAGE {{PAGE}}   RELEASE {_rls_ver}   {_hdr_dt}    {_hdr_route} {_hdr_flt}"
 
         # Inject L1 marker so save_as_pdf repeats the header on every page
         howgozit += f"[PAGE_HEADER_L1:{_ph_template}]\n"
-        howgozit += "\n"  # blank line after PAGE header
+        howgozit += "\n\n"  # Space above the dispatch desk line
 
         # Desk line deferred — written after ACF key resolves below
         _DESK_LINE_PLACEHOLDER = "[DESK_LINE_PLACEHOLDER]\n\n"
@@ -2999,7 +3019,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         # SimBrief's plan_ramp already contains any tankered fuel; the release
         # ladder shows RLS FUEL without it and adds TANKER back in at TOTAL.
         _rls_fuel_lbs = max(0, int(float(plan_ramp)) - _tanker_lbs)
-        howgozit += f" MIN T/O FUEL {int(float(min_takeoff)):06d}  RLS FUEL {_rls_fuel_lbs:06d}{_tanker_sfx}\n"
+        howgozit += f"  MIN T/O FUEL {int(float(min_takeoff)):06d}  RLS FUEL {_rls_fuel_lbs:06d}{_tanker_sfx}\n"
         _paf_lbs_hdr  = int(get_text('fuel/plan_landing') or 0)
         _paf_flow     = int(get_text('fuel/avg_fuel_flow') or 1) or 1
         _paf_res_s    = int(get_text('times/reserve_time') or 0)
@@ -3011,25 +3031,30 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         _paf_secs     = _paf_res_s + _paf_altn_s + _paf_etops_s + _paf_extra_s + _paf_cont_s
         _paf_hrs_hdr  = _paf_secs // 3600
         _paf_min_hdr  = (_paf_secs % 3600) // 60
-        howgozit += f" TOT BRN {enroute_burn}  PLAN ARR FUEL {_paf_lbs_hdr}  {_paf_hrs_hdr:02d}HR/{_paf_min_hdr:02d}MIN  COST INDEX: {cost_index:0>3}\n"
+        howgozit += f"  TOT BRN {enroute_burn}  PLAN ARR FUEL {_paf_lbs_hdr}  {_paf_hrs_hdr:02d}HR/{_paf_min_hdr:02d}MIN  COST INDEX: {cost_index:0>3}\n"
         howgozit += "\n"  # blank line after TOT BRN block
-        altn_route = get_text('alternate/route')
+        def _route_lines(prefix, start, route, end):
+            tokens = route.split()
+            if not tokens or tokens[0] != start:
+                tokens.insert(0, start)
+            if tokens[-1] != end:
+                tokens.append(end)
+            return textwrap.fill(" ".join(tokens), width=68, initial_indent=prefix,
+                                 break_long_words=False, break_on_hyphens=False)
+
         _route_str = get_text('general/route') or ""
         if _route_str:
-            _route_wrapped = textwrap.fill(
-                f"{origin} {_route_str} {destination}",
-                width=50, subsequent_indent="",
-                break_long_words=False, break_on_hyphens=False
-            )
-            howgozit += f"ROUTE: {_route_wrapped}\n"
-        # Emit ALTN RTE / ALT2 RTE for every alternate in XML order
+            howgozit += _route_lines("ROUTE: ", origin, _route_str, destination) + "\n\n"
         for _ai, _a in enumerate(_alternates):
             if _a['route']:
                 _rte_prefix = "ALTN RTE" if _ai == 0 else f"ALT{_ai+1} RTE"
-                _fl_val = int(float(_a['fl'])) // 100
-                _fl_sfx = f"FL{_fl_val:03d} / " if _a['fl'] and _a['fl'] != '0' else ""
-                howgozit += f"{_rte_prefix} - {_fl_sfx}{_a['route']} {_a['icao']}\n"
-        howgozit += "\n"  # blank line after route block
+                try:
+                    _fl_val = int(float(_a['fl'] or 0)) // 100
+                except (ValueError, OverflowError):
+                    _fl_val = 0
+                _fl_sfx = f"FL{_fl_val:03d} / " if _fl_val else ""
+                howgozit += _route_lines(f"{_rte_prefix} - {_fl_sfx}", destination,
+                                          _a['route'], _a['icao']) + "\n\n"
 
         # ── SECTION ORDER RESTRUCTURE ──────────────────────────────────────────
         # Immediately after IFR header: fuel ladder, then RAMP WT, then PLD,
@@ -3188,13 +3213,13 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
 
         # ── FUEL LADDER ───────────────────────────────────────────────────────
         _rdist = int(float(get_text('general/route_distance') or 0))
-        # ── Row formatter: label(19) fuel(6) time(4) [dist(4)] [BUFR(5)] ───────
+        # ── Row formatter: label(17) fuel(6) time(4) [dist(4)] [BUFR(5)] ───────
         def _row(label, fuel, time_="", dist=None, bufr=None):
             f = f"{int(float(fuel or 0)):05d}".rjust(6)  # Same six-column slot as summary fuel.
-            t = f"  {time_:>4}" if time_ else ""  # TIME starts at column 28 for every row
-            d = (f"  {int(dist):04d}" if time_ else f"        {int(dist):04d}") if dist is not None else ""
+            t = f" {time_:>4}" if time_ else ""  # TIME starts at column 25 for every row
+            d = (f" {int(dist):04d}" if time_ else f"      {int(dist):04d}") if dist is not None else ""
             b = f"       BUFR {fz5(bufr)}" if bufr else ""
-            return f"{label:<19}{f}{t}{d}{b}\n"
+            return f"{label:<17}{f}{t}{d}{b}\n"
 
         # Reserve-rule fuel (B343 PBCF, ACF90/99) is a required component on
         # some rules and discretionary on others. SimBrief settles it in the
@@ -3214,10 +3239,10 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
             _req_gap = 0
         _acf_is_required = bool(_acf_val) and _req_gap >= _acf_val
 
-        howgozit += f"{'PLAN ARR FUEL':<19}{fz_hdr(_paf_lbs_ldr)}  {_paf_hhmm}\n"
+        howgozit += f"{'PLAN ARR FUEL':<17}{fz_hdr(_paf_lbs_ldr)} {_paf_hhmm}\n"
         howgozit += SEP + "\n"
-        howgozit += "         ARPT      FUEL    TIME  DIST\n"
-        howgozit += f"{'ENRT BRN ' + destination_iata:<19}{fz_hdr(enroute_burn)}  {enroute_time}  {_rdist:04d}\n"
+        howgozit += "         ARPT      FUEL TIME DIST\n"
+        howgozit += f"{'ENRT BRN ' + destination_iata:<17}{fz_hdr(enroute_burn)} {enroute_time} {_rdist:04d}\n"
         howgozit += SEP + "\n"
 
         # ENROUTE RESERVE — the first row under ENRT BRN. Under an ACF/PBCF
@@ -3245,7 +3270,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         # ALTN rows — one per alternate, all from _alternates list
         for _ai, _a in enumerate(_alternates):
             _lbl_pfx = "ALTN" if _ai == 0 else f"-ALT{_ai+1}"
-            _altn_lbl = f"{_lbl_pfx}     {_a['iata']:<3}"
+            _altn_lbl = f"{_lbl_pfx:<9}{_a['iata']:<3}"
             _a_t  = format_time_elapsed(_a['ete']) if _a['ete'] > 0 else "0000"
             _a_d  = _a['dist'] if _a['burn'] > 0 and _a['dist'] > 0 else None
             howgozit += _row(_altn_lbl, _a['burn'], _a_t, dist=_a_d)
@@ -3268,7 +3293,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
             howgozit += _row("MEL", _mel_fuel, time_dict.get("MEL", ""))
 
         howgozit += SEP + "\n"
-        howgozit += f"{'MIN T/O':<19}{fz_hdr(min_takeoff)}\n"
+        howgozit += f"{'MIN T/O':<17}{fz_hdr(min_takeoff)}\n"
         howgozit += SEP + "\n"
 
         # ── Above-minimum block ───────────────────────────────────────────
@@ -3356,13 +3381,13 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         except Exception:
             _taxi_lbs = 0
         howgozit += _row("TAXI     " + origin_iata, _taxi_lbs, taxi_out_fmt)
-        howgozit += f"{'RLS FUEL ' + origin_iata:<19}{fz_hdr(_rls_fuel_lbs)}\n"
+        howgozit += f"{'RLS FUEL ' + origin_iata:<17}{fz_hdr(_rls_fuel_lbs)}\n"
         howgozit += SEP + "\n"
         _tanker_fuel = int(float(fuel_dict.get("TANKER", 0)))
         _tanker_time = time_dict.get("TANKER", "")
         if _tanker_fuel > 0:
             howgozit += _row("TANKER", _tanker_fuel, _tanker_time)
-        howgozit += f"{'TOTAL    ' + origin_iata:<19}{fz_hdr(_rls_fuel_lbs + _tanker_fuel)}\n"
+        howgozit += f"{'TOTAL    ' + origin_iata:<17}{fz_hdr(_rls_fuel_lbs + _tanker_fuel)}\n"
         howgozit += "\n"  # blank line after TOTAL
 
         # ── Time helpers needed for ON TIME ANALYSIS ─────────────────────────
@@ -3411,22 +3436,25 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
 
         # ── ON TIME ANALYSIS ──────────────────────────────────────────────────
         _ota_sep = "----------------------------------"
-        header_line = "       TXO   AIR   TXI   TOTAL      DEP GMT/LCL  ARR GMT/LCL"
-        line_skdblk = (
-            f"SKDBLK {taxi_out_fmt}  {sched_enrt_fmt}  {taxi_in_fmt}  {SKD_BLK}"
-            f"  SKD  {sched_out_fmt}Z/{sched_out_local}L  {sched_in_fmt}Z/{sched_in_local}L"
-        )
-        line_flipln = (
-            f"FLIPLN {taxi_out_fmt}  {enrt_fmt}  {taxi_in_fmt}  {EST_BLK}"
-            f"  EST  {est_out_hhmm}Z/{est_out_local}L  {est_in_fmt}Z/{est_in_local}L"
-        )
+        def _time_row(label, air, total, status, dep, arr):
+            return (f"{label:<9}{taxi_out_fmt:>4}   {air:>4}  {taxi_in_fmt:>4}  "
+                    f"{total:>4}     {status}   {dep}   {arr}")
+
+        header_line = ("          TXO    AIR   TXI  TOTAL".ljust(43)
+                       + "DEP GMT/LCL   ARR GMT/LCL")
+        line_skdblk = _time_row("SKDBLK", sched_enrt_fmt, SKD_BLK, "SKD",
+                                f"{sched_out_fmt}Z/{sched_out_local}L",
+                                f"{sched_in_fmt}Z/{sched_in_local}L")
+        line_flipln = _time_row("FLIPLN", enrt_fmt, EST_BLK, "EST",
+                                f"{est_out_hhmm}Z/{est_out_local}L",
+                                f"{est_in_fmt}Z/{est_in_local}L")
         howgozit += (
             f"ON TIME ANALYSIS\n"
             f"{_ota_sep}\n"
             f"{header_line}\n"
             f"{line_skdblk}\n"
             f"{line_flipln}\n"
-            f"\n\n"  # 2 blank lines after FLIPLN
+            f"\n"
         )
 
         _bias_pct = "0.0"
@@ -3446,7 +3474,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
                      f"RAMP WT {int(float(ramp_weight)):06d} "
                      f"PTOW {int(float(est_tow)):06d}\n")
         howgozit += f"AVG WIND DIR/COMP {avg_wind_dir}/{avg_wind_spd} AVG TD {avg_temp_dev:0>3}  CI{cost_index:0>4}\n"
-        howgozit += "\n\n"  # 2 blank lines after PAYLOAD
+        howgozit += "\n"
         howgozit += _ramp_wt_lines
         howgozit += "\n"  # blank line after RAMP WT before ENGINE OUT
 
@@ -3520,7 +3548,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
                     except Exception:
                         _metow = _struct_mtow
 
-            howgozit += f" METW - {_metow}\n"
+            howgozit += f" MAXIMUM ENROUTE TAKEOFF WEIGHT - {_metow}\n"
             if max_mora <= 9999:
                 howgozit += " MOST LIMITING POINT - NONE - NO SIGNIFICANT TERRAIN\n"
             else:
@@ -3534,9 +3562,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         howgozit += "[PAGEBREAK]\n"
 
         # ── MEL / CDL / NEF / SEL / RMKS / ACFT RSTR ─────────────────────────
-        howgozit += "MEL ITEMS: - NONE\n\n"
-        howgozit += "CDL ITEMS: - NONE\n\n"
-        howgozit += "NEF ITEMS: - NONE\n\n"
+        howgozit += "MEL ITEMS: NONE\n\n"
+        howgozit += "CDL ITEMS: NONE\n\n"
 
         # SEL DATABASE
         SEL_DATABASE = {
@@ -3653,8 +3680,9 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
                 howgozit += f"{sel}\n"
             howgozit += "\n"
         else:
-            howgozit += "SEL ITEMS: - NONE\n\n"
+            howgozit += "SEL ITEMS: NONE\n\n"
 
+        howgozit += "NEF ITEMS: NONE\n\n"
         howgozit += "TAC ITEMS: NONE\n\n"
 
         howgozit += "RMKS/\n"
@@ -3677,15 +3705,7 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         if _ff_addrs:
             howgozit += "FF " + " ".join(_ff_addrs) + "\n"
 
-        # ── ATC FLIGHT PLAN ───────────────────────────────────────────────────
-        for _ai, _a in enumerate(_alternates):
-            if _a['route']:
-                _rte_prefix = "ALTN RTE" if _ai == 0 else f"ALT{_ai+1} RTE"
-                _fl_val = int(float(_a['fl'])) // 100
-                _fl_sfx = f"FL{_fl_val:03d} / " if _a['fl'] and _a['fl'] != '0' else ""
-                howgozit += f"{_rte_prefix} - {_fl_sfx}{_a['route']} {_a['icao']}\n"
-        if _alternates:
-            howgozit += "\n"
+        # Alternate routes already appear on the summary page.
         if fpl:
             howgozit += fpl.strip() + "\n"
         howgozit += "\n\n"
@@ -3697,6 +3717,8 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         nav_log = write_navigation_log(root, flight_info, takeoff_time)
         if nav_log:
             howgozit += "[NAVLOG_START]\n" + nav_log + "[NAVLOG_END]\n"
+        else:
+            howgozit += "NAVLOG NOT AVAILABLE\n"
 
         # ── FLIGHT PROGRESS REPORT ───────────────────────────────────────────
         # Format matches SimBrief page 8: ident / time / FL+MACH / FOB
@@ -3846,7 +3868,6 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
         howgozit += "[WATERMARK_END]\n"
 
         try:
-            _fos_ctx = _fos_context(root)
             howgozit += build_nsc_page(root, _fos_ctx, cpt=cptn, fo=fo, gate=gate, arr_gate=arr_gate,
                                         seq=pairing_seq, mot=mot)
             howgozit += build_fi_page(root, _fos_ctx, cpt=cptn, gate=gate, arr_gate=arr_gate)
@@ -4807,10 +4828,10 @@ def write_field_reports(root):
         sorted_pairs = sorted(all_pairs.keys(), key=_sort_key)
 
         # ── Normalise planned runway to a canonical pair ───────────────────────
-        planned_pair = _canon_pair(_make_runway_pair(plan_rwy)) if plan_rwy else ''
+        planned_pair = _make_runway_pair(plan_rwy or '') or ''
         # The annotation text uses the specific filed end, not the full pair:
         #   dep → "-TAKEOFF RWY 31L-"   arr → "-LANDING RWY 22L-"
-        planned_end  = plan_rwy.strip().upper() if plan_rwy else ''
+        planned_end = plan_rwy.strip().upper() if planned_pair else ''
 
         # ── Taxiway closure and approach aid NOTAMs ────────────────────────────
         twy_closures = _extract_twy_closures(notams_list)
@@ -6240,6 +6261,132 @@ def write_etops_section(root):
 # ===========================================================================
 
 
+def _flightkeys_step_climbs(root):
+    """Split incoming navlog legs at planned level-offs, only for the printed OFP."""
+    from copy import deepcopy
+
+    fixes = root.findall("navlog/fix")
+    raw = (root.findtext("general/stepclimb_string") or "").strip()
+    if not raw or len(fixes) < 2:
+        return fixes
+
+    def feet(value):
+        match = re.fullmatch(r"(?:FL?)?(\d{2,5})", value.strip().upper())
+        if not match:
+            return None
+        n = int(match[1])
+        return n * 100 if 0 < n < 1000 else n or None
+
+    def number(fix, key):
+        try:
+            value = float(fix.findtext(key, ""))
+            return value if math.isfinite(value) else None
+        except (ValueError, TypeError):
+            return None
+
+    def put(fix, key, value):
+        node = fix.find(key)
+        if node is None:
+            node = ET.SubElement(fix, key)
+        node.text = str(value)
+
+    def label(fix):
+        return (fix.findtext("ident") or fix.findtext("name") or "").strip().upper()
+
+    # The departure/initial-level pair is not a step. Match subsequent fixes
+    # in order so a repeated identifier cannot trigger the same climb twice.
+    parts = [p.strip().upper() for p in raw.strip("/").split("/")]
+    origin = (root.findtext("origin/icao_code") or "").strip().upper()
+    level = feet(root.findtext("general/initial_altitude") or "")
+    cursor = 0
+    steps = {}
+    for point, altitude in zip(parts[::2], parts[1::2]):
+        target = feet(altitude)
+        if not point or not target:
+            continue
+        if point != origin and level:
+            index = next((k for k in range(cursor, len(fixes)) if label(fixes[k]) == point), None)
+            if index is not None:
+                cursor = index + 1
+                steps[index] = (level, target)
+        level = target
+
+    result = list(fixes)
+    # Work backwards so earlier indices remain valid after insertion.
+    for start, (base, target) in reversed(list(steps.items())):
+        if target <= base:
+            continue
+        duration = (target - base) * 60 / 1000  # 1,000 ft/min
+        elapsed = 0
+        stop = next((i for i in steps if i > start), len(fixes) - 1)
+        if any((f.findtext("name") or "").strip().upper() == "TOP OF STEP CLIMB"
+               for f in fixes[start + 1:stop + 1]):
+            continue
+        for end in range(start + 1, stop + 1):
+            leg = fixes[end]
+            if (leg.findtext("name") or "").strip().upper() in (
+                    "TOP OF DESCENT", "TOP OF CLIMB"):
+                break
+            seconds = number(leg, "time_leg")
+            if seconds is None or seconds < 0:
+                break
+            if elapsed + seconds < duration:
+                elapsed += seconds
+                continue
+            if not seconds:
+                break
+            before = duration - elapsed
+            fraction = before / seconds
+            previous = fixes[end - 1]
+            coords = [number(f, tag) for f in (previous, leg) for tag in ("pos_lat", "pos_long")]
+            if None in coords:
+                break
+            lat1, lon1, lat2, lon2 = coords
+            if max(abs(lat1), abs(lat2)) > 90 or max(abs(lon1), abs(lon2)) > 180:
+                break
+
+            # Keep the original fix and its cumulative values. Split only
+            # its inbound quantities, including when level-off is at the fix.
+            top = deepcopy(leg)
+            rest = deepcopy(result[end])
+            put(top, "name", "TOP OF STEP CLIMB")
+            put(top, "ident", "")
+            put(top, "altitude_feet", target)
+            put(top, "pos_lat", lat1 + (lat2 - lat1) * fraction)
+            delta = (lon2 - lon1 + 180) % 360 - 180
+            put(top, "pos_long", (lon1 + delta * fraction + 180) % 360 - 180)
+            for key, total in (("time_leg", "time_total"), ("distance", None),
+                               ("fuel_leg", "fuel_totalused")):
+                amount = number(leg, key)
+                if amount is not None:
+                    first = before if key == "time_leg" else amount * fraction
+                    put(top, key, first)
+                    put(rest, key, amount - first)
+                if total:
+                    cumulative = number(leg, total)
+                    if cumulative is not None and amount is not None:
+                        put(top, total, cumulative - (amount - first))
+                    else:
+                        put(top, total, "")
+
+            marker = deepcopy(result[start])
+            ident = label(marker)
+            name = (marker.findtext("name") or "").strip().upper()
+            put(marker, "name", name or ident)
+            put(marker, "ident", "SC" if not name or name == ident else f"{ident} SC")
+            put(marker, "altitude_feet", base)
+            result[start] = marker
+            # A climb can span one or more short legs.
+            passed = 0
+            for k in range(start + 1, end):
+                passed += number(fixes[k], "time_leg")
+                result[k] = deepcopy(result[k])
+                put(result[k], "altitude_feet", round(base + passed * 1000 / 60))
+            result[end:end + 1] = [top, rest]
+            break
+    return result
+
+
 def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
     """Navigation log matching SimBrief OFP PDF column layout exactly.
 
@@ -6342,7 +6489,7 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
         """Encode named columns without truncating fix names or shifting blank cells."""
         lat_s = _fmt_lat(lat)   # 6 chars
         lon_s = _fmt_lon(lon)   # 7 chars
-        mc_s  = f"{int(float(mc)):>3}"  if mc  else "   "
+        mc_s  = f"{int(float(mc)):03d}"  if mc  else "   "
         mk_s  = f"{int(float(mk)):>3}"  if mk  else "   "
         gs_s  = f"{int(float(gs)):>3}"  if gs  else "   "
         td_s  = _fmt_signed(td)         if td  else "   "
@@ -6361,7 +6508,7 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
             w_s    = ""
             w_gap  = "     "      # 5 spaces when no wind (matches PDF: FL→WCP gap = 5)
         wcp_s  = _fmt_signed(wcp)        if wcp  else "   "
-        mh_s   = f"{int(float(mh)):>3}"  if mh   else "   "
+        mh_s   = f"{int(float(mh)):03d}"  if mh   else "   "
         trr_v  = int(float(trr)) if trr else 0
         trr_s  = f"{trr_v:03d}"          if trr_v > 0 else "   "
         tas_s  = f"{int(float(tas)):>3}" if tas  else "   "
@@ -6375,7 +6522,7 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
             str(int(float(tldr))) if tldr else '', ttlt_s.strip(), ttlb_s.strip(), th_s.strip()]) + ']'
 
     # ── Build the navlog ─────────────────────────────────────────────────────
-    fixes = root.findall("navlog/fix")
+    fixes = _flightkeys_step_climbs(root)
     total_dist = sum(_sf(_gt(f, "distance")) for f in fixes)
     cum_dist = []
     run = 0.0
@@ -6637,7 +6784,7 @@ def write_navigation_log(root, flight_info, takeoff_time, fixes_per_page=None):
                               altn_ttime, altn_tfuel, "", "") + "\n"
             nav_log += "-" * 68 + "\n"
 
-    return nav_log
+    return nav_log if "[NAV_A:" in nav_log else ""
 
 
 
@@ -8137,7 +8284,7 @@ def generate_enhanced_howgozit(user_id, output_path=None, gate="", arr_gate="", 
             # WBD header — identical banner and time basis as the WBD page
             # carried at the front of the release (departure time, not the
             # time the PDF happened to be generated).
-            _fos_ctx_wb = _fos_context(xml_root)
+            _fos_ctx_wb = flightkeys_context(xml_root)
             _wbd_cmd    = (f"WBD*{_fos_ctx_wb['flt_disp']}/{_fos_ctx_wb['ddmmm']}"
                            f"/{_fos_ctx_wb['dep_hhmm']} {_fos_ctx_wb['orig']}")
             _sep_line   = "[HRULE]\n"
@@ -8178,7 +8325,7 @@ def generate_enhanced_howgozit(user_id, output_path=None, gate="", arr_gate="", 
 
         # --- WBD identification page goes at the very front of the release ---
         try:
-            _wbd_page = build_wbd_page(xml_root, gate=gate)
+            _wbd_page = build_wbd_page(xml_root, _fos_ctx_wb, gate=_fos_ctx_wb.get("dep_gate", gate))
             _wbd_page = _wbd_page.lstrip("\n").replace("[PAGEBREAK]\n", "", 1)
             # The [RELEASE_CODE:...] marker must stay on line 1 for the
             # footer watermark, so the WBD page is inserted after it.

@@ -1,3 +1,57 @@
+## FlightKeys releases
+
+FlightKeys (AA) uses the Envoy 3936 A4 flight-plan layout with 10-point
+body text, a 68-character route and paired navlog rows. Alternate routes
+appear once on the summary. If there are no printable fixes, page two
+shows `NAVLOG NOT AVAILABLE`. Regenerate an existing release to see the
+updated layout after deployment. The index and DECS forms keep their own
+spacing.
+For a planned climb in SimBrief's `general/stepclimb_string`, FlightKeys
+marks the start fix SC and estimates TOP OF / STEP CLIMB at 1,000 ft/min.
+The printed navlog uses elapsed leg time to interpolate position, distance
+and fuel. These estimates leave the source plan and FMC route unchanged.
+Existing top-of-step entries are retained. Unmatched steps or steps without
+sufficient timing and position data are skipped.
+
+### MobileCCI data in FlightKeys
+
+Import the matching SimBrief flight into MobileCCI or load a pairing leg
+with a matching OFP. The leg stores the pilots and listed cabin attendants,
+booked load and any supplied airport gates. Apply manual or AeroAPI gate
+changes in MobileCCI. A saved assignment takes precedence on reimport.
+An empty gate remains unassigned until a value is supplied.
+
+Generate or regenerate FlightKeys to print the current saved leg. Existing
+issued PDFs keep their original data. The NSC crew list and Overview use
+the same names, base and simulated employee numbers. FI performance times
+remain UTC. NSC and FIL use station-local times and prefer recorded OUT
+and IN over estimates. Flight planning and performance remain OFP-based.
+Standalone flights created before dispatch need a matching SimBrief import
+to populate the roster.
+
+#### FIL/APAX in MobileCCI
+
+Regenerate the FlightKeys release to refresh FIL. The page lists local
+OUT and IN when recorded, otherwise EST or SKD. OFF can appear when only
+wheels-off is recorded. SKED uses pairing times, then the unique master
+timetable match, then the stored schedule. The aircraft column uses FIN.
+
+- A cockpit reporting at base on the first leg of a duty shows ORIG.
+  HOTEL requires a matching prior duty hotel. Otherwise the prior flight
+  on the same duty must end at the departure station. A unique matching
+  inbound pilot roster can fill an unknown cockpit source. Cabin continuity
+  requires a separate match of all listed attendants. Roster matches use a
+  six-hour window. Dashes indicate an unknown source.
+- NEXT SAVED FLIGHT is the earliest uniquely timed, same-registration leg
+  in this pilot's saved records within 24 hours of arrival. The stations must
+  join and known FINs must agree. This is a partial view of aircraft routing.
+  A pairing alone cannot establish the next aircraft flight.
+- CNX uses a valid saved `connecting_pax` count when present. Otherwise
+  the printed count uses simulation defaults of 30% of PSG at configured destination hubs and 5%
+  elsewhere, without a printed asterisk or footnote. See `fil_apax.py` for operator mappings. Unconfigured networks
+  display dashes when a positive load has no count. The SimBrief import
+  currently provides the load only. No live connection feed is used.
+
 ## WebACARS device connection
 
 WebACARS shows a CCI login overlay until this browser is authorized. Sign in to CCI and approve the device once; no route or SimBrief entry is required on the authorization screen. Then use AOC Preflight FROM, TO and numeric SimBrief ID to resolve and initialize the owned CCI flight. Flight number, date, release and W/B targets are derived; loading remains an explicit action. Each browser stores its own local HttpOnly device cookie; remote capabilities stay in private local bridge files. Authorization expires after 90 days or revocation. The first verified SimBrief ID remains pinned to that device grant. An existing owned CCI flight is required to anchor the grant; no schema migration is needed.

@@ -33,6 +33,63 @@ def fixture(count=2):
     return root
 
 
+
+class StepClimbTests(unittest.TestCase):
+    def plan(self, steps="KORF/0330/FIX1/0350"):
+        root = fixture(5)
+        ET.SubElement(root.find("general"), "stepclimb_string").text = steps
+        for i, f in enumerate(root.findall("navlog/fix")):
+            for tag, value in dict(name=f"FIX{i}", ident=f"FIX{i}", altitude_feet=33000 if i < 2 else 35000,
+                                   pos_lat=40, pos_long=-80+i, distance=40, time_leg=240,
+                                   time_total=i*240, fuel_leg=400, fuel_totalused=i*400).items():
+                f.find(tag).text = str(value)
+        return root
+
+    def test_split_and_preserve_original(self):
+        root = self.plan()
+        original = ET.tostring(root)
+        rows = M._flightkeys_step_climbs(root)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[1].findtext("ident"), "SC")
+        self.assertEqual(rows[2].findtext("name"), "TOP OF STEP CLIMB")
+        self.assertEqual(float(rows[2].findtext("pos_long")), -78.5)
+        self.assertEqual(float(rows[2].findtext("time_total")), 360)
+        self.assertEqual(float(rows[2].findtext("fuel_totalused")), 600)
+        for key in ("distance", "time_leg", "fuel_leg"):
+            self.assertEqual(sum(float(f.findtext(key)) for f in rows[2:4]),
+                             float(root.findall("navlog/fix")[2].findtext(key)))
+        self.assertEqual(ET.tostring(root), original)
+        self.assertIn("TOP OF STEP CLIMB", M.write_navigation_log(root, {}, "1835"))
+
+    def test_cross_fix_and_dateline(self):
+        root = self.plan()
+        fixes = root.findall("navlog/fix")
+        fixes[2].find("time_leg").text = "60"
+        fixes[2].find("pos_long").text = "179"
+        fixes[3].find("pos_long").text = "-179"
+        rows = M._flightkeys_step_climbs(root)
+        self.assertEqual(rows[2].findtext("altitude_feet"), "34000")
+        self.assertEqual(float(rows[3].findtext("time_leg")), 60)
+        self.assertEqual(float(rows[3].findtext("pos_long")), 179.5)
+
+    def test_adjacent_climbs_and_exact_boundary(self):
+        root = self.plan("KORF/33000/FIX1/37000/FIX2/39000")
+        rows = M._flightkeys_step_climbs(root)
+        self.assertEqual([f.findtext("name") for f in rows[1:5]],
+                         ["FIX1", "TOP OF STEP CLIMB", "FIX2", "TOP OF STEP CLIMB"])
+        self.assertEqual(rows[3].findtext("ident"), "SC")
+        self.assertEqual(float(rows[3].findtext("time_leg")), 0)
+
+    def test_no_duplicate_or_unsupported_climbs(self):
+        for steps in ("", "KORF/330/FIX1/310", "KORF/330/MISSING/350", "KORF/330/FIX4/350"):
+            root = self.plan(steps)
+            self.assertEqual(M._flightkeys_step_climbs(root), root.findall("navlog/fix"))
+        for key, value in (("name", "TOP OF STEP CLIMB"), ("time_leg", ""), ("pos_lat", "")):
+            root = self.plan()
+            root.findall("navlog/fix")[2].find(key).text = value
+            self.assertEqual(M._flightkeys_step_climbs(root), root.findall("navlog/fix"))
+
+
 class ReferenceLayoutTests(unittest.TestCase):
     def test_step_points_and_navaids_use_exactly_two_rows(self):
         import pdfplumber

@@ -50,7 +50,7 @@ from nac_qualifications import can_cover, position
 import release_engine
 from dispatch_tps_override import (OverrideError, parse_many as parse_many_dispatch_tps_overrides,
                                    parse as parse_dispatch_tps_override)
-from fos_pages import AIRLINE_IATA, synthesize_crew
+from fos_pages import AIRLINE_IATA, cci_roster
 from models import (
     db, User, Leg, PbsImport, PairingPack, SignatureLog, ReleaseCache, TripCheckIn,
     Document, DocumentAck, Message, ScheduleWorkbook, AvioFlight,
@@ -1353,6 +1353,11 @@ def _store_leg(leg, *, new_leg=False, existing=None):
         if "ofp_est_out_utc" in leg or "ofp_est_in_utc" in leg:
             for key in ("ofp_est_out_utc", "ofp_est_in_utc"):
                 merged[key] = leg.get(key, "")
+        # A CCI gate assignment supersedes the imported plan on redispatch.
+        for key in ("dep_gate", "arr_gate"):
+            if (existing.data.get(key + "_assigned") or
+                    (existing.data.get("aero_suggestion") and existing.data.get(key))):
+                merged[key] = existing.data.get(key, "")
         merged["signed_in"] = existing.data.get("signed_in") or leg.get("signed_in", False)
         merged["fit_for_duty"] = existing.data.get("fit_for_duty") or leg.get("fit_for_duty", False)
         _keep_published_schedule(merged, existing.data)
@@ -1510,6 +1515,10 @@ def generate():
                     and _display_airline_iata(src_row.data.get("airline_iata") or src_row.data.get("airline_icao"))
                     in ("", _display_airline_iata(leg.get("airline_iata") or leg.get("airline_icao")))):
                 standalone = src_row
+            for key in ("dep_gate", "arr_gate"):
+                if src_row.data.get(key + "_assigned") and _dates_match(src_row.dep_date, leg.get("dep_date")):
+                    leg[key] = src_row.data.get(key, "")
+                    leg[key + "_assigned"] = True
             for key in (
                 "seq", "position", "base", "duty_time", "ground_time",
                 "hotel_details", "limo_details", "dep_gate", "arr_gate",
@@ -4350,6 +4359,9 @@ def set_gates(leg_id):
         changes["dep_gate"] = body["dep_gate"]
     if "arr_gate" in body:
         changes["arr_gate"] = body["arr_gate"]
+    for key in ("dep_gate", "arr_gate"):
+        if key in changes:
+            changes[key + "_assigned"] = True
     # Stored so the panel can be repainted later without another lookup —
     # see DEFAULT_LEG["aero_suggestion"]. Guarded to a dict so a malformed
     # body can't put a string or a list where the page expects an object.
@@ -5993,6 +6005,20 @@ _RELEASE_FALLBACK = ("masterlog", "TPS")
 FORMAT_REPORT_TYPES = {"jetplan": "TLR", "fos": "TPS", "hawaiian": "TPS", "northjet": "TLR", "midwestern": "TPS", "delta": "TLR"}
 
 
+def _fil_schedule(record):
+    """Resolve crew and aircraft separately, scoped to the signed-in pilot."""
+    from fil_apax import details
+
+    others = [data for (data,) in db.session.query(Leg.data).filter(
+        Leg.user_id == current_user.id, Leg.id != record["id"]) if data]
+
+    def timezone_name(code):
+        return (_AIRPORT_TZ.get(_airport_icao(code)) or {}).get("tz")
+
+    info = details(record, [record, *others], _pbs_sequences(), _airport_iata, timezone_name)
+    return {**record, "fil_apax": info}
+
+
 def _release_choice(record):
     """(ofp_format, report_type) for this leg — the pilot's Settings when
     they have set one, otherwise the operator's own default.
@@ -6511,7 +6537,8 @@ def generate_release(leg_id):
                 user_id, gate=record.get("dep_gate", ""), arr_gate=record.get("arr_gate", ""),
                 generation=generation, ofp_format=_fmt, report_type=_rpt,
                 pairing_seq=record.get("seq", ""), mot=_release_mot_display(record),
-                schedule=record, takeoff_output=takeoff_output, extras=release_extras, **loadplan_kwargs)
+                schedule=_fil_schedule(record) if _fmt == "masterlog" else record,
+                takeoff_output=takeoff_output, extras=release_extras, **loadplan_kwargs)
     except OverrideError as e:
         return jsonify(error=str(e)), 422
     except RuntimeError as e:
@@ -7172,15 +7199,8 @@ def render_fos_html(leg, default_view=""):
     crew_list = [entry for entry in crew_list
                  if str(entry).strip().split(" ", 1)[0].upper() != "PU"]
     ctx["crew_display"] = ", ".join(crew_list)
-    # DOM (domicile) is the pilot's actual crew base from the PBS bid-pack's
-    # own title block (pbs_parser's "BASE <code> ..." line) — not the leg's
-    # destination, which was wrong (a crew's domicile doesn't change leg to
-    # leg). Falls back to destination only for a leg with no PBS origin at
-    # all (e.g. a bare SimBrief-only leg never merged from a bid pack).
-    roster = synthesize_crew(
-        ctx.get("flight_number", ""), ctx.get("dep_date", ""),
-        ctx.get("base") or ctx.get("destination", ""), crew_list,
-    )
+    # Use the same leg identity and domicile as the printed FlightKeys list.
+    roster = cci_roster(ctx)
     # Overview's Crew accordion shows the full roster (CA/FO/FA — real
     # SimBrief names when this leg's been dispatched) with DOM (crew
     # domicile/base) and employee number columns, same shape as the
@@ -7196,7 +7216,7 @@ def render_fos_html(leg, default_view=""):
     # The displayed roster excludes Purser, so its count needs no special
     # exception: it is simply the exact roster shown to the pilot.
     working_crew = roster
-    ctx["crew_count"] = f"{len(working_crew)}/{len(working_crew)}"
+    ctx["crew_count"] = f"{len(working_crew)}/{len(working_crew)}" if roster else "—"
     ctx["leg_id"] = str(leg.get("id", ""))
     ctx["origin_icao"] = _airport_icao(ctx.get("origin", ""))
     ctx["destination_icao"] = _airport_icao(ctx.get("destination", ""))

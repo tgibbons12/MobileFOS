@@ -11,6 +11,7 @@ MASTERLOG.fetch_simbrief_data() calls sys.exit(1) on failure, which would
 be fatal to import for a merge step that should fail softly instead.
 """
 
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
@@ -92,12 +93,18 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         if not offset_raw:
             return zulu
         try:
-            offset = int(float(offset_raw))
-        except ValueError:
+            offset = round(float(offset_raw) * 60)
+        except (ValueError, OverflowError):
             return zulu
-        h, m = zulu.split(":")
-        local_h = (int(h) + offset) % 24
-        return f"{local_h:02d}:{m}"
+        h, m = map(int, zulu.split(":"))
+        minutes = (h * 60 + m + offset) % 1440
+        return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+    def gate(station):
+        value = text(station + "/gate").upper()
+        if value in {"NONE", "N/A", "TBD", "UNKNOWN"}:
+            return ""
+        return value if re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{0,11}", value) else ""
 
     # SimBrief's <crew> block supplies pilots and individual flight
     # attendants. Purser is deliberately excluded from every app roster and
@@ -116,6 +123,9 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         for el in root.findall("crew/fa")
         if el is not None and el.text and el.text.strip()
     ]
+
+    crew = [" ".join(entry.split()) for entry in crew
+            if any(ch.isalpha() for ch in entry[3:]) and entry[3:].upper() not in {"N/A", "NONE"}]
 
     def fuel_lbs(path):
         raw = text(path)
@@ -222,6 +232,8 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         # this field should stay blank so the caller's own fallback chain
         # (PBS pairing operator, then no prefix at all) can take over.
         "airline_iata": airline_iata(airline_icao, airline_iata_raw) if (airline_icao or airline_iata_raw) else "",
+        "dep_gate": gate("origin"),
+        "arr_gate": gate("destination"),
         "origin": text("origin/icao_code"),
         "destination": text("destination/icao_code"),
         # Enroute waypoints only (no orig/dest) — same general/route path
@@ -272,7 +284,7 @@ def fetch_ofp_leg_fields(simbrief_user, timeout=15):
         "planned_zfw_lbs": planned_weight_lbs("weights/est_zfw"),
         "planned_tow_lbs": planned_weight_lbs("weights/est_tow"),
         "planned_ldw_lbs": planned_weight_lbs("weights/est_ldw"),
-        "customer_load": text("general/passengers"),
+        "customer_load": text("general/passengers") or text("weights/pax_count"),
         "flight_time": seconds_to_hhmm("times/sched_block"),
         "crew": crew,
         # Fuel figures — paths match what MASTERLOG.py already reads

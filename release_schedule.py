@@ -9,6 +9,11 @@ from schedule_source import schedule_rows
 _record = ContextVar('release_schedule_record', default=None)
 
 
+def current_leg():
+    """The owning CCI leg for this generation only. Never retain it globally."""
+    return _record.get() or {}
+
+
 def recorded_actual_times():
     """Only recorded, timezone-aware OOOI events; never substitute estimates."""
     record = _record.get() or {}
@@ -67,6 +72,12 @@ def _master_clocks(root):
     number = (root.findtext('general/flight_number') or '').strip().lstrip('0')
     airline = (root.findtext('general/icao_airline') or '').strip().upper()
     origin, destination = _airport(root, 'origin'), _airport(root, 'destination')
+    return master_clocks_for(number, airline, origin, destination)
+
+
+def master_clocks_for(number, airline, origin, destination):
+    """Unique published local clocks for a flight in either direction."""
+    number = str(number or "").strip().lstrip("0")
     matches = set()
     for row in schedule_rows():
         if airline and row[15].upper() != airline:

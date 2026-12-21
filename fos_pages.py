@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import random
+import textwrap
 from datetime import datetime, timedelta, timezone
 
 LOG = logging.getLogger(__name__)
@@ -181,6 +182,78 @@ def build_context(root):
     return ctx
 
 
+def cci_roster(leg):
+    """Shared crew list for Overview and the printed NSC page."""
+    entries = leg.get("crew") or []
+    if isinstance(entries, str):
+        entries = [entries]
+    entries = [" ".join(e.split()) for e in entries if isinstance(e, str) and e.strip()]
+    if not entries:
+        return []
+    return synthesize_crew(leg.get("flight_number", ""), leg.get("dep_date", ""),
+                           leg.get("base") or "--", entries)
+
+
+def flightkeys_context(root):
+    """Resolve MobileCCI fields once for the FlightKeys release and DECS pages."""
+    from release_schedule import current_leg, recorded_actual_times
+    from turn_times import minutes
+
+    leg = current_leg()
+    c = build_context(root)
+
+    if not leg.get("flight_number"):
+        return c
+    for key in ("dep_gate", "arr_gate", "base", "seq", "customer_load"):
+        value = leg.get(key)
+        c[key] = " ".join(str(value).split()) if value is not None and str(value).strip() else "--"
+    c["roster"] = cci_roster(leg)
+    c["fil_apax"] = leg.get("fil_apax") or {}
+    c["connecting_pax"] = leg.get("connecting_pax")
+    c["fil_tail"] = str(leg.get("tail_number") or "").strip().upper()
+    c["fil_fin"] = leg.get("fin") or _txt(root, "aircraft/fin") or "--"
+    c["fil_operator"] = leg.get("airline_icao") or c["airline"]
+    if c["customer_load"] == "--":
+        c["customer_load"] = _txt(root, "general/passengers") or _txt(root, "weights/pax_count") or "--"
+    for role in ("CA", "FO"):
+        c[role] = next((m["name"] for m in c["roster"] if m["seat"] == role), "--")
+
+    # NSC/FIL use station local clocks. FI's performance rows stay in UTC.
+    actual = recorded_actual_times()
+    from release_schedule import published_timing
+    published = published_timing(root)
+    for event, station in (("out", "orig"), ("in", "dest")):
+        offset = _num(root, "times/" + station + "_timezone")
+        shift = timedelta(hours=offset if abs(offset) <= 14 else 0)
+        for kind in ("sched", "est"):
+            key = kind + "_" + event
+            local = c[key] + shift
+            clock = minutes((leg.get("pairing_" + key) if kind == "sched" else "") or leg.get(key))
+            if kind == "sched" and published["source"] in ("pairing", "master schedule"):
+                key_utc = "out" if event == "out" else "into"
+                clock = round((published[key_utc] + shift.total_seconds()) / 60) % 1440
+            if clock is not None:
+                # Choose the nearest local day around midnight.
+                delta = (clock - local.hour * 60 - local.minute + 720) % 1440 - 720
+                local += timedelta(minutes=delta)
+            c["local_" + key] = local
+        c["latest_" + event] = (actual[event] + shift if event in actual
+                                else c["local_est_" + event])
+        if event in actual:
+            c["fil_" + event] = (event.upper(), _hhmm(c["latest_" + event]))
+        elif event == "out" and "off" in actual:
+            c["fil_out"] = ("OFF", _hhmm(actual["off"] + shift))
+        elif leg.get("est_" + event) or _txt(root, "times/est_" + event):
+            c["fil_" + event] = ("EST", _hhmm(c["local_est_" + event]))
+        else:
+            c["fil_" + event] = ("SKD", _hhmm(c["local_sched_" + event]))
+    day = c["local_sched_out"]
+    c.update(dd=day.strftime("%d"), ddmmm=_ddmmm(day),
+             ddMmm=f"{day.day:02d}{_MONTHS[day.month - 1].title()}",
+             dep_hhmm=_hhmm(c["latest_out"]))
+    return c
+
+
 def _head(cmd, ctx, routing=True):
     out = "\n[PAGEBREAK]\n"
     out += banner(cmd)
@@ -223,12 +296,44 @@ def build_wbd_page(root, ctx=None, gate=""):
 # ---------------------------------------------------------------------------
 # NSC — flight/crew status (the crew list page)
 # ---------------------------------------------------------------------------
+def _cci_nsc(c, cmd, mot):
+    def stamp(key):
+        return c[key].strftime("%H%M/%d")
+
+    mot = "".join(ch for ch in str(mot or "") if ch.isdigit())[:4] or "----"
+    out = _head(cmd, c)
+    out += f"{c['flt_disp']}/{c['dd']} 1A {c['tail'] or c['fin']}   AS OF {c['stamp']}\n\n"
+    out += "     STA SKD      LATEST       GATE      S/R\n"
+    out += f"DEP {c['orig']} {stamp('local_sched_out')}  OUT {stamp('latest_out')}  {c['dep_gate']}\n"
+    out += f"ARV {c['dest']} {stamp('local_sched_in')}  IN  {stamp('latest_in')}  {c['arr_gate']}\n\n"
+    out += "BASE SEAT SEN  NAME                         EMP     SEQ       MOT   LMT\n"
+    cabin = 0
+    for member in c["roster"]:
+        seat = member["seat"].upper()
+        if seat == "FA":
+            cabin += 1
+            seat = f"{cabin:02d}"
+        duty = mot if seat in ("CA", "FO") else "N/A"
+        name = member["name"]
+        # Keep employee and sequence columns aligned for long names.
+        lines = textwrap.wrap(name, width=28) or ["--"]
+        out += (f"{member['dom']:<4} {seat:<4} ---- {lines[0]:<29}{member['emp']:<8}"
+                f"{c['seq']:<10}{duty:<6}----\n")
+        for continuation in lines[1:]:
+            out += f"{'':15}{continuation}\n"
+    if not c["roster"]:
+        out += "CREW NOT AVAILABLE\n"
+    return out + "\nDEADHEADING\nBASE SEAT NAME                  EMP    SEQ         MOT\n----\nEND\n"
+
+
 def build_nsc_page(root, ctx=None, cpt="", fo="", gate="", arr_gate="", seq="", mot=""):
     ctx = ctx or build_context(root)
     c   = ctx
     rng = c['rng']
     cmd = f"NSC/{c['flt_disp']}/{c['ddmmm']}/{c['orig']}/{c['dep_hhmm']}"
 
+    if "roster" in c:
+        return _cci_nsc(c, cmd, mot)
     base      = c['dest']
     gate      = gate or (_txt(root, 'origin/gate') or "A2")
     arr_gate  = arr_gate or (_txt(root, 'destination/gate') or f"L{rng.randint(2, 30)}")
@@ -357,8 +462,8 @@ def build_fi_page(root, ctx=None, cpt="", gate="", arr_gate=""):
     rng = c['rng']
     cmd = f"FI{c['flt_disp']}/{c['ddMmm']}/{c['dep_hhmm']} {c['orig']}"
 
-    gate     = gate or (_txt(root, 'origin/gate') or "A2")
-    arr_gate = arr_gate or (_txt(root, 'destination/gate') or f"L{rng.randint(2, 30)}")
+    gate     = c.get("dep_gate") or gate or (_txt(root, 'origin/gate') or "A2")
+    arr_gate = c.get("arr_gate") or arr_gate or (_txt(root, 'destination/gate') or f"L{rng.randint(2, 30)}")
     payload  = int(round(_num(root, 'weights/payload')))
     tow      = int(round(_num(root, 'weights/est_tow')))
     fuel_ob  = int(round(_num(root, 'fuel/plan_ramp')))
@@ -403,7 +508,9 @@ def build_fi_page(root, ctx=None, cpt="", gate="", arr_gate=""):
     out += (f"FLT {airline} {c['flt_disp']} {c['orig']} -{c['dest']}"
             f"     2 {c['ddmmm']}{'':14}{c['stamp']:>9}\n")
     out += "\n"
-    out += f"01 {c['fin']}  NONE N/R        CAPT {_cap(cpt)} C1\n"
+    captain = c.get("CA", cpt)
+    printed = "--" if captain == "--" else _cap(captain)
+    out += f"01 {c['fin']}  NONE N/R        CAPT {printed} C1\n"
     out += f"GRN OBJ  {rng.randint(20, 45)} D        **ACARS**  **PRINTER**\n"
     out += "\n"
     out += f"PAYLOAD   T/O WGT   FUEL OB    GATES {gate}  /{arr_gate}\n"
@@ -451,6 +558,24 @@ def build_fil_page(root, ctx=None):
     cmd = f"FIL{c['flt_disp']}/{c['ddMmm']}/{c['dep_hhmm']} {c['orig']}/APAX"
 
     pax  = int(_num(root, 'weights/pax_count'))
+    if "fil_apax" in c:
+        from fil_apax import connections, row
+        info = c["fil_apax"]
+        out = _head(cmd, c)
+        out += f"FIL {c['flt_disp']}/{c['ddmmm']} {c['orig']}  APAX{'':28}{c['stamp']:>9}\n"
+        out += "\nDEP/ARV **DEPARTURE** ** ARRIVAL **              CREW SOURCE\n"
+        out += "STA STA ACT TIME SKED ACT TIME SKED PSG  CNX A/C COCKPIT F/A\n"
+        cnx = connections(c["customer_load"], c["connecting_pax"], c["fil_operator"], c["dest"])
+        out += row(c["orig"], c["dest"], c["fil_out"], _hhmm(c["local_sched_out"]),
+                   c["fil_in"], _hhmm(c["local_sched_in"]), c["customer_load"], cnx,
+                   c["fil_fin"], info.get("sources", ("--", "--")))
+        n = info.get("next")
+        if n and (not c["tail"] or c["tail"].upper() == c["fil_tail"]):
+            out += f"\nFIL {n['number']}/{n['day']}   NEXT SAVED FLIGHT - SAME TAIL\n"
+            cnx = connections(n["pax"], n["cnx"], n["operator"], n["destination"])
+            out += row(n["origin"], n["destination"], n["out"], n["sched_out"],
+                       n["in"], n["sched_in"], n["pax"], cnx, n["fin"] or c["fil_fin"], n["sources"])
+        return out + "\nEND OF DISPLAY\n"
     cnx  = rng.randint(0, max(1, pax // 4))
     seq  = f"{rng.randint(4000, 4999)}/{c['ddmmm']}"
 
