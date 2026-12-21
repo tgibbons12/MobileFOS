@@ -388,6 +388,39 @@ def get_report_type() -> str:
 # ===========================================================================
 
 
+def _fky_labels(name, ident):
+    """Display North Atlantic NW coordinates without changing filed identifiers."""
+    name, ident = name.strip().upper(), ident.strip().upper()
+    if ident == 'LEBL' and name.endswith('/EL PRAT'):
+        return 'EL PRAT', ident
+    step = ident == 'SC' or ident.endswith(' SC')
+    raw = name if step else (ident or name)
+    match = re.fullmatch(r'(\d{2})(00|30)?N(0\d{2})(00)?W', raw)
+    if match and int(match[1]) < 90:
+        lat, mins, lon, _ = match.groups()
+        half = mins == '30'
+        label = f'N{lat}30W{lon}00' if half else f'N{lat}W{lon}'
+        short = 'H' + lat + lon[1:] if half else lat + lon[1:] + 'N'
+        return label, short + (' SC' if step else '')
+    return name or ident, ident
+
+
+def _fky_ident(fix):
+    name, ident = _fky_labels(fix.findtext('name') or '', fix.findtext('ident') or '')
+    return ident or name
+
+
+def _fky_label_lines(name, ident):
+    name, ident = _fky_labels(name, ident)
+    step = re.fullmatch(r'(TOP|BOTTOM) OF STEP (CLIMB|DESCENT)', name)
+    if step:
+        return [step[1] + ' OF', 'STEP ' + step[2]]
+    lines = textwrap.wrap(name, width=14) or ['']
+    if ident and ident != name:
+        lines.extend(textwrap.wrap(ident, width=14))
+    return lines
+
+
 def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None, header_fn=None):
     """Render the navigation log as a bordered table matching the SimBrief OFP PDF style.
 
@@ -466,18 +499,10 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
         return y - HDR_H
 
     def _name_lines(vals_a, vals_b):
-        name = str(vals_a[0]).strip()
-        ident = str(vals_b[0]).strip()
-        step = re.fullmatch(r'(TOP|BOTTOM) OF STEP (CLIMB|DESCENT)', name.upper())
-        if step:
-            return [step[1] + ' OF', 'STEP ' + step[2]]
-        if ident and ident.upper() != name.upper():
-            # Navaid/airport name above its identifier; never append a third row.
-            return [name, ident]
-        return [name]
+        return _fky_label_lines(str(vals_a[0]), str(vals_b[0]))
 
     def _pair_height(vals_a, vals_b):
-        return ROW_H * 2
+        return ROW_H * 2 + LEADING * max(0, len(_name_lines(vals_a, vals_b)) - 2)
 
     def _draw_pair(canvas, y, vals_a, vals_b, shade):
         """Draw two-row fix entry. Returns new y."""
@@ -697,12 +722,16 @@ def _draw_navlog_table(c, navlog_lines, font_name, font_size=8.5, footer_fn=None
     pg_top = TOP_Y
     nav_pages = 1
 
-    for ra, rb in pairs:
+    for pair_index, (ra, rb) in enumerate(pairs):
         # ── Alternate section banner ──────────────────────────────────────────
         if ra.strip().startswith("[ALTN_BANNER:"):
             banner_text = ra.strip()[len("[ALTN_BANNER:"):-1]
             # Keep the banner, column labels and first alternate fix together.
-            if y - BANNER_H - HDR_H - ROW_H * 2 < BOT_Y + 4:
+            first_height = ROW_H * 2
+            if pair_index + 1 < len(pairs):
+                a, b = pairs[pair_index + 1]
+                first_height = _pair_height(_split_a(a), _split_b(b))
+            if y - BANNER_H - HDR_H - first_height < BOT_Y + 4:
                 _border(c, pg_top, y)
                 if footer_fn:
                     footer_fn(c, PW, PH)
@@ -1539,8 +1568,10 @@ def _add_index_links(path, links, page_offset=0):
                 LOG.warning(f"[INDEX] target page {target} outside document "
                             f"({n_pages} pages) — link skipped")
                 continue
-            writer.add_annotation(page_number=src,
+            annotation = writer.add_annotation(page_number=src,
                                   annotation=Link(rect=rect, target_page_index=dst))
+            # Internal destinations in a local PDF are page references.
+            annotation["/Dest"][0] = writer.pages[dst].indirect_reference
             added += 1
         if added:
             with open(path, "wb") as fh:
@@ -1905,8 +1936,9 @@ def save_as_pdf(filename, content):
                 try:
                     b64 = str(line)[len("[PDF_BLOB:"):-1]  # strip marker
                     blob_bytes = base64.b64decode(b64)
-                    # Finish the current portrait page so the blob inserts cleanly
+                    # The packet owns the header, release number and absolute index.
                     if y < height - page_margin:
+                        _draw_release_footer(c, width, height)
                         c.showPage()
                     # Write current canvas state to buffer then merge
                     _pre_buf = c._output_buf
@@ -1921,7 +1953,16 @@ def save_as_pdf(filename, content):
                             _writer.add_page(_pg)
                     _rdr_blob = PdfReader(io.BytesIO(blob_bytes))
                     for _pg in _rdr_blob.pages:
-                        _writer.add_page(_pg)
+                        _number = len(_writer.pages) + 1 - _ph_offset
+                        _overlay = io.BytesIO()
+                        _cv = canvas.Canvas(_overlay, pagesize=A4)
+                        _cv.setFont(font_name, font_size)
+                        _cv.drawString(left_margin, A4[1] - page_margin,
+                                       _ph_l1_template.replace("{PAGE}", str(_number)))
+                        _draw_release_footer(_cv, *A4)
+                        _cv.save()
+                        _writer.add_page(_pg).merge_page(PdfReader(io.BytesIO(_overlay.getvalue())).pages[0])
+                    page_count = len(_writer.pages) + 1
                     _merged_buf = io.BytesIO()
                     _writer.write(_merged_buf)
                     _merged_buf.seek(0)
@@ -1938,7 +1979,6 @@ def save_as_pdf(filename, content):
                     width, height = A4
                     current_orientation = "portrait"
                     y = height - page_margin
-                    page_count += 1
                     i += 1
                     continue
                 except Exception as _blob_err:
@@ -2153,7 +2193,6 @@ def save_as_pdf(filename, content):
 
         # Save canvas and write final PDF to disk
         c.save()  # flush canvas to _output_buf
-        _prefix_pages = 0
         if hasattr(c, '_pdf_prefix_pages') and hasattr(c, '_output_buf'):
             try:
                 # pypdf imported at module level
@@ -2161,7 +2200,6 @@ def save_as_pdf(filename, content):
                 c._pdf_prefix_pages.seek(0)
                 for _pg in PdfReader(c._pdf_prefix_pages).pages:
                     _final.add_page(_pg)
-                    _prefix_pages += 1
                 c._output_buf.seek(0)
                 for _pg in PdfReader(c._output_buf).pages:
                     _final.add_page(_pg)
@@ -2175,7 +2213,7 @@ def save_as_pdf(filename, content):
             c._output_buf.seek(0)
             with open(filename, "wb") as _fh:
                 _fh.write(c._output_buf.read())
-        _add_index_links(filename, _index_links, page_offset=_prefix_pages)
+        _add_index_links(filename, _index_links)
         LOG.info(f"PDF saved: {filename}")
         LOG.debug(f"[DBG: Pages created: {page_count}")
         LOG.debug(f"[DBG: Total lines written: {lines_written}")
@@ -3741,20 +3779,21 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
             def _fp_local(ts, tz):
                 return datetime.fromtimestamp(ts + tz * 3600, tz=timezone.utc).strftime('%H%M')
 
+            _fp_width = max([6] + [len(_fky_ident(f)) for f in root.findall('navlog/fix')])
             # Header block
             howgozit += f"- FLT {_fp_flt} {origin_iata}-{destination_iata}"
             howgozit += f"   SKD ARR {_fp_local(_fp_sched_in, _fp_dest_tz)}L\n"
             howgozit += f"{'':26}ETA      {_fp_local(_fp_est_in, _fp_dest_tz)}L\n"
             howgozit += f"{'':26}LATE     {abs(_fp_late_min):04d}\n"
             howgozit += "\n"
-            howgozit += f"{'OUT':<6} {_fp_utc(_fp_sched_out)}           {_fp_plan_ramp/1000:>5.1f}    TOT / CTR\n"
-            howgozit += f"{'OFF':<6} {_fp_utc(_fp_sched_off)}           {(_fp_plan_ramp - _fp_taxi)/1000:>5.1f}\n"
+            howgozit += f"{'OUT':<{_fp_width}} {_fp_utc(_fp_sched_out)}           {_fp_plan_ramp/1000:>5.1f}    TOT / CTR\n"
+            howgozit += f"{'OFF':<{_fp_width}} {_fp_utc(_fp_sched_off)}           {(_fp_plan_ramp - _fp_taxi)/1000:>5.1f}\n"
             howgozit += "\n"
 
             # Fix rows — skip TOC/TOD/RWY-type pseudo-fixes with no ident
             _seen_fp = set()
             for _fpf in root.findall('navlog/fix'):
-                _fp_ident = (_fpf.findtext('ident') or _fpf.findtext('name') or '').strip().upper()
+                _fp_ident = _fky_ident(_fpf)
                 if not _fp_ident or _fp_ident in _seen_fp:
                     continue
                 _seen_fp.add(_fp_ident)
@@ -3775,14 +3814,14 @@ def parse_simbrief_data_to_howgozit_with_ofp(xml_data, takeoff_time, gate="", ar
                 else:
                     _fp_mid = f"{_fp_fl:03d}/---"
 
-                howgozit += f"{_fp_ident:<6} {_fp_fix_utc}  {_fp_mid}  {_fp_fpo/1000:>5.1f}\n"
+                howgozit += f"{_fp_ident:<{_fp_width}} {_fp_fix_utc}  {_fp_mid}  {_fp_fpo/1000:>5.1f}\n"
 
             # ON / IN rows using last navlog fix wind dir for runway
             _fp_last_fix = root.findall('navlog/fix')[-1] if root.findall('navlog/fix') else None
             _fp_rwy_wd = int(_fp_last_fix.findtext('wind_dir', '0')) if _fp_last_fix is not None else 0
             _fp_rwy_s  = f"{_fp_rwy_wd:03d}" if _fp_rwy_wd else "073"
-            howgozit += f"{'ON':<6} {_fp_utc(_fp_est_on)}  {_fp_rwy_s}/---  {_fp_plan_ldg/1000:>5.1f}\n"
-            howgozit += f"{'IN':<6} {_fp_utc(_fp_est_in)}  {_fp_rwy_s}/---  {_fp_plan_ldg/1000:>5.1f}\n"
+            howgozit += f"{'ON':<{_fp_width}} {_fp_utc(_fp_est_on)}  {_fp_rwy_s}/---  {_fp_plan_ldg/1000:>5.1f}\n"
+            howgozit += f"{'IN':<{_fp_width}} {_fp_utc(_fp_est_in)}  {_fp_rwy_s}/---  {_fp_plan_ldg/1000:>5.1f}\n"
         except Exception as _fpe:
             LOG.warning(f"Flight progress report error: {_fpe}")
 
@@ -5328,7 +5367,7 @@ def write_nat_tracks_section(root):
         return ""
 
 
-def _build_etops_oceanic_pdf(root):
+def _build_etops_oceanic_pdf(root, embedded=False):
     """
     ETOPS Critical Fuel Scenario + Oceanic Route Verification pages.
     Uses navlog-table drawing primitives:
@@ -5441,20 +5480,11 @@ def _build_etops_oceanic_pdf(root):
         try: vv = int(float(v)); return f"{'T' if vv>=0 else 'H'}{abs(vv):03d}"
         except: return "T000"
 
-    def gc_bearing(la1, lo1, la2, lo2):
-        try:
-            la1,lo1,la2,lo2 = map(math.radians,[la1,lo1,la2,lo2])
-            dlo = lo2-lo1
-            x_ = math.sin(dlo)*math.cos(la2)
-            y_ = math.cos(la1)*math.sin(la2)-math.sin(la1)*math.cos(la2)*math.cos(dlo)
-            return round(math.degrees(math.atan2(x_,y_)) % 360)
-        except: return None
-
     # ── Drawing primitives (navlog style) ────────────────────────────────────
     class PageState:
         def __init__(self):
             self.y        = PH - TM
-            self.page_num = 6
+            self.page_num = 1
             self.box_top  = PH - TM
     _s = PageState()
 
@@ -5534,6 +5564,8 @@ def _build_etops_oceanic_pdf(root):
         _s.y -= total_h
 
     def draw_page_header(page_num):
+        if embedded:
+            return
         rel  = (root.findtext("general/release") or "").strip()
         orig = (root.findtext("origin/icao_code") or "").strip()
         dest = (root.findtext("destination/icao_code") or "").strip()
@@ -5746,7 +5778,8 @@ def _build_etops_oceanic_pdf(root):
     fixes = root.findall("navlog/fix")
 
     ocn_fixes = []
-    if fixes and entry_lat is not None and exit_lat is not None:
+    ei = xi = None
+    if fixes:
         ocn_idx = [i for i,f in enumerate(fixes)
                    if (_gf(f,"fir") or "").strip().upper() in OCEANIC_FIRS]
         if ocn_idx:
@@ -5757,7 +5790,7 @@ def _build_etops_oceanic_pdf(root):
             raw_ei, raw_xi = ocn_idx[0], ocn_idx[-1]
             ei = max(0, raw_ei - 1)
             xi = raw_xi
-        else:
+        elif entry_lat is not None and exit_lat is not None:
             PROX = 0.40
             def cdist(la1,lo1,la2,lo2):
                 try: return abs(float(la1)-float(la2))+abs(float(lo1)-float(lo2))
@@ -5783,133 +5816,9 @@ def _build_etops_oceanic_pdf(root):
             if ei is not None and xi is not None and ei>xi: ei,xi=xi,ei
         ocn_fixes = fixes[ei:xi+1] if (ei is not None and xi is not None) else []
 
-    def fmt_lat_ocn(lf):
-        hem="N" if lf>=0 else "S"; a=abs(lf); d=int(a); m=round((a-d)*600)
-        return f"{hem}{d:02d}{m:03d}"
-    def fmt_lon_ocn(lf):
-        hem="E" if lf>=0 else "W"; a=abs(lf); d=int(a); m=round((a-d)*600)
-        return f"{hem}{d:03d}{m:03d}"
-
     if ocn_fixes:
-        # ORV absolute x positions
-        XO_TO   = LM + 0.000 * CW + PAD
-        XO_LAT  = LM + 0.220 * CW + PAD
-        XO_LONG = LM + 0.370 * CW + PAD
-        XO_TC   = LM + 0.540 * CW
-        XO_MC   = LM + 0.640 * CW
-        XO_MH   = LM + 0.740 * CW
-        XO_DIST = LM + 0.840 * CW
-
-        def _orv_col_header():
-            total_h = HDR_H * 2
-            c.setFillColor(NAV_BG)
-            c.rect(LM, _s.y - total_h, CW, total_h, fill=1, stroke=0)
-            c.setFont(_mono, FS); c.setFillColor(BLACK)
-            row1_y = _s.y - HDR_H * 0.35
-            row2_y = row1_y - HDR_H
-            for x, label, row_y, right in [
-                (XO_TO,   "TO",    row1_y, False),
-                (XO_LAT,  "LAT",   row1_y, False),
-                (XO_LONG, "LONG",  row1_y, False),
-                (XO_TC,   "TC",    row1_y, True),
-                (XO_MC,   "MC",    row1_y, True),
-                (XO_MH,   "MH",    row1_y, True),
-                (XO_DIST, "DIST",  row1_y, True),
-                (XO_TO,   "IDENT", row2_y, False),
-            ]:
-                vs = _safe_latin1(label)
-                if right:
-                    sw = c.stringWidth(vs, _mono, FS)
-                    c.drawString(x - sw, row_y, vs)
-                else:
-                    c.drawString(x, row_y, vs)
-            c.setStrokeColor(BLACK); c.setLineWidth(1.0)
-            c.line(LM+0.5, _s.y-total_h, LM+CW-0.5, _s.y-total_h)
-            _s.y -= total_h
-
-        def _orv_str(x, s, right_anchor=False):
-            if not s: return
-            vs = _safe_latin1(str(s))
-            c.setFont(_mono, FS); c.setFillColor(BLACK)
-            if right_anchor:
-                sw = c.stringWidth(vs, _mono, FS)
-                c.drawString(x - sw, _s.y - ROW_H + ROW_H * 0.25, vs)
-            else:
-                c.drawString(x, _s.y - ROW_H + ROW_H * 0.25, vs)
-
         c.showPage()
-        _s.page_num += 1
-        _s.y = PH - TM
-
-        draw_page_header(_s.page_num)
-        _s.box_top = _s.y
-
-        _title_band("OCEANIC ROUTE VERIFICATION", grey=True)
-        _orv_col_header()
-
-        BOT_Y = BM + 20
-
-        for ii, ff in enumerate(ocn_fixes):
-            flat_f = _sfloat(_gf(ff,"pos_lat"))
-            flon_f = _sfloat(_gf(ff,"pos_long"))
-            name   = (_gf(ff,"name") or _gf(ff,"ident") or "").upper().strip()
-            ident  = (_gf(ff,"ident") or "").upper().strip()
-            lat_s2 = fmt_lat_ocn(flat_f)
-            lon_s2 = fmt_lon_ocn(flon_f)
-            is_last = (ii + 1 == len(ocn_fixes))
-            has_ident_row = bool(ident and ident != name)
-            row_lines = 2 if has_ident_row else 1
-
-            if not is_last:
-                nf  = ocn_fixes[ii+1]
-                tcv = gc_bearing(flat_f,flon_f,
-                                 _sfloat(_gf(nf,"pos_lat")),_sfloat(_gf(nf,"pos_long")))
-                tc_s = f"{tcv:03d}" if tcv is not None else "---"
-            else:
-                tc_s = "---"
-
-            try: mc_s = f"{int(round(float(_gf(ff,'track_mag')))):03d}"
-            except: mc_s = "---"
-            try: mh_s = f"{int(round(float(_gf(ff,'heading_mag')))):03d}"
-            except: mh_s = "---"
-
-            if is_last:
-                dist_s = "----"; tc_s = mc_s = mh_s = "---"
-            else:
-                try: dist_s = f"{int(round(float(_gf(ff,'distance')))):04d}"
-                except: dist_s = "----"
-
-            if _s.y - ROW_H * (row_lines + 1) < BOT_Y:
-                _border2(_s.box_top, _s.y)
-                draw_footer(_s.page_num, _s.page_num)
-                c.showPage()
-                _s.page_num += 1; _s.y = PH - TM
-                draw_page_header(_s.page_num)
-                _s.box_top = _s.y
-                _title_band("OCEANIC ROUTE VERIFICATION (cont.)", grey=True)
-                _orv_col_header()
-
-            # name row
-            _orv_str(XO_TO,   name)
-            _orv_str(XO_LAT,  lat_s2)
-            _orv_str(XO_LONG, lon_s2)
-            _orv_str(XO_TC,   tc_s,   right_anchor=True)
-            _orv_str(XO_MC,   mc_s,   right_anchor=True)
-            _orv_str(XO_MH,   mh_s,   right_anchor=True)
-            _orv_str(XO_DIST, dist_s, right_anchor=True)
-            _advance(rule=False)
-
-            # ident row only when different from name
-            if has_ident_row:
-                _orv_str(XO_TO, ident)
-                _advance(rule=False)
-
-            # separator line + gap row between fixes
-            _advance(rule=True)
-
-        _advance(rule=False)
-        _border2(_s.box_top, _s.y)
-        draw_footer(_s.page_num, _s.page_num)
+        _draw_fky_orv(c, ocn_fixes, _mono, draw_page_header, _s.page_num + 1)
 
     c.save()
     return buf.getvalue()
@@ -5935,20 +5844,87 @@ _OCEANIC_FIRS = {
 }
 
 
-def _build_oceanic_only_pdf(root):
-    """
-    Render a standalone Oceanic Route Verification page for non-ETOPS flights.
-    Uses identical styling to the ORV page inside _build_etops_oceanic_pdf().
-    Returns raw PDF bytes, or None if no oceanic fixes are found.
-    """
+def _draw_fky_orv(c, fixes, font, header, first_page):
+    """All course, heading and distance columns describe the leg TO this fix."""
+    from reportlab.lib import colors
+    left, top, width = 79.37, A4[1] - 62.4, 410
+    columns = (3, 100, 153, 240, 289, 338, 404)
+
+    def row(y, cells):
+        c.setFont(font, 10)
+        for index, (x, cell) in enumerate(zip(columns, cells)):
+            draw = c.drawString if index < 3 else c.drawRightString
+            draw(left + x, y, _safe_latin1(cell))
+
+    def coordinate(value, latitude):
+        if value is None:
+            return '------' if latitude else '-------'
+        hemi = ('NS' if latitude else 'EW')[value < 0]
+        deg, minutes = divmod(round(abs(value) * 600), 600)
+        return f'{hemi}{deg:0{2 if latitude else 3}d}{minutes:03d}'
+
+    def number(fix, key):
+        try:
+            value = float(fix.findtext(key))
+            return value if math.isfinite(value) else None
+        except (TypeError, ValueError):
+            return None
+
+    def field(value, digits=3):
+        return '-' * digits if value is None else str(round(value)).zfill(digits)
+
+    def inbound(start, end):
+        if None in start + end or start == end:
+            return None
+        a, b, d, e = map(math.radians, start + end)
+        x = math.sin(e-b) * math.cos(d)
+        y = math.cos(a)*math.sin(d) - math.sin(a)*math.cos(d)*math.cos(e-b)
+        return round(math.degrees(math.atan2(x, y))) % 360
+
+    previous = None
+    y = 0
+    page = first_page
+    for fix in fixes:
+        lines = _fky_label_lines(fix.findtext('name') or '', fix.findtext('ident') or '')
+        height = 39 + 12 * max(0, len(lines) - 2)
+        if y - height < 50:
+            if previous is not None:
+                c.rect(left, y, width, top-y)
+                c.showPage()
+                page += 1
+            header(page)
+            c.setFillColor(colors.HexColor('#d8d8d8'))
+            c.rect(left, top-63, width, 63, stroke=0, fill=1)
+            c.setFillColor(colors.black)
+            c.setFont(font, 11)
+            title = 'OCEANIC ROUTE VERIFICATION' + (' (CONT.)' if page != first_page else '')
+            c.drawCentredString(left + width/2, top-18, title)
+            c.line(left, top-28, left+width, top-28)
+            row(top-42, ('TO', 'LAT', 'LONG', 'TC', 'MC', 'MH', 'DIST'))
+            row(top-54, ('IDENT',))
+            y = top-63
+            c.line(left, y, left+width, y)
+        point = (number(fix, 'pos_lat'), number(fix, 'pos_long'))
+        leg = ['---', '---', '---', '----']
+        if previous is not None:
+            tc = number(fix, 'track_true')
+            leg = [field(tc if tc is not None else inbound(previous, point)),
+                   field(number(fix, 'track_mag')), field(number(fix, 'heading_mag')),
+                   field(number(fix, 'distance'), 4)]
+        row(y-16, [lines[0], coordinate(point[0], True), coordinate(point[1], False)] + leg)
+        for i, label in enumerate(lines[1:], 1):
+            row(y-16-12*i, [label])
+        previous = point
+        y -= height
+        c.line(left, y, left+width, y)
+    if previous is not None:
+        c.rect(left, y, width, top-y)
+
+
+def _build_oceanic_only_pdf(root, embedded=False):
     import io
     from reportlab.pdfgen import canvas as _rl_canvas
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib import colors
-
-    PW, PH = A4
-    LM = 46; RM = 46; TM = 46; BM = 45
-    CW = PW - LM - RM
+    PH = A4[1]
 
     # ── Font — mirrors _build_etops_oceanic_pdf ───────────────────────────────
     if _cached_font_choice == "2":
@@ -5970,75 +5946,9 @@ def _build_oceanic_only_pdf(root):
     buf = io.BytesIO()
     c   = _rl_canvas.Canvas(buf, pagesize=A4)
 
-    NAV_BG = colors.HexColor("#D8D8D8")
-    BLACK  = colors.black
-    FS     = 9.0
-    ROW_H  = FS * 1.8
-    HDR_H  = ROW_H * 1.05
-    PAD    = 3
-
-    # ORV column positions — identical to _build_etops_oceanic_pdf
-    XO_TO   = LM + 0.000 * CW + PAD
-    XO_LAT  = LM + 0.220 * CW + PAD
-    XO_LONG = LM + 0.370 * CW + PAD
-    XO_TC   = LM + 0.540 * CW
-    XO_MC   = LM + 0.640 * CW
-    XO_MH   = LM + 0.740 * CW
-    XO_DIST = LM + 0.840 * CW
-
-    class _PS:
-        y        = PH - TM
-        page_num = 1
-        box_top  = PH - TM
-    _s = _PS()
-
-    def _gf(elem, tag):
-        n = elem.find(tag)
-        return n.text.strip() if n is not None and n.text else ""
-
-    def _sf(v, d=0.0):
-        try: return float(v)
-        except: return d
-
-    def fmt_lat(lf):
-        hem = "N" if lf >= 0 else "S"; a = abs(lf); d = int(a); m = round((a - d) * 600)
-        return f"{hem}{d:02d}{m:03d}"
-
-    def fmt_lon(lf):
-        hem = "E" if lf >= 0 else "W"; a = abs(lf); d = int(a); m = round((a - d) * 600)
-        return f"{hem}{d:03d}{m:03d}"
-
-    def gc_bearing(la1, lo1, la2, lo2):
-        try:
-            la1, lo1, la2, lo2 = map(math.radians, [la1, lo1, la2, lo2])
-            dlo = lo2 - lo1
-            x_ = math.sin(dlo) * math.cos(la2)
-            y_ = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dlo)
-            return round(math.degrees(math.atan2(x_, y_)) % 360)
-        except: return None
-
-    def _rule():
-        c.setStrokeColor(BLACK); c.setLineWidth(1.0)
-        c.line(LM + 0.5, _s.y - ROW_H, LM + CW - 0.5, _s.y - ROW_H)
-
-    def _advance(rule=True):
-        if rule: _rule()
-        _s.y -= ROW_H
-
-    def _border2(top_y, bot_y):
-        c.setStrokeColor(BLACK); c.setLineWidth(1.0)
-        c.rect(LM, bot_y, CW, top_y - bot_y, fill=0, stroke=1)
-
-    def _title_band(text, grey=False):
-        c.setFillColor(NAV_BG if grey else colors.white)
-        c.rect(LM, _s.y - HDR_H, CW, HDR_H, fill=1, stroke=0)
-        c.setFont(_mono, FS); c.setFillColor(BLACK)
-        c.drawCentredString(PW / 2, _s.y - HDR_H + (HDR_H - FS) / 2 + 1, _safe_latin1(text))
-        c.setStrokeColor(BLACK); c.setLineWidth(1.0)
-        c.line(LM + 0.5, _s.y - HDR_H, LM + CW - 0.5, _s.y - HDR_H)
-        _s.y -= HDR_H
-
     def draw_page_header(pg):
+        if embedded:
+            return
         rel  = (root.findtext("general/release") or "").strip()
         orig = (root.findtext("origin/icao_code") or "").strip()
         dest = (root.findtext("destination/icao_code") or "").strip()
@@ -6049,52 +5959,14 @@ def _build_oceanic_only_pdf(root):
             ts = int(root.findtext("times/sched_out") or "0")
             dt = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%b-%d %H:%M:%SZ").upper()
         except: dt = ""
-        _rel_ver = rel or __version__
-        c.setFont(_mono, FS); c.setFillColor(BLACK)
-        c.drawString(LM, PH - 36,
-                     _safe_latin1(f"PAGE {pg}  RELEASE {_rel_ver}  {dt}  {orig}-{dest}  {flt}"))
-        _s.y = PH - TM
-
-    def _orv_col_header():
-        total_h = HDR_H * 2
-        c.setFillColor(NAV_BG)
-        c.rect(LM, _s.y - total_h, CW, total_h, fill=1, stroke=0)
-        c.setFont(_mono, FS); c.setFillColor(BLACK)
-        row1_y = _s.y - HDR_H * 0.35
-        row2_y = row1_y - HDR_H
-        for x, label, ry, right in [
-            (XO_TO,   "TO",    row1_y, False),
-            (XO_LAT,  "LAT",   row1_y, False),
-            (XO_LONG, "LONG",  row1_y, False),
-            (XO_TC,   "TC",    row1_y, True),
-            (XO_MC,   "MC",    row1_y, True),
-            (XO_MH,   "MH",    row1_y, True),
-            (XO_DIST, "DIST",  row1_y, True),
-            (XO_TO,   "IDENT", row2_y, False),
-        ]:
-            vs = _safe_latin1(label)
-            if right:
-                c.drawString(x - c.stringWidth(vs, _mono, FS), ry, vs)
-            else:
-                c.drawString(x, ry, vs)
-        c.setStrokeColor(BLACK); c.setLineWidth(1.0)
-        c.line(LM + 0.5, _s.y - total_h, LM + CW - 0.5, _s.y - total_h)
-        _s.y -= total_h
-
-    def _orv_str(x, s, right_anchor=False):
-        if not s: return
-        vs = _safe_latin1(str(s))
-        c.setFont(_mono, FS); c.setFillColor(BLACK)
-        if right_anchor:
-            c.drawString(x - c.stringWidth(vs, _mono, FS),
-                         _s.y - ROW_H + ROW_H * 0.25, vs)
-        else:
-            c.drawString(x, _s.y - ROW_H + ROW_H * 0.25, vs)
+        c.setFont(_mono, 10)
+        c.drawString(79.37, PH - 45, _safe_latin1(
+            f"PAGE {pg}  RELEASE {rel or __version__}  {dt}  {orig}-{dest}  {flt}"))
 
     # ── Locate oceanic fixes (same logic as _build_etops_oceanic_pdf pg 2) ────
     all_fixes = root.findall("navlog/fix")
     ocn_idx = [i for i, f in enumerate(all_fixes)
-               if (_gf(f, "fir") or "").strip().upper() in _OCEANIC_FIRS]
+               if (f.findtext("fir") or "").strip().upper() in _OCEANIC_FIRS]
     if not ocn_idx:
         LOG.debug("[OCN] No fixes in oceanic FIRs — skipping ORV")
         return None
@@ -6106,70 +5978,7 @@ def _build_oceanic_only_pdf(root):
     if not ocn_fixes:
         return None
 
-    LOG.debug(f"[OCN] ORV: {len(ocn_fixes)} fixes, "
-              f"OEP={_gf(ocn_fixes[0],'ident')} OXP={_gf(ocn_fixes[-1],'ident')}")
-
-    # ── Render ────────────────────────────────────────────────────────────────
-    BOT_Y = BM + 20
-    draw_page_header(_s.page_num)
-    _s.box_top = _s.y
-    _title_band("OCEANIC ROUTE VERIFICATION", grey=True)
-    _orv_col_header()
-
-    for ii, ff in enumerate(ocn_fixes):
-        flat  = _sf(_gf(ff, "pos_lat"))
-        flon  = _sf(_gf(ff, "pos_long"))
-        name  = (_gf(ff, "name")  or _gf(ff, "ident") or "").upper().strip()
-        ident = (_gf(ff, "ident") or "").upper().strip()
-        is_last = (ii + 1 == len(ocn_fixes))
-
-        if not is_last:
-            nf  = ocn_fixes[ii + 1]
-            tcv = gc_bearing(flat, flon, _sf(_gf(nf, "pos_lat")), _sf(_gf(nf, "pos_long")))
-            tc_s = f"{tcv:03d}" if tcv is not None else "---"
-        else:
-            tc_s = "---"
-
-        try: mc_s = f"{int(round(float(_gf(ff, 'track_mag')))):03d}"
-        except: mc_s = "---"
-        try: mh_s = f"{int(round(float(_gf(ff, 'heading_mag')))):03d}"
-        except: mh_s = "---"
-
-        if is_last:
-            dist_s = "----"; tc_s = mc_s = mh_s = "---"
-        else:
-            try: dist_s = f"{int(round(float(_gf(ff, 'distance')))):04d}"
-            except: dist_s = "----"
-
-        has_ident_row = bool(ident and ident != name)
-        row_lines = 2 if has_ident_row else 1
-
-        if _s.y - ROW_H * (row_lines + 1) < BOT_Y:
-            _border2(_s.box_top, _s.y)
-            c.showPage()
-            _s.page_num += 1; _s.y = PH - TM
-            draw_page_header(_s.page_num)
-            _s.box_top = _s.y
-            _title_band("OCEANIC ROUTE VERIFICATION (cont.)", grey=True)
-            _orv_col_header()
-
-        _orv_str(XO_TO,   name)
-        _orv_str(XO_LAT,  fmt_lat(flat))
-        _orv_str(XO_LONG, fmt_lon(flon))
-        _orv_str(XO_TC,   tc_s,   right_anchor=True)
-        _orv_str(XO_MC,   mc_s,   right_anchor=True)
-        _orv_str(XO_MH,   mh_s,   right_anchor=True)
-        _orv_str(XO_DIST, dist_s, right_anchor=True)
-        _advance(rule=False)
-
-        if has_ident_row:
-            _orv_str(XO_TO, ident)
-            _advance(rule=False)
-
-        _advance(rule=True)   # separator rule between fixes
-
-    _advance(rule=False)
-    _border2(_s.box_top, _s.y)
+    _draw_fky_orv(c, ocn_fixes, _mono, draw_page_header, 1)
     c.save()
     return buf.getvalue()
 
@@ -6192,7 +6001,7 @@ def write_oceanic_section(root):
         if not enroute_firs & _OCEANIC_FIRS:
             LOG.debug("[OCN] No oceanic FIR in fir_enroute — skipping")
             return ""
-        pdf_bytes = _build_oceanic_only_pdf(root)
+        pdf_bytes = _build_oceanic_only_pdf(root, embedded=True)
         if not pdf_bytes:
             return ""
         b64 = base64.b64encode(pdf_bytes).decode("ascii")
@@ -6228,7 +6037,7 @@ def write_etops_section(root):
             LOG.debug("[ETOPS] No ETOPS rule found")
             return ""
 
-        pdf_bytes = _build_etops_oceanic_pdf(root)
+        pdf_bytes = _build_etops_oceanic_pdf(root, embedded=True)
         if not pdf_bytes:
             LOG.debug("[ETOPS] Empty PDF returned")
             return ""
@@ -6836,13 +6645,6 @@ def write_forecast_winds(root,
 
     TARGET_ALTS = [18000, 24000, 30000, 34000]
     FL_LABELS   = [f"FL{a // 100}" for a in TARGET_ALTS]
-    COL_W = 16   # wider columns match SimBrief spacing
-
-    # Build header
-    hdr1 = "ENRT WX  " + "".join(f"{lbl:<{COL_W}}" for lbl in FL_LABELS)
-    hdr2 = "         " + "".join(f"{'TD WIND':<{COL_W}}" for _ in FL_LABELS)
-    winds += hdr1 + "\n" + hdr2 + "\n"
-
     # Build per-fix wind lookup: {ident: {alt: (oat, dir, spd)}}
     fix_wind_data = {}
     fix_order     = []   # ordered list of (origin_icao?, ident) to match SimBrief layout
@@ -6850,7 +6652,7 @@ def write_forecast_winds(root,
     dest_icao     = (root.findtext("destination/icao_code") or "").strip().upper()
 
     for fix in root.findall("navlog/fix"):
-        ident = (fix.findtext("ident") or fix.findtext("name") or "").strip().upper()
+        ident = _fky_ident(fix)
         if not ident:
             continue
         wd = fix.find("wind_data")
@@ -6878,18 +6680,23 @@ def write_forecast_winds(root,
             seen_idents.add(ident)
             ordered_idents.append(ident)
 
+    label_width = max([9] + [len(i) + 1 for i in ordered_idents])
+    COL_W = max(11, min(16, (68 - label_width - 10) // 3))
+    for title, cells in [('ENRT WX', FL_LABELS), ('', ['TD WIND'] * 4)]:
+        winds += title.ljust(label_width) + ''.join(cell.ljust(COL_W) for cell in cells).rstrip() + "\n"
+
     # Emit origin airport label, then all fixes, then destination label
     winds += f"{origin_icao}\n"
     for ident in ordered_idents:
         levels = fix_wind_data[ident]
-        row = f"{ident:<9}"
+        row = ident.ljust(label_width)
         for alt in TARGET_ALTS:
             if alt in levels:
                 oat_s, dir_s, spd_s = levels[alt]
                 row += f"{_wind_cell(oat_s, dir_s, spd_s, alt):<{COL_W}}"
             else:
                 row += f"{'---/------':<{COL_W}}"
-        winds += row + "\n"
+        winds += row.rstrip() + "\n"
     winds += f"{dest_icao}\n"
     winds += "\n"
 

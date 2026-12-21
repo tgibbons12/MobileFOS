@@ -6,6 +6,13 @@ appear once on the summary. If there are no printable fixes, page two
 shows `NAVLOG NOT AVAILABLE`. Regenerate an existing release to see the
 updated layout after deployment. The index and DECS forms keep their own
 spacing.
+The ORV shows inbound values starting at the second fix. True course uses
+SimBrief track_true when available, otherwise the initial great-circle bearing.
+North Atlantic coordinates such as 4530N04000W print as N4530W04000 over
+H4540 in the navlog and ORV. The FPR and wind table use H4540. Long names
+wrap within the fix column. Barcelona prints as EL PRAT over LEBL. Filed
+routes and uplinks retain the original identifiers.
+
 For a planned climb in SimBrief's `general/stepclimb_string`, FlightKeys
 marks the start fix SC and estimates TOP OF / STEP CLIMB at 1,000 ft/min.
 The printed navlog uses elapsed leg time to interpolate position, distance

@@ -1,3 +1,9 @@
+## 2026-12-20 — FlightKeys oceanic fixes and ORV
+
+- MASTERLOG.py shares one inbound ORV grid across ETOPS and standalone routes, uses packet headers and corrects absolute index links. NW oceanic labels now use paired names and short identifiers, with aligned FPR and wind rows. Long names wrap and LEBL uses EL PRAT. README.md documents display scope. Updated tests/test_release_reference_layout.py.
+- 38 local and 35 main-based targeted tests passed plus the ETOPS geometry check. Inspected rendered ORV and verified synthetic packet columns, page order and internal link targets. Used reconstructed NAC86 fixes and sample XML, not a live release. True course falls back to a great-circle calculation if absent.
+- Backups including CHANGELOG.md in .backups/20261221T0019Z-orv/ with prior main files in production/. Intermediate copies in .backups/20261221T0024Z-orv/ and .backups/20261221T0026Z-orv/. Stage /tmp/fky-orv-stage. Revert this change on main to restore prior behavior.
+
 ## 2026-12-20 — FlightKeys dispatch packet and MobileCCI integration
 
 - MASTERLOG.py adjusts the flight plan and navlog layout, adds estimated step climb points at 1,000 ft/min and handles missing runway assignments. simbrief_ofp.py, fos_pages.py, server.py and release_schedule.py share saved crews, station clocks and gates. New fil_apax.py resolves crew sources and same-tail continuations. Printed CNX values can be simulated and carry no footnote. See README.md for assumptions.

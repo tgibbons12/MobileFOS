@@ -91,7 +91,7 @@ class StepClimbTests(unittest.TestCase):
 
 
 class ReferenceLayoutTests(unittest.TestCase):
-    def test_step_points_and_navaids_use_exactly_two_rows(self):
+    def test_step_points_and_navaids_wrap_within_their_rows(self):
         import pdfplumber
         from reportlab.pdfgen import canvas
         cases = [('BOTTOM OF STEP DESCENT', 'SD'), ('TOP OF STEP CLIMB', 'SC'),
@@ -109,16 +109,16 @@ class ReferenceLayoutTests(unittest.TestCase):
             self.assertEqual(len(pdf.pages), 1)
             page = pdf.pages[0]
             frame = max((r for r in page.rects if r['width'] > 400), key=lambda r:r['height'])
-            self.assertAlmostEqual(frame['height'], 9 * 2.1 * (1.8 + len(cases) * 2), places=2)
+            self.assertAlmostEqual(frame['height'], 9 * 2.1 * (1.8 + len(cases) * 2) + 24, places=2)
             names = page.crop((80, 60, 156, page.height)).extract_text()
             self.assertIn('BOTTOM OF\nSTEP DESCENT', names)
             self.assertIn('TOP OF\nSTEP CLIMB', names)
-            self.assertIn('DRYER (CLEVELAND)\nDJB', names)
+            self.assertIn('DRYER\n(CLEVELAND)\nDJB', names)
             self.assertIn('POTTSTOWN\nPTW', names)
             self.assertNotIn('\nSD\n', names)
             self.assertNotIn('\nSC\n', names)
             self.assertIn('TOP OF DESCENT\nTOD', names)
-            self.assertIn('A LONG FIX NAME WITHOUT AN IDENTIFIER', names)
+            self.assertIn('A LONG FIX\nNAME WITHOUT\nAN IDENTIFIER', names)
 
     def test_navlog_preserves_missing_course_long_name_and_ten_hour_time(self):
         text = M.write_navigation_log(fixture(), {}, '1835')
@@ -185,6 +185,42 @@ class ReferenceLayoutTests(unittest.TestCase):
         self.assertNotIn('[...]', text)
         for page in pages:
             self.assertIn('ENY3936 / KORF - KORD', page.extract_text())
+
+
+class OceanicLayoutTests(unittest.TestCase):
+    def test_display_names(self):
+        self.assertEqual(M._fky_label_lines("44N050W", "SC"), ["N44W050", "4450N SC"])
+        self.assertEqual(M._fky_label_lines("4530N04000W", "4530N04000W"), ["N4530W04000", "H4540"])
+        self.assertEqual(M._fky_label_lines("JOSEP TARRADELLAS/EL PRAT", "LEBL"), ["EL PRAT", "LEBL"])
+        self.assertEqual(M._fky_label_lines("4545N04000W", "4545N04000W"), ["4545N04000W"])
+
+    def test_inbound_orv_continuation_and_packet_index(self):
+        root = fixture(19)
+        ET.SubElement(root.find("general"), "fir_enroute").text = "EGGX"
+        for i, fix in enumerate(root.findall("navlog/fix")):
+            fix.find("ident").text = fix.find("name").text = "4630N02000W" if i == 1 else f"FIX{i}"
+            ET.SubElement(fix, "fir").text = "EGGX"
+            ET.SubElement(fix, "track_true").text = "108"
+            ET.SubElement(fix, "track_mag").text = "112"
+            ET.SubElement(fix, "wind_data")
+        winds = M.write_forecast_winds(root)[0]
+        self.assertIn("H4620    ---/------", winds)
+        content = ("[INDEX_ROW:END|5]\n[PAGEBREAK]\n[PAGE_HEADER_L1:PAGE {PAGE}  RELEASE 1.1]\nSTART"
+                   + M.write_oceanic_section(root) + "[PAGEBREAK]\n[INDEX_ENTRY:END]\nEND")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "packet.pdf"
+            M.save_as_pdf(str(path), content)
+            pdf = PdfReader(path)
+            pages = [p.extract_text() for p in pdf.pages]
+            self.assertEqual(len(pages), 5)
+            self.assertEqual(M.LAST_INDEX_ENTRIES, [("END", 5)])
+            target = pdf.pages[0]["/Annots"][0].get_object()["/Dest"][0]
+            self.assertEqual(target.idnum, pdf.pages[4].indirect_reference.idnum)
+            for number, page in enumerate(pages[1:], 1):
+                self.assertIn(f"PAGE {number}  RELEASE 1.1", page)
+            self.assertIn("H4620", pages[2])
+            self.assertIn("--- --- --- ----", " ".join(pages[2].split()))
+            self.assertIn("FIX18 N39300 W081540 108 112 296 0013", " ".join(pages[3].split()))
 
 
 if __name__ == '__main__':
