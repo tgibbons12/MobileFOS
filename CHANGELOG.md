@@ -1,3 +1,14 @@
+## 2026-12-22 — MobileCCI style guide and restyle (proposed, not deployed)
+
+- docs/MobileCCI-Style-Guide.md: colours, type, sizes and parts measured from the mobileCCI reference shots, with Toby's overriding calls and what had no shot. static/cci-shell.css implements it on every signed-in screen.
+- Overview: greeting, today's flights by the pilot's own date, the current flight card and shortcut cards. Sign Out moved to Settings.
+- Schedule: month calendar with trip bars and a day agenda. The trip page (HSS) keeps the bid sheet and all trip actions. Pairing library, bid layers, network and the trip list moved to the calendar's menu. GET /pbs/sequences also returns a `calendar` list per trip.
+- Messages: boxes by kind (disruptions and reassignments, release drift, new release, acknowledged) with a reading pane on tablets. The tab now works with no flight open.
+- Open sequence: two panes from 768px, listed under Schedule, back arrow returns to the root it was opened from.
+- tests/test_overview_trip.py covers dated groups, repeated flight numbers, current-leg marking, escaping and the calendar list.
+- Validation: 133 test files run; 20 fail, and the same 20 fail with the same errors on main a10a0ae. Clicked through all three rebuilt screens at 1194x834 and 393x852 with a synthetic account, including overlapping trips, a trip crossing a week, and acknowledging. Screenshots checked in light and dark. Not checked on a real iPad; the PDF viewer could not be loaded here.
+- Backups in .backups/20261222T090249/ and .backups/20261222T083911/. Roll back by reverting the branch's commits.
+
 ## 2026-12-20 — FlightKeys oceanic fixes and ORV
 
 - MASTERLOG.py shares one inbound ORV grid across ETOPS and standalone routes, uses packet headers and corrects absolute index links. NW oceanic labels now use paired names and short identifiers, with aligned FPR and wind rows. Long names wrap and LEBL uses EL PRAT. README.md documents display scope. Updated tests/test_release_reference_layout.py.
