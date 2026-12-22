@@ -2666,7 +2666,8 @@ def docs_root():
 @app.route("/pbs/sequences")
 def list_pbs_sequences():
     return jsonify([
-        {**_summarize_sequence(s), "active": s["seq"] == current_user.active_seq}
+        {**_summarize_sequence(s), "active": s["seq"] == current_user.active_seq,
+         "calendar": _trip_calendar_strip(s)}
         for s in _pbs_sequences()
     ])
 
@@ -6914,6 +6915,18 @@ def fleet_root():
 _TRASH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>'
 
 
+# FOS-era terminal pages a JetPlan release never produces.
+_DECS_ONLY_DOCS = ["FI", "FIL", "AL*", "FR", "WX*", "G*L/SS"]
+
+
+def _saved_docs_count(leg):
+    """The bookmarked documents Saved docs will actually list for `leg`."""
+    if not leg:
+        return 0
+    hidden = _DECS_ONLY_DOCS if _release_choice(leg)[0] == "jetplan" else []
+    return sum(1 for code in leg.get("bookmarked_docs") or [] if code not in hidden)
+
+
 def _trip_signin_banner():
     """Home's "you haven't signed in to your trip yet" call-to-action.
 
@@ -6954,9 +6967,7 @@ def _home_flight_summary(leg):
     Uses the same time/date/gate renderers as that page, so an estimate or a
     recorded OUT reads the same in both places."""
     if not leg:
-        return ('<section class="home-card"><h2>Current flight</h2>'
-                '<a class="home-row" href="/schedule"><span>Choose a trip</span>'
-                '<span class="home-chevron" aria-hidden="true">›</span></a></section>')
+        return ""
 
     def esc(value):
         return html.escape(str(value or ""))
@@ -6968,32 +6979,37 @@ def _home_flight_summary(leg):
 
     prefix = _display_airline_iata(leg.get("airline_iata") or leg.get("airline_icao") or "")
     designator = f'{prefix} {leg.get("flight_number") or ""}'.strip()
-    seq = f'<span>SEQ {esc(leg["seq"])}</span>' if leg.get("seq") else ""
+    seq = f'<span class="val">SEQ {esc(leg["seq"])}</span>' if leg.get("seq") else ""
     return (
         f'<a class="home-card ov-flight" href="/fos/{int(leg["id"])}" aria-label="Open flight {esc(designator)}">'
-        f'<div class="ov-flight-hd"><strong>{esc(designator)}</strong>{seq}</div>'
+        f'<h2>{esc(designator)}{seq}</h2>'
         '<div class="flight-card">'
         + station("", leg.get("dep_date"), leg.get("origin"), _departure_time_html(leg), leg.get("dep_gate"))
-        + f'<div class="flight-card-dur">{esc(_fmt_duration_hm(leg.get("flight_time")))}</div>'
+        + '<div class="flight-card-dur"><svg class="dur-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>'
+        f'<span>{esc(_fmt_duration_hm(leg.get("flight_time")))}</span>'
+        '<svg class="dur-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></div>'
         + station(" dest", _arrival_card_date(leg), leg.get("destination"), _arrival_time_html(leg), leg.get("arr_gate"))
-        + '</div><div class="ov-flight-open">Open flight</div></a>'
+        + '</div></a>'
     )
 
 
-def _home_trip(current_leg):
-    """The signed-in trip on Overview: one tab per duty day, one row per leg.
+def _home_today(current_leg):
+    """The signed-in trip's flights, grouped by date, for Overview's day card.
+
+    Every dated duty day is rendered and the page shows the one matching the
+    pilot's own calendar: "today" on the server is a UTC date, which is
+    already tomorrow for a pilot on an evening departure.
 
     A leg is addressed by duty day + index, never by flight number: the same
     number is flown out and back within a day."""
     seq = next((s for s in _pbs_sequences() if s["seq"] == current_user.active_seq), None)
-    if not seq or not seq.get("duty_days"):
+    if not seq or not seq.get("start_date"):
         return ""
 
     def esc(value):
         return html.escape(str(value or ""))
 
-    # Legs already opened carry live estimates and gates; the rest show the
-    # published pairing.
+    # Legs already opened carry live estimates; the rest show the pairing.
     records = {}
     for row in Leg.query.filter_by(user_id=current_user.id).order_by(Leg.id):
         data = row.data or {}
@@ -7003,49 +7019,40 @@ def _home_trip(current_leg):
     current = None
     if current_leg and current_leg.get("seq") == seq["seq"]:
         current = (current_leg.get("pbs_duty_day"), current_leg.get("pbs_leg_index"))
-    days = seq["duty_days"]
-    selected = current[0] if current and any(d["duty_day"] == current[0] for d in days) else days[0]["duty_day"]
-    start = datetime.strptime(seq["start_date"], "%Y-%m-%d").date() if seq.get("start_date") else None
-    tabs, panels = [], []
-    for day in days:
-        number, legs = day["duty_day"], day.get("legs") or []
-        calendar_day = _trip_calendar_day(day)
-        date = f"{start + timedelta(days=calendar_day - 1):%a %-d}" if start else ""
-        on = number == selected
-        tabs.append(f'<button type="button" role="tab" id="ov-day-tab-{number}" aria-controls="ov-day-{number}" '
-                    f'aria-selected="{str(on).lower()}" data-ov-day="{number}">'
-                    f'<strong>Day {calendar_day}</strong><span>{date}</span></button>')
+    start = datetime.strptime(seq["start_date"], "%Y-%m-%d").date()
+    total = pbs_parser.sequence_calendar_days(seq)
+    groups = []
+    for day in seq.get("duty_days") or []:
+        number, calendar_day = day["duty_day"], _trip_calendar_day(day)
         rows = []
-        for index, leg in enumerate(legs):
+        for index, leg in enumerate(day.get("legs") or []):
             record = records.get((number, index)) or {
-                "sched_out": leg.get("dep_local"), "sched_in": leg.get("arr_local"),
-                "origin": leg.get("origin"), "destination": leg.get("destination"),
+                "sched_out": leg.get("dep_local"), "origin": leg.get("origin"),
             }
-            is_current = (number, index) == current
             rows.append(
-                f'<button type="button" class="ov-leg"{" aria-current=true" if is_current else ""} '
-                f'data-ov-leg="{index}" data-day="{number}">'
-                f'<span class="ov-leg-no">{esc(leg.get("flight_number"))}<small>{esc(leg.get("equipment"))}</small></span>'
-                f'<span class="ov-leg-sta"><b>{esc(leg.get("origin"))}</b><i>{esc(record.get("dep_gate"))}</i></span>'
-                f'<span class="ov-leg-time">{_departure_time_html({**record, "auto_turn": None})}</span>'
-                f'<span class="ov-leg-dur">{esc(_fmt_duration_hm(leg.get("block")))}</span>'
-                f'<span class="ov-leg-time">{_arrival_time_html(record)}</span>'
-                f'<span class="ov-leg-sta"><b>{esc(leg.get("destination"))}</b><i>{esc(record.get("arr_gate"))}</i></span>'
-                '<span class="home-chevron" aria-hidden="true">›</span></button>')
-        facts = [("Report", _clock_12h(day.get("report"))), ("Release", _clock_12h(day.get("release"))),
-                 ("Block", _fmt_duration_hm(day.get("block"))), ("Duty", _fmt_duration_hm(day.get("duty"))),
-                 ("Layover", str(day.get("hotel") or "").split(" ")[0])]
-        panels.append(
-            f'<div role="tabpanel" id="ov-day-{number}" aria-labelledby="ov-day-tab-{number}"{"" if on else " hidden"}>'
-            '<dl class="ov-facts">'
-            + "".join(f"<div><dt>{k}</dt><dd>{esc(v)}</dd></div>" for k, v in facts if v)
-            + f'</dl>{"".join(rows)}</div>')
-    return (
-        f'<section class="home-card ov-trip" data-seq="{esc(seq["seq"])}" '
-        f'data-position="{esc((seq.get("positions") or [""])[0])}" aria-labelledby="ov-trip-heading">'
-        f'<h2 id="ov-trip-heading">SEQ {esc(seq["seq"])}<a href="/schedule">Schedule</a></h2>'
-        f'<div class="ov-days" role="tablist">{"".join(tabs)}</div>{"".join(panels)}</section>'
-    )
+                f'<button type="button" class="home-row ov-leg"{" aria-current=true" if (number, index) == current else ""} '
+                f'data-ov-leg="{index}" data-day="{number}"><b>{esc(leg.get("flight_number"))}</b>'
+                f'<span>{esc(leg.get("origin"))} \u2192 {esc(leg.get("destination"))}</span>'
+                f'<span class="ov-leg-time">{_departure_time_html({**record, "auto_turn": None})}</span></button>')
+        groups.append(
+            f'<div class="ov-day" data-date="{(start + timedelta(days=calendar_day - 1)).isoformat()}" hidden>'
+            f'<a class="home-row" href="/schedule"><span>SEQ {esc(seq["seq"])}</span>'
+            f'<span class="val">Day {calendar_day} of {total}</span></a>{"".join(rows)}</div>')
+    return (f'<div data-seq="{esc(seq["seq"])}" data-position="{esc((seq.get("positions") or [""])[0])}">'
+            f'{"".join(groups)}</div>')
+
+
+def _trip_calendar_strip(seq):
+    """One entry per duty day, all the Schedule calendar needs to draw a
+    trip: when it starts and ends, and where the crew sleeps."""
+    if not seq.get("start_date"):
+        return []
+    start = datetime.strptime(seq["start_date"], "%Y-%m-%d").date()
+    return [{
+        "date": (start + timedelta(days=_trip_calendar_day(day) - 1)).isoformat(),
+        "report": day.get("report"), "release": day.get("release"),
+        "station": day["legs"][-1]["destination"] if day.get("legs") else "",
+    } for day in seq.get("duty_days") or []]
 
 
 def render_launcher_html():
@@ -7060,22 +7067,25 @@ def render_launcher_html():
         + '</a>'
         f'<button class="arow-del" title="Delete this flight" onclick="deleteLeg({r["id"]})">{_TRASH_ICON_SVG}</button></div>'
         for r in archive_rows
-    ) or '<p class="empty">No recent flights.</p>'
-    clear_flights_link = '<button class="clear-all-link" onclick="clearAllFlights()">Clear All</button>' if archive_rows else ''
+    )
+    clear_flights_link = '<button class="home-row act" onclick="clearAllFlights()">Clear All</button>' if archive_rows else ''
 
     current_leg = _get_leg(current_user.current_leg_id) if current_user.current_leg_id else None
     request_data_button = (
         f'<a class="home-row" href="/fos/{current_leg["id"]}?view=release"><span>Send to SimBrief</span>'
         '<span class="home-chevron" aria-hidden="true">›</span></a>') if current_leg else ""
 
+    unread = _unacked_message_count()
     return Template(LAUNCHER_TEMPLATE).safe_substitute(
         rows=rows, request_data_button=request_data_button,
         home_flight_summary=_home_flight_summary(current_leg),
-        home_trip=_home_trip(current_leg),
-        username=html.escape(current_user.username), clear_flights_link=clear_flights_link,
+        home_today=_home_today(current_leg),
+        flight_root=f'/fos/{current_leg["id"]}' if current_leg else "/schedule",
+        messages_badge=f'<span class="msg-badge">{unread if unread < 10 else "9+"}</span>' if unread else "",
+        saved_docs_count=str(_saved_docs_count(current_leg)), recent_count=str(len(archive_rows)),
+        username=html.escape(current_user.username[:1].upper() + current_user.username[1:]), clear_flights_link=clear_flights_link,
         default_simbrief_user=_js_str(current_user.default_simbrief_user),
         current_leg_id=str(current_leg["id"]) if current_leg else "",
-        current_leg_disabled="" if current_leg else " disabled",
         unacked_docs=str(_unacked_doc_count()),
         trip_signin_banner=_trip_signin_banner(),
         app_version=APP_VERSION,
@@ -7477,7 +7487,7 @@ def render_fos_html(leg, default_view=""):
     if not cabin_zone_allowed:
         bookmarked = [doc for doc in bookmarked if doc != "CZR"]
     ctx["bookmarked_docs_json"] = json.dumps(bookmarked)
-    _decs_hidden = ["FI", "FIL", "AL*", "FR", "WX*", "G*L/SS"] if _jp else []
+    _decs_hidden = _DECS_ONLY_DOCS if _jp else []
     ctx["decs_hidden_json"] = json.dumps(_decs_hidden)
     ctx["delay_codes_json"] = json.dumps(delay_codes.as_json()).replace("</", "<\\/")
     # Saved Docs is filtered client-side too, but the Overview count is
@@ -7489,6 +7499,7 @@ def render_fos_html(leg, default_view=""):
     # Server-rendered rather than fetched, so the banner is on screen with
     # the first paint instead of appearing a moment later on every page.
     ctx["unacked_docs"] = str(_unacked_doc_count())
+    ctx["unacked_messages"] = str(_unacked_message_count())
     _SIG_IMAGE_KEYS = {"signature", "ffd_signature", "eflightplan_signature"}
     str_ctx = {k: ("" if v is None else str(v)) for k, v in ctx.items() if k not in _SIG_IMAGE_KEYS}
     return Template(FOS_TEMPLATE).safe_substitute(**str_ctx)
@@ -7511,7 +7522,7 @@ LAUNCHER_TEMPLATE = """<!DOCTYPE html><html><head><meta charset="UTF-8">
      can leave it with no colour at all, at which point it falls back to
      its own material and the status bar reads as frosted rather than a
      flat colour matching the app. -->
-<meta name="theme-color" id="theme-color-tag" content="#f2f2f7">
+<meta name="theme-color" id="theme-color-tag" content="#ffffff">
 <script>
 // theme-color has to follow the theme the app is ACTUALLY showing. The two
 // media-keyed tags above only track the OS, and this app has its own
@@ -7523,7 +7534,7 @@ function _syncThemeColor(){
   var dark = (t === 'dark') || (t !== 'light' &&
     window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   var m = document.getElementById('theme-color-tag');
-  if (m) m.setAttribute('content', dark ? '#000000' : '#f2f2f7');
+  if (m) m.setAttribute('content', dark ? '#1c1c1e' : '#ffffff');
 }
 _syncThemeColor();
 if (window.matchMedia) {
@@ -7680,7 +7691,7 @@ if (window.matchMedia) {
   .trip-signin-banner{max-width:640px;background:var(--blue);color:#fff;border-radius:10px;padding:14px 16px;margin:0 0 14px;cursor:pointer;}
   .trip-signin-banner .tsb-title{font-size:15px;font-weight:700;}
   .trip-signin-banner .tsb-sub{font-size:12.5px;opacity:.9;margin-top:3px;}
-</style><link rel="stylesheet" href="/static/overview.css?v=17"><link rel="stylesheet" href="/static/cci-shell.css?v=1"></head><body class="launcher">
+</style><link rel="stylesheet" href="/static/overview.css?v=17"><link rel="stylesheet" href="/static/cci-shell.css?v=3"></head><body class="launcher">
 <!-- Styled inline rather than via .ffd-banner: that class lives only in
      FOS_TEMPLATE's stylesheet, and this template has its own. -->
 <div id="doc-lock" hidden role="alertdialog" aria-labelledby="doc-lock-title-home">
@@ -7701,35 +7712,44 @@ if (window.matchMedia) {
   </button>
 </div>
 <div id="home-view" class="sub-view active">
-  <header class="home-header topbar"><span class="home-brand"><img src="/static/nac-bear.png" alt=""><span>Northern Airways</span></span><h1>Overview</h1></header>
+  <header class="home-header topbar root-header"><button type="button" class="profile-btn" aria-label="Account" onclick="window.location.href='/schedule?view=settings'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="11"/><circle cx="12" cy="9.300" r="3.400" fill="currentColor" stroke="none"/><path d="M5.800 17.600c.8-3 3.200-4.200 6.200-4.200s5.400 1.200 6.200 4.200z" fill="currentColor" stroke="none"/></svg></button><h1>Hi $username</h1></header>
   <main class="home-layout">
     <div class="home-column">
+      <section class="home-card ov-today">
+        <h2 id="ov-date"></h2>
+        $home_today
+        <p id="ov-none">No events today</p>
+      </section>
+      $trip_signin_banner
       $home_flight_summary
-      <section class="home-card" aria-labelledby="planning-heading">
-        <h2 id="planning-heading">Flight planning</h2>
+    </div>
+    <div class="home-column">
+      <div class="shortcuts-title"><span>Shortcuts to</span></div>
+      <a class="home-card shortcut" href="$flight_root?view=saveddocs"><span>All saved docs</span><span class="val">$saved_docs_count</span></a>
+      <a class="home-card shortcut" href="$flight_root?view=allcommands"><span>HI commands</span></a>
+      <details class="home-card shortcut" data-shortcut="websites"><summary><span>Websites</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+        <a class="home-row" href="https://dispatch.simbrief.com/" target="_blank" rel="noopener"><span>SimBrief</span><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></a>
+        <a class="home-row" href="https://my.vatsim.net/" target="_blank" rel="noopener"><span>VATSIM</span><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></a>
+        <a class="home-row" href="https://www.ivao.aero/" target="_blank" rel="noopener"><span>IVAO</span><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></a>
+        <a class="home-row" href="https://www.flightaware.com/" target="_blank" rel="noopener"><span>FlightAware</span><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></a>
+      </details>
+      <details class="home-card shortcut" data-shortcut="planning"><summary><span>Flight planning</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
         $request_data_button
         <button class="home-row" type="button" onclick="openStandaloneFlight()"><span>Create flight</span><span class="home-chevron" aria-hidden="true">›</span></button>
         <button class="home-row" type="button" onclick="showHomeView('import-simbrief')"><span>Import flight plan</span><span class="home-chevron" aria-hidden="true">›</span></button>
         <button class="home-row" type="button" onclick="showHomeView('load-sequence');showTab('pbs');"><span>Import or restore trip</span><span class="home-chevron" aria-hidden="true">›</span></button>
-      </section>
-      <form method="POST" action="/logout" class="home-account">
-        <span>$username</span><button type="submit">Sign out</button>
-      </form>
-    </div>
-    <div class="home-column">
-      $trip_signin_banner
-      $home_trip
-      <nav class="ov-tools" aria-label="Tools">
-        <a class="ov-tool" href="/schedule?tab=library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13"/><path d="M9 7.5h6"/></svg><span>Pairing library</span></a>
-        <a class="ov-tool" href="/schedule?tab=layers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg><span>Bid layers</span></a>
-        <a class="ov-tool" href="/schedule?tab=network"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="6" r="2.2"/><path d="M6.2 16C8 9.500 12 6.500 16.700 6"/></svg><span>Network</span></a>
-        <a class="ov-tool" href="/schedule?view=station-clocks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></svg><span>Station clocks</span></a>
-        <a class="ov-tool" href="/fleet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.8 19.2L16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.800 6.200c-.5-.1-1 .1-1.300.5l-.7.9c-.4.4-.2 1.100.3 1.300L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 2.800 5.800c.3.5.9.7 1.400.3l.9-.7c.3-.3.5-.8.4-1.200z"/></svg><span>Fleet</span></a>
-      </nav>
-      <section class="home-card" aria-labelledby="recent-heading">
-        <h2 id="recent-heading">Recent flights $clear_flights_link</h2>
+      </details>
+      <details class="home-card shortcut" data-shortcut="tools"><summary><span>Tools</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+        <a class="home-row" href="/schedule?tab=library"><span>Pairing library</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?tab=layers"><span>Bid layers</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?tab=network"><span>Network</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/schedule?view=station-clocks"><span>Station clocks</span><span class="home-chevron" aria-hidden="true">›</span></a>
+        <a class="home-row" href="/fleet"><span>Fleet</span><span class="home-chevron" aria-hidden="true">›</span></a>
+      </details>
+      <details class="home-card shortcut" data-shortcut="recent"><summary><span>Recent flights</span><span class="val">$recent_count</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
         <div id="archive-list">$rows</div>
-      </section>
+        $clear_flights_link
+      </details>
     </div>
   </main>
 </div>
@@ -7851,9 +7871,10 @@ if (window.matchMedia) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16.5" rx="3"/><path d="M3 7.2h18" stroke-width="4"/><path d="M7.5 12.6h.01M12 12.6h.01M16.5 12.6h.01M7.5 16.6h.01M12 16.6h.01M16.5 16.6h.01"/></svg>
     <span>Schedule</span>
   </button>
-  <button class="navtab"$current_leg_disabled id="tab-messages" onclick="homeNavTab('messages')">
+  <button class="navtab" id="tab-messages" onclick="homeNavTab('messages')">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2h-8l-4 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M7.5 8h9M7.5 12h6"/></svg>
     <span>Messages</span>
+    $messages_badge
   </button>
   <button class="navtab" id="tab-docs" onclick="window.location.href='/docs'">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M9.5 13h5M9.5 16h5"/></svg>
@@ -7875,7 +7896,7 @@ const CURRENT_LEG_ID = "$current_leg_id";
 // disabled in that case rather than silently no-op-ing here.
 function homeNavTab(view){
   if(view === 'more' && !CURRENT_LEG_ID){ window.location.href = '/more'; return; }
-  if(!CURRENT_LEG_ID) return;
+  if(!CURRENT_LEG_ID){ window.location.href = '/schedule?view=' + view; return; }
   window.location.href = '/fos/' + CURRENT_LEG_ID + '?view=' + view;
 }
 // Company documents need acknowledging whether or not a leg is loaded, so
@@ -7905,15 +7926,22 @@ function _positionDocLock(){
 })();
 // Which root the pilot opened a sequence from; its back arrow returns there.
 sessionStorage.setItem('cci_root', '/');
-document.querySelectorAll('[data-ov-day]').forEach(tab => tab.onclick = () => {
-  document.querySelectorAll('[data-ov-day]').forEach(other => {
-    const on = other === tab;
-    other.setAttribute('aria-selected', String(on));
-    document.getElementById('ov-day-' + other.dataset.ovDay).hidden = !on;
+(function(){
+  const now = new Date();
+  const iso = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+  document.getElementById('ov-date').textContent = now.toLocaleDateString('en-US', {weekday:'short', month:'short', day:'numeric'});
+  const today = document.querySelector('.ov-day[data-date="' + iso + '"]');
+  if(today) today.hidden = false;
+  document.getElementById('ov-none').hidden = !!today;
+  // Shortcut groups stay the way the pilot left them.
+  document.querySelectorAll('details[data-shortcut]').forEach(group => {
+    const key = 'cci_shortcut_' + group.dataset.shortcut;
+    group.open = localStorage.getItem(key) === '1';
+    group.addEventListener('toggle', () => localStorage.setItem(key, group.open ? '1' : '0'));
   });
-});
+})();
 document.querySelectorAll('[data-ov-leg]').forEach(row => row.onclick = async () => {
-  const trip = row.closest('.ov-trip');
+  const trip = row.closest('[data-seq]');
   row.setAttribute('aria-busy', 'true');
   try {
     const r = await fetch('/pbs/sequences/' + encodeURIComponent(trip.dataset.seq) + '/generate', {
@@ -8290,7 +8318,7 @@ FOS_TEMPLATE = """<!DOCTYPE html>
      can leave it with no colour at all, at which point it falls back to
      its own material and the status bar reads as frosted rather than a
      flat colour matching the app. -->
-<meta name="theme-color" id="theme-color-tag" content="#f2f2f7">
+<meta name="theme-color" id="theme-color-tag" content="#ffffff">
 <script>
 // theme-color has to follow the theme the app is ACTUALLY showing. The two
 // media-keyed tags above only track the OS, and this app has its own
@@ -8302,7 +8330,7 @@ function _syncThemeColor(){
   var dark = (t === 'dark') || (t !== 'light' &&
     window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   var m = document.getElementById('theme-color-tag');
-  if (m) m.setAttribute('content', dark ? '#000000' : '#f2f2f7');
+  if (m) m.setAttribute('content', dark ? '#1c1c1e' : '#ffffff');
 }
 _syncThemeColor();
 if (window.matchMedia) {
@@ -9031,7 +9059,7 @@ if (window.matchMedia) {
     .split-right{margin-left:0;margin-right:0;margin-top:2px;width:100%;}
   }
 </style>
-<link rel="stylesheet" href="/static/overview.css?v=17"><link rel="stylesheet" href="/static/cci-shell.css?v=1">
+<link rel="stylesheet" href="/static/overview.css?v=17"><link rel="stylesheet" href="/static/cci-shell.css?v=3">
 <link rel="stylesheet" href="/static/flight_log.css?v=4">
 <script src="/static/flight_log.js?v=4" defer></script>
 <link rel="stylesheet" href="/static/network-map.css?v=3">
@@ -9300,19 +9328,20 @@ if (window.matchMedia) {
     </section>
 
     <section id="doclocker-view" class="view ui-page">
-      <div class="topbar">
-        <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="topbar root-header">
+        <button type="button" class="profile-btn" aria-label="Account" onclick="showView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="11"/><circle cx="12" cy="9.300" r="3.400" fill="currentColor" stroke="none"/><path d="M5.800 17.600c.8-3 3.200-4.200 6.200-4.200s5.400 1.200 6.200 4.200z" fill="currentColor" stroke="none"/></svg></button>
         <div class="topbar-title"><h1>Docs</h1></div>
       </div>
       <div id="doclocker-body"></div>
     </section>
 
     <section id="messages-view" class="view ui-page">
-      <div class="topbar">
-        <button class="back-link" onclick="showView('overview')" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="topbar root-header">
+        <button type="button" class="profile-btn" aria-label="Account" onclick="showView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="11"/><circle cx="12" cy="9.300" r="3.400" fill="currentColor" stroke="none"/><path d="M5.800 17.600c.8-3 3.200-4.200 6.200-4.200s5.400 1.200 6.200 4.200z" fill="currentColor" stroke="none"/></svg></button>
         <div class="topbar-title"><h1>Messages</h1></div>
       </div>
       <div id="messages-body"></div>
+      <div id="messages-pane"></div>
     </section>
 
     <section id="msgdetail-view" class="view ui-page">
@@ -9383,12 +9412,10 @@ if (window.matchMedia) {
     </section>
     <section id="pairing-view" class="view ui-page">
       <div class="topbar">
-        <div class="topbar-title" style="flex:1 1 100%;">
-          <h1>Schedule</h1>
-        </div>
+        <button class="back-link" onclick="backToCalendar()" aria-label="Back to calendar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="topbar-title"><h1 id="schedule-title">Schedule</h1></div>
       </div>
       <div class="tabs">
-        <button class="tab-btn active" id="tab-mytrip-btn" onclick="showScheduleTab('mytrip')">My Trip</button>
         <button class="tab-btn" id="tab-library-btn" onclick="showScheduleTab('library')">Pairing Library</button>
         <button class="tab-btn" id="tab-layers-btn" onclick="showScheduleTab('layers')">Bid Layers</button>
         <button class="tab-btn" id="tab-network-btn" onclick="showScheduleTab('network')">Network</button>
@@ -9528,6 +9555,7 @@ if (window.matchMedia) {
         <label>Admin</label>
         <button type="button" onclick="showView('admin')" style="margin-top:4px;width:100%;background:var(--bg);color:var(--blue);border:1px solid var(--border);padding:10px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;">Crew &amp; Document Stats</button>
       </div>
+      <form method="POST" action="/logout" class="panel-card settings-signout"><button type="submit" class="trip-row destructive">Sign Out</button></form>
       <div id="settings-msg" class="placeholder-note"></div>
       <div style="text-align:center;padding:18px 0 4px;font-size:12px;color:var(--label);">Version $app_version</div>
     </section>
@@ -9602,22 +9630,17 @@ if (window.matchMedia) {
       </div>
     </section>
     <section id="more-view" class="view ui-page">
-      <div class="topbar">
-        <button class="back-link" onclick="backFromMore()" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="topbar root-header">
+        <button type="button" class="profile-btn" aria-label="Account" onclick="showView('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="11"/><circle cx="12" cy="9.300" r="3.400" fill="currentColor" stroke="none"/><path d="M5.800 17.600c.8-3 3.200-4.200 6.200-4.200s5.400 1.200 6.200 4.200z" fill="currentColor" stroke="none"/></svg></button>
         <div class="topbar-title"><h1>More</h1></div>
       </div>
       <div class="panel-card">
-        <button type="button" class="fleet-entry" onclick="showView('station-clocks')">
-          <div class="fleet-entry-copy"><div class="fleet-entry-title">Station Clocks</div><div class="fleet-entry-sub">Zulu and airport-local time</div></div>
-          <span class="home-chevron" aria-hidden="true">›</span>
-        </button>
-        <button type="button" class="fleet-entry" onclick="showView('fleet')">
-          <div class="fleet-entry-copy">
-            <div class="fleet-entry-title">Fleet Directory</div>
-            <div class="fleet-entry-sub">NAC and EMY aircraft</div>
-          </div>
-          <svg class="fleet-entry-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
-        </button>
+        <button type="button" class="fleet-entry" onclick="showView('station-clocks')"><span class="fleet-entry-title">Station clocks</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button type="button" class="fleet-entry" onclick="showView('fleet')"><span class="fleet-entry-title">Fleet directory</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button type="button" class="fleet-entry" onclick="window.location.href='/schedule?tab=library'"><span class="fleet-entry-title">Pairing library</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button type="button" class="fleet-entry" onclick="window.location.href='/schedule?tab=layers'"><span class="fleet-entry-title">Bid layers</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button type="button" class="fleet-entry" onclick="window.location.href='/schedule?tab=network'"><span class="fleet-entry-title">Network</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button type="button" class="fleet-entry" onclick="showView('settings')"><span class="fleet-entry-title">Settings</span><span class="home-chevron" aria-hidden="true">›</span></button>
       </div>
     </section>
     <section id="station-clocks-view" class="view ui-page">
@@ -9867,17 +9890,12 @@ function navTab(view){
   // Company docs aren't scoped to a leg — Docs has its own root, so this
   // tab works with no leg loaded instead of bouncing to Home like the
   // genuinely leg-scoped tabs do.
-  if(view === 'doclocker'){ if(!LEG_ID){ window.location.href = '/docs'; return; } showView(view); return; }
-  // More (Station Clocks, Fleet) is not scoped to a leg either.
-  if(view === 'more'){ _moreVisited = true; showView(view); return; }
-  if(!LEG_ID){ window.location.href = '/'; return; }
+  if(view === 'doclocker' && !LEG_ID){ window.location.href = '/docs'; return; }
+  // More (Station Clocks, Fleet) and Messages are not scoped to a leg either.
+  if(view === 'more') _moreVisited = true;
   showView(view);
 }
 let _moreVisited = (new URLSearchParams(location.search).get("view") || "$default_view") === "more";
-function backFromMore(){
-  if(!LEG_ID){ window.location.href = '/'; return; }
-  showView('overview');
-}
 function backFromStationClocks(){
   if(!LEG_ID && !_moreVisited){ window.location.href = '/'; return; }
   showView('more');
@@ -10366,23 +10384,77 @@ async function initMessages(){
   _messagesCache = data.messages || [];
   paintMessageBadge(data.unacknowledged || 0);
   body.innerHTML = '';
-  if(!_messagesCache.length){
+  // A message that is gone, or just acknowledged, leaves the reading pane.
+  const open = _messagesCache.find(m => String(m.id) === _openMessageId);
+  if(!open || open.acknowledged_at){ _openMessageId = ''; paintNoMessage(); }
+  if(_messageBox) showMessageBox(_messageBox); else showMessageBoxes();
+}
+// How each kind of message ranks. A disruption or a reassignment changes the
+// flying itself; a release that no longer matches SimBrief needs a look; a
+// new release is routine. Anything unrecognised ranks highest, not lowest.
+const MESSAGE_BOXES = [
+  {key:'high', label:'Read & Acknowledge', color:'var(--cci-late)', icon:'<path d="M8 2.500h8L21.500 8v8L16 21.500H8L2.500 16V8z"/><path d="M12 7v6M12 16.500h.01"/>'},
+  {key:'medium', label:'Medium', color:'#f0a020', icon:'<path d="M12 3.500l9.500 17h-19z"/><path d="M12 10v5M12 17.500h.01"/>'},
+  {key:'low', label:'Low', color:'var(--blue)', icon:'<circle cx="12" cy="12" r="9.500"/><path d="M12 7v6M12 16.500h.01"/>'},
+  {key:'saved', label:'Saved', color:'var(--value)', icon:'<path d="M4 22V4c4-3 8 2 16-1v11c-8 3-12-2-16 1"/>'},
+];
+let _messageBox = '', _openMessageId = '';
+function _messageBoxOf(m){
+  if(m.acknowledged_at) return 'saved';
+  return {rls_drift:'medium', rls_new:'low'}[m.kind] || 'high';
+}
+function _messagesSplit(){ return matchMedia('(min-width:768px)').matches; }
+function paintNoMessage(){
+  document.getElementById('messages-pane').innerHTML = '<p class="msg-select">Select a message</p>';
+}
+function _messagesHeader(title, back){
+  const view = document.getElementById('messages-view');
+  view.querySelector('h1').textContent = title;
+  view.querySelector('.profile-btn').hidden = !!back;
+  let button = view.querySelector('.box-back');
+  if(!button){
+    button = document.createElement('button');
+    button.type = 'button'; button.className = 'back-link box-back'; button.setAttribute('aria-label', 'Back to Messages');
+    button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
+    button.onclick = showMessageBoxes;
+    view.querySelector('.topbar').prepend(button);
+  }
+  button.hidden = !back;
+}
+function showMessageBoxes(){
+  _messageBox = '';
+  _messagesHeader('Messages', false);
+  const body = document.getElementById('messages-body');
+  body.innerHTML = '<h2 class="msg-group">CCI messages</h2>';
+  MESSAGE_BOXES.forEach(box => {
+    const n = _messagesCache.filter(m => _messageBoxOf(m) === box.key).length;
+    const row = document.createElement('button');
+    row.type = 'button'; row.className = 'msg-box' + (box.key === 'saved' ? ' ruled' : '');
+    row.dataset.box = box.key;
+    row.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:' + box.color + '">' + box.icon + '</svg>' +
+      '<span>' + _escHtml(box.label) + '</span><span class="val">' + (n || '') + '</span><span class="home-chevron" aria-hidden="true"></span>';
+    row.onclick = () => showMessageBox(box.key);
+    body.appendChild(row);
+  });
+}
+function showMessageBox(key){
+  _messageBox = key;
+  _messagesHeader(MESSAGE_BOXES.find(box => box.key === key).label, true);
+  const body = document.getElementById('messages-body');
+  body.innerHTML = '';
+  const shown = _messagesCache.filter(m => _messageBoxOf(m) === key);
+  if(!shown.length){
     const none = document.createElement('p');
     none.className = 'msg-empty';
     none.textContent = 'No Messages';
     body.appendChild(none);
     return;
   }
-  _messagesCache.forEach(m => {
+  shown.forEach(m => {
     const row = document.createElement('div');
-    row.className = 'msg-row';
+    row.className = 'msg-row' + (String(m.id) === _openMessageId ? ' selected' : '');
+    row.dataset.msg = m.id;
     row.onclick = () => openMessage(m.id);
-
-    const dot = document.createElement('div');
-    // Acknowledged is this app's "read": the blue dot marks what still
-    // wants attention rather than merely what has not been opened.
-    dot.className = 'msg-dot' + (m.acknowledged_at ? ' read' : '');
-    row.appendChild(dot);
 
     const main = document.createElement('div');
     main.className = 'msg-main';
@@ -10412,7 +10484,10 @@ async function initMessages(){
 function openMessage(id){
   const m = _messagesCache.find(x => String(x.id) === String(id));
   if(!m) return;
-  const body = document.getElementById('msgdetail-body');
+  const split = _messagesSplit() && document.getElementById('messages-view').classList.contains('active');
+  const body = document.getElementById(split ? 'messages-pane' : 'msgdetail-body');
+  _openMessageId = String(m.id);
+  document.querySelectorAll('#messages-body .msg-row').forEach(row => row.classList.toggle('selected', split && row.dataset.msg === _openMessageId));
   body.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.className = 'msg-detail';
@@ -10443,7 +10518,7 @@ function openMessage(id){
     wrap.appendChild(bar);
   }
   body.appendChild(wrap);
-  showView('msgdetail');
+  if(!split) showView('msgdetail');
 }
 
 async function acknowledgeMessage(id, btn){
@@ -10453,7 +10528,6 @@ async function acknowledgeMessage(id, btn){
     const data = await r.json();
     if(!r.ok){ btn.disabled = false; showToast(data.error || 'Could not acknowledge'); return; }
     paintMessageBadge(data.unacknowledged || 0);
-    await initMessages();
     // Back to the list, the way Mail leaves you after acting on a message.
     showView('messages');
   } catch(e) { btn.disabled = false; showToast('Request failed: ' + e); }
@@ -12563,6 +12637,7 @@ async function submitSignature(){
   }
 }
 
+const PROFILE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.700" aria-hidden="true"><circle cx="12" cy="12" r="11"/><circle cx="12" cy="9.300" r="3.400" fill="currentColor" stroke="none"/><path d="M5.800 17.600c.8-3 3.200-4.200 6.200-4.200s5.400 1.200 6.200 4.200z" fill="currentColor" stroke="none"/></svg>';
 const LEG_SEQ = "$seq";
 const LEG_POSITION = "$position";
 if(!LEG_SEQ){
@@ -12583,6 +12658,19 @@ const CHEVRON_DOWN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 const TRASH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>';
 let _libraryLoaded = false;
 let _libraryLoading;
+// Schedule is one section showing one of: the calendar (its root), a trip's
+// HSS, the list of all trips, or the pairing browser with its own tabs.
+let _tripMode = 'calendar', _tripTitle = 'Schedule';
+function setScheduleMode(mode, title){
+  if(mode !== 'browse'){
+    _tripMode = mode; _tripTitle = title;
+    // The calendar loads in the background when a link opens another tab.
+    if(!document.getElementById('tab-mytrip').classList.contains('active')) return;
+  }
+  document.getElementById('pairing-view').dataset.mode = mode;
+  document.getElementById('schedule-title').textContent = title;
+}
+function backToCalendar(){ showScheduleTab('mytrip'); initPairingView(); }
 function showScheduleTab(tab){
   if(tab !== 'library'){ _librarySort = ''; _librarySortCategory = ''; _librarySearch = ''; }
   document.getElementById('tab-network').classList.toggle('active', tab==='network');
@@ -12591,7 +12679,7 @@ function showScheduleTab(tab){
   document.getElementById('tab-mytrip').classList.toggle('active', tab==='mytrip');
   document.getElementById('tab-library').classList.toggle('active', tab==='library');
   document.getElementById('tab-layers').classList.toggle('active', tab==='layers');
-  document.getElementById('tab-mytrip-btn').classList.toggle('active', tab==='mytrip');
+  setScheduleMode(tab === 'mytrip' ? _tripMode : 'browse', tab === 'mytrip' ? _tripTitle : 'Pairings');
   document.getElementById('tab-library-btn').classList.toggle('active', tab==='library');
   document.getElementById('tab-layers-btn').classList.toggle('active', tab==='layers');
   if(tab === 'library' && !_libraryLoaded){
@@ -12611,44 +12699,207 @@ function showScheduleTab(tab){
 // Pairing Library's own Sequences list look.
 async function initPairingView(){
   const body = document.getElementById('pairing-body');
-  // Reached from a real leg (e.g. right after accepting a shift-day patch
-  // or a recovery for THIS leg's own sequence) — jump straight to that
-  // sequence's updated view rather than the whole-pool list below, same
-  // as before Schedule became leg-independent. Only /schedule itself
-  // (LEG_SEQ empty) falls through to the pool-wide list/empty-state.
   showLoading(body);
   try {
     const r = await fetch('/pbs/sequences');
     const seqs = await r.json();
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + (seqs.error || 'Failed to load') + '</p>'; return; }
-    if(!seqs.length){ renderMyTripEmptyState(body); return; }
-    const active = seqs.find(s => s.active);
-    if(active){ await myTripShowDetail(active.seq, true); return; }
-    myTripShowList(seqs);
+    renderScheduleCalendar(body, seqs);
   } catch(e) {
     body.innerHTML = '<p class="placeholder-note">Request failed: ' + e + '</p>';
   }
 }
-function renderMyTripEmptyState(body){
+// "1005", "10:05" and "1005/1005" all mean 10:05 at the station.
+function _schedClock(value){
+  const m = /^([0-9]{1,2}):?([0-9]{2})/.exec(String(value || ''));
+  return m ? m[1].padStart(2, '0') + ':' + m[2] : '';
+}
+function _schedDuration(value){
+  const m = /^([0-9]+)[.:]([0-9]{2})$/.exec(String(value || ''));
+  return m ? Number(m[1]) + 'h ' + Number(m[2]) + 'm' : String(value || '');
+}
+function _isoDate(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+// Noon, so stepping across a clock change can never skip or repeat a date.
+function _dateAt(iso, add){ const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + (add || 0)); return d; }
+let _calendarMonth = '', _calendarDay = '';
+
+function renderScheduleCalendar(body, seqs){
+  setScheduleMode('calendar', 'Schedule');
+  const today = _isoDate(new Date());
+  const trips = seqs.filter(s => s.start_date).map(s => {
+    const strip = s.calendar || [];
+    const last = Math.max(Number(s.days) || 1, Number(s.release_day) || 1);
+    return {...s, strip, first: s.start_date, last: _isoDate(_dateAt(s.start_date, last - 1))};
+  }).sort((a, b) => a.first < b.first ? -1 : a.first > b.first ? 1 : (b.active ? 1 : 0) - (a.active ? 1 : 0));
+  // Trips on the same dates stack in lanes instead of hiding each other.
+  const laneEnds = [];
+  trips.forEach(t => {
+    let lane = laneEnds.findIndex(end => end < t.first);
+    if(lane < 0) lane = laneEnds.length;
+    laneEnds[lane] = t.last; t.lane = lane;
+  });
+  const covering = iso => trips.filter(t => t.first <= iso && iso <= t.last);
+  if(!_calendarDay){
+    const next = trips.find(t => t.active && t.last >= today) || trips.find(t => t.last >= today);
+    _calendarDay = covering(today).length || !next ? today : next.first;
+  }
+  if(!_calendarMonth) _calendarMonth = _calendarDay.slice(0, 7);
+
   body.innerHTML = '';
-  const wrap = document.createElement('div');
-  wrap.style.cssText = 'padding:14px;';
-  const msg = document.createElement('p');
-  msg.className = 'placeholder-note';
-  msg.style.cssText = 'margin:0 0 12px;padding:0;';
-  msg.textContent = "You don't have a pairing loaded yet.";
-  const loadBtn = document.createElement('button');
-  loadBtn.textContent = 'Load New Sequence';
-  loadBtn.style.cssText = 'width:100%;margin:0 0 10px;background:var(--blue);color:#fff;border:none;padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;';
-  loadBtn.onclick = () => { window.location.href = '/?open=load-sequence'; };
-  const genBtn = document.createElement('button');
-  genBtn.textContent = 'Generate a Pairing';
-  genBtn.style.cssText = 'width:100%;margin:0;background:var(--card);color:var(--blue);border:1px solid var(--blue);padding:11px;border-radius:5px;font-size:14px;font-weight:600;cursor:pointer;';
-  genBtn.onclick = () => { window.location.href = '/?open=generate'; };
-  wrap.appendChild(msg); wrap.appendChild(loadBtn); wrap.appendChild(genBtn);
-  body.appendChild(wrap);
+  const wrap = document.createElement('div'); wrap.className = 'cal';
+  const head = document.createElement('div'); head.className = 'cal-head';
+  head.innerHTML = '<div class="cal-tools"><button type="button" class="profile-btn" aria-label="Account">' + PROFILE_ICON_SVG + '</button>' +
+    '<details class="cal-menu"><summary aria-label="Schedule options"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4.500" cy="12" r="2.100"/><circle cx="12" cy="12" r="2.100"/><circle cx="19.500" cy="12" r="2.100"/></svg></summary><div></div></details></div>' +
+    '<div class="cal-month"><h2 aria-live="polite"></h2>' +
+    '<button type="button" aria-label="Previous month"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M13.500 7.500L9 12l4.500 4.500"/></svg></button>' +
+    '<button type="button" aria-label="Next month"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M10.500 7.500L15 12l-4.500 4.500"/></svg></button></div>' +
+    '<div class="cal-week">' + ['S','M','T','W','T','F','S'].map(d => '<span>' + d + '</span>').join('') + '</div>';
+  head.querySelector('.profile-btn').onclick = () => showView('settings');
+  const menu = head.querySelector('.cal-menu');
+  [['All trips', () => myTripShowList(seqs)],
+   ['Pairing library', () => showScheduleTab('library')],
+   ['Bid layers', () => showScheduleTab('layers')],
+   ['Network', () => showScheduleTab('network')],
+   ['Load a sequence', () => { window.location.href = '/?open=load-sequence'; }],
+   ['Generate a pairing', () => { window.location.href = '/?open=generate'; }]].forEach(([label, action]) => {
+    const item = document.createElement('button');
+    item.type = 'button'; item.textContent = label;
+    item.onclick = () => { menu.open = false; action(); };
+    menu.querySelector('div').appendChild(item);
+  });
+  const grid = document.createElement('div'); grid.className = 'cal-grid';
+  const agendaHead = document.createElement('div'); agendaHead.className = 'agenda-head';
+  const agenda = document.createElement('div'); agenda.className = 'agenda';
+  wrap.append(head, grid, agendaHead, agenda); body.appendChild(wrap);
+
+  const select = iso => {
+    _calendarDay = iso;
+    grid.querySelectorAll('.cal-cell').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.date === iso)));
+    renderAgenda(agendaHead, agenda, iso, covering(iso), seqs.filter(s => !s.start_date), goToday);
+  };
+  const paint = () => {
+    const month = _dateAt(_calendarMonth + '-01');
+    head.querySelector('h2').textContent = month.toLocaleDateString('en-US', {month:'long'}) +
+      (month.getFullYear() === new Date().getFullYear() ? '' : ' ' + month.getFullYear());
+    grid.replaceChildren();
+    const first = new Date(month); first.setDate(1 - first.getDay());
+    for(let w = 0; w < 10; w++){
+      const week = document.createElement('div'); week.className = 'cal-row';
+      const from = _isoDate(_dateAt(_isoDate(first), w * 7)), to = _isoDate(_dateAt(from, 6));
+      for(let d = 0; d < 7; d++){
+        const day = _dateAt(from, d), iso = _isoDate(day), number = String(day.getDate()).padStart(2, '0');
+        const cell = document.createElement('button');
+        cell.type = 'button'; cell.dataset.date = iso;
+        cell.className = 'cal-cell' + (iso.slice(0, 7) === _calendarMonth ? '' : ' outside') + (iso === today ? ' today' : '') + (day.getDate() === 1 ? ' first' : '');
+        cell.setAttribute('aria-pressed', String(iso === _calendarDay));
+        const here = covering(iso);
+        cell.setAttribute('aria-label', day.toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric'}) + here.map(t => ', SEQ ' + t.seq).join(''));
+        const label = document.createElement('span'); label.className = 'cal-date';
+        label.textContent = day.getDate() === 1 ? day.toLocaleDateString('en-US', {month:'short'}) + ' ' + number : number;
+        const foot = document.createElement('span'); foot.className = 'cal-foot';
+        if(here[0]){
+          // Where that night is spent, or when the trip releases.
+          const slept = here[0].strip.filter(x => x.date <= iso).pop();
+          foot.textContent = iso === here[0].last ? _schedClock(here[0].release) : slept ? slept.station : '';
+        }
+        cell.append(label, foot); cell.onclick = () => select(iso);
+        week.appendChild(cell);
+      }
+      trips.filter(t => t.first <= to && t.last >= from && t.lane < 2).forEach(t => {
+        const at = (iso, clock) => {
+          const c = _schedClock(clock);
+          return Math.round((_dateAt(iso) - _dateAt(from)) / 86400000) + (c ? (Number(c.slice(0,2)) + Number(c.slice(3)) / 60) / 24 : 0);
+        };
+        const starts = t.first >= from, ends = t.last <= to;
+        const left = starts ? at(t.first, t.report) : 0, right = ends ? at(t.last, t.release) : 7;
+        const bar = document.createElement('span');
+        bar.className = 'cal-bar' + (t.last < today ? ' flown' : '') + (starts ? '' : ' from-left') + (ends ? '' : ' to-right') + (t.lane ? ' second' : '');
+        bar.style.left = (left / 7 * 100) + '%';
+        bar.style.width = (Math.max(right - left, .45) / 7 * 100) + '%';
+        bar.textContent = starts ? _schedClock(t.report) : '\u27e8';
+        week.appendChild(bar);
+      });
+      grid.appendChild(week);
+    }
+  };
+  const goToday = () => { _calendarMonth = today.slice(0, 7); _calendarDay = today; paint(); select(today); };
+  head.querySelectorAll('.cal-month button').forEach((button, i) => button.onclick = () => {
+    const m = _dateAt(_calendarMonth + '-01'); m.setMonth(m.getMonth() + (i ? 1 : -1));
+    _calendarMonth = _isoDate(m).slice(0, 7); grid.scrollTop = 0; paint();
+  });
+  paint(); select(_calendarDay);
+}
+
+let _agendaRevision = 0;
+async function renderAgenda(head, agenda, iso, trips, undated, goToday){
+  const revision = ++_agendaRevision;
+  head.innerHTML = '<h2></h2><button type="button">Today</button>';
+  head.querySelector('h2').textContent = _dateAt(iso).toLocaleDateString('en-US', {weekday:'long', month:'short', day:'numeric'});
+  head.querySelector('button').onclick = goToday;
+  let details;
+  try {
+    details = await Promise.all(trips.map(t => fetch('/pbs/sequences/' + encodeURIComponent(t.seq)).then(async r => {
+      const data = await readJson(r);
+      if(!r.ok) throw new Error(data.error || 'Failed to load');
+      return data;
+    })));
+  } catch(e) {
+    if(revision === _agendaRevision) agenda.innerHTML = '<p class="placeholder-note">' + _escHtml(e.message || e) + '</p>';
+    return;
+  }
+  if(revision !== _agendaRevision) return;   // another day was tapped meanwhile
+  agenda.replaceChildren();
+  const card = (time, cls, markup) => {
+    if(time !== null){
+      const stamp = document.createElement('div'); stamp.className = 'agenda-time'; stamp.textContent = time; agenda.appendChild(stamp);
+    }
+    const el = document.createElement('div'); el.className = 'agenda-card ' + cls; el.innerHTML = markup; agenda.appendChild(el);
+    return el;
+  };
+  details.forEach((seq, n) => {
+    const trip = trips[n], days = seq.duty_days || [], day = days.find(d => d.date === iso);
+    const dayNumber = Math.round((_dateAt(iso) - _dateAt(trip.first)) / 86400000) + 1;
+    const position = (seq.positions && seq.positions[0]) || '';
+    const prefix = seq.operator_iata || seq.operator || '';
+    const open = () => myTripShowDetail(seq.seq);
+    const header = card(day ? _schedClock(day.report) : '', 'agenda-seq',
+      '<div class="agenda-seq-hdr"><span>SEQ ' + _escHtml(seq.seq) + '</span><span>Day ' + dayNumber + ' of ' + trip.days + '</span></div>' +
+      '<button type="button" class="agenda-hss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h8"/></svg><span>HSS</span><b>View</b></button>');
+    header.querySelector('.agenda-hss').onclick = open;
+    if(!seq.active){
+      const signIn = document.createElement('button');
+      signIn.type = 'button'; signIn.className = 'agenda-signin'; signIn.textContent = 'Check In to Trip';
+      signIn.onclick = async () => { signIn.disabled = true; try { await pickUpTrip(seq.seq); } finally { signIn.disabled = false; } };
+      header.appendChild(signIn);
+    }
+    (day ? day.legs || [] : []).forEach((leg, i) => {
+      const flight = card(_schedClock(leg.dep_local), 'agenda-flight',
+        '<button type="button"><b class="agenda-link">' + _escHtml((prefix + ' ' + leg.flight_number).trim()) + '</b>' +
+        '<span><b>' + _escHtml(leg.origin) + '</b> \u2022 ' + _schedClock(leg.dep_local) + '</span>' +
+        '<span class="agenda-block"><i></i>' + _schedDuration(leg.block) + ' flight time</span>' +
+        '<span><b>' + _escHtml(leg.destination) + '</b> \u2022 ' + _schedClock(leg.arr_local) + '</span></button>');
+      flight.firstElementChild.onclick = () => generatePairingLeg(seq.seq, day.duty_day, i, position);
+    });
+    const slept = days.filter(d => d.date && d.date <= iso).pop();
+    if(iso < trip.last && slept && (slept.legs || []).length){
+      const layover = card(day ? _schedClock(slept.legs[slept.legs.length - 1].arr_local) : '', 'agenda-layover',
+        '<button type="button"><b class="agenda-link">Layover in ' + _escHtml(slept.legs[slept.legs.length - 1].destination) + '</b><span>' + _schedDuration(slept.hotel_rest) + '</span></button>');
+      layover.firstElementChild.onclick = open;
+    }
+  });
+  if(!trips.length){
+    const none = document.createElement('p'); none.className = 'agenda-none'; none.textContent = 'No events'; agenda.appendChild(none);
+  }
+  if(undated.length){
+    const title = document.createElement('div'); title.className = 'agenda-time'; title.textContent = 'No start date'; agenda.appendChild(title);
+    undated.forEach(s => {
+      const row = card(null, 'agenda-layover', '<button type="button"><b class="agenda-link">SEQ ' + _escHtml(s.seq) + '</b><span>' + s.days + (s.days === 1 ? ' day' : ' days') + '</span></button>');
+      row.firstElementChild.onclick = () => myTripShowDetail(s.seq);
+    });
+  }
 }
 function myTripShowList(seqs, group){
+  setScheduleMode('trips', 'All Trips');
   group = group || (seqs.some(s => s.active) ? 'active' : 'inactive');
   const body = document.getElementById('pairing-body');
   body.innerHTML = '';
@@ -12674,17 +12925,8 @@ function myTripShowList(seqs, group){
   });
   body.appendChild(tabs);
   const filtered = seqs.filter(s => !!s.active === (group === 'active'));
-  filtered.forEach(s => list.appendChild(sequenceListRow(s, () => myTripShowDetail(s.seq, true))));
+  filtered.forEach(s => list.appendChild(sequenceListRow(s, () => myTripShowDetail(s.seq))));
   if(!filtered.length) list.textContent = 'No ' + group + ' trips.';
-  // Same call-to-action Home carries, repeated here because this is where
-  // the pilot lands after tapping it — otherwise the trail goes cold at a
-  // list of trips with no indication that one of them needs signing in to.
-  if(!seqs.some(s => s.active)){
-    const hint = document.createElement('div');
-    hint.style.cssText = 'margin:0 0 10px;padding:11px 13px;background:var(--blue);color:#fff;border-radius:8px;font-size:12.5px;line-height:1.4;';
-    hint.textContent = "You're not signed in to a trip yet — open the one you're flying and tap Sign In to Trip.";
-    body.appendChild(hint);
-  }
   body.appendChild(pane);
 }
 async function tidyMyTrips(){
@@ -12697,7 +12939,8 @@ async function tidyMyTrips(){
     initPairingView();
   } catch(e) { showToast('Request failed: ' + e); }
 }
-async function myTripShowDetail(seqNumber, showBack){
+async function myTripShowDetail(seqNumber){
+  setScheduleMode('trip', 'SEQ ' + seqNumber);
   const body = document.getElementById('pairing-body');
   showLoading(body);
   try {
@@ -12705,12 +12948,6 @@ async function myTripShowDetail(seqNumber, showBack){
     const data = await readJson(r);
     if(!r.ok){ body.innerHTML = '<p class="placeholder-note">' + _escHtml(data.error || 'Failed to load') + '</p>'; return; }
     renderPairing(data);
-    if(showBack) body.insertBefore(libraryBackLink('All Trips · Active / Inactive', async () => {
-      const response = await fetch('/pbs/sequences');
-      const sequences = await readJson(response);
-      if(response.ok) myTripShowList(sequences);
-      else showToast(sequences.error || 'Could not load trips');
-    }), body.firstChild);
   } catch(e) {
     body.innerHTML = '<p class="placeholder-note">' + _escHtml(e.message || e) + '</p>';
   }
@@ -12907,8 +13144,6 @@ function renderTripNavigator(body, seqData, position){
   panel.className = 'trip-navigator';
   const calendarCard = document.createElement('section');
   calendarCard.className = 'trip-calendar-card';
-  const heading = document.createElement('h2'); heading.textContent = 'Trip calendar';
-  calendarCard.appendChild(heading);
   const dateRow = document.createElement('div'); dateRow.className = 'trip-date-row';
   const label = document.createElement('label');
   label.textContent = 'Starts'; label.htmlFor = 'trip-start-date';
@@ -12933,7 +13168,7 @@ function renderTripNavigator(body, seqData, position){
       });
       const data = await readJson(response);
       if(!response.ok) throw new Error(data.error || 'Could not save date');
-      await myTripShowDetail(seqData.seq, true);
+      await myTripShowDetail(seqData.seq);
     } catch(error){ status.textContent = error.message; }
     finally { save.disabled = !date.value || date.value === seqData.start_date; }
   };
@@ -12967,56 +13202,6 @@ function renderTripNavigator(body, seqData, position){
     button.append(text, arrow);
     button.onclick = () => jump(day); nav.appendChild(button);
   });
-  if(seqData.start_date){
-    const calendar = document.createElement('div');
-    let month = new Date(seqData.start_date + 'T12:00:00'); month.setDate(1);
-    const paint = () => {
-      calendar.replaceChildren();
-      const bar = document.createElement('div'); bar.className = 'trip-month-bar';
-      const monthLabel = document.createElement('h3');
-      monthLabel.textContent = month.toLocaleDateString(undefined, {month:'long',year:'numeric'});
-      monthLabel.setAttribute('aria-live','polite'); bar.appendChild(monthLabel);
-      [-1, 1].forEach(direction => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.setAttribute('aria-label', direction === -1 ? 'Previous month' : 'Next month');
-        button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + (direction === -1 ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7') + '"/></svg>';
-        button.onclick = () => { month.setMonth(month.getMonth() + direction); paint(); };
-        bar.appendChild(button);
-      });
-      calendar.appendChild(bar);
-      const grid = document.createElement('div'); grid.className = 'trip-calendar';
-      ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(name => {
-        const header = document.createElement('span'); header.className = 'trip-weekday'; header.textContent = name; grid.appendChild(header);
-      });
-      const cursor = new Date(month); cursor.setDate(1 - month.getDay());
-      const start = new Date(seqData.start_date + 'T12:00:00');
-      for(let i=0; i<42; i++){
-        const iso = cursor.getFullYear() + '-' + String(cursor.getMonth()+1).padStart(2,'0') + '-' + String(cursor.getDate()).padStart(2,'0');
-        const day = days.find(d => d.date === iso);
-        const end = new Date(start); end.setDate(end.getDate() + Number(seqData.days || days.length) - 1);
-        const rest = !day && cursor >= start && cursor <= end;
-        const cell = document.createElement('button');
-        const number = document.createElement('span'); number.className = 'trip-date-number'; number.textContent = cursor.getDate();
-        cell.appendChild(number);
-        cell.disabled = !day;
-        cell.className = (day ? 'has-duty' : rest ? 'trip-rest' : '') + (cursor.getMonth() !== month.getMonth() ? ' outside-month' : '');
-        if(day || rest){ const dot = document.createElement('span'); dot.className = 'trip-calendar-dot'; dot.setAttribute('aria-hidden','true'); cell.appendChild(dot); }
-        cell.setAttribute('aria-label', iso + (day ? ' · Duty day ' + day.duty_day : rest ? ' · Rest day' : ''));
-        if(day){
-          cell.dataset.tripDay = day.duty_day;
-          cell.setAttribute('aria-pressed', String(day.duty_day === selectedDay));
-          cell.onclick = () => jump(day);
-        }
-        grid.appendChild(cell); cursor.setDate(cursor.getDate()+1);
-      }
-      calendar.appendChild(grid);
-    };
-    paint(); calendarCard.appendChild(calendar);
-    const legend = document.createElement('p'); legend.className = 'trip-calendar-legend';
-    legend.innerHTML = '<span><i></i> Duty</span><span><i class="rest-dot"></i> Rest</span>';
-    calendarCard.appendChild(legend);
-  }
   calendarCard.appendChild(status);
   panel.append(calendarCard, nav);
   body.appendChild(panel);
@@ -13049,95 +13234,53 @@ function renderPairing(seqData){
   const firstLeg = dutyDays[0] && dutyDays[0].legs && dutyDays[0].legs[0];
   const lastDay = dutyDays[dutyDays.length - 1];
   const lastLeg = lastDay && lastDay.legs && lastDay.legs[lastDay.legs.length - 1];
-  const summary = document.createElement('div');
-  summary.className = 'flight-summary trip-summary';
   const tripDays = seqData.days || dutyDays.length;
-  const summaryBits = [
+  const facts = [
+    flightPrefix,
+    firstLeg && lastLeg ? firstLeg.origin + ' → ' + lastLeg.destination : '',
     tripDays + ' day' + (tripDays === 1 ? '' : 's'),
     totalLegs + ' leg' + (totalLegs === 1 ? '' : 's'),
     (seqData.positions || []).join('/'),
-  ];
-  if(seqData.active) summaryBits.unshift('ACTIVE');
-  if(firstLeg && lastLeg) summaryBits.unshift(firstLeg.origin + ' → ' + lastLeg.destination);
-  if(flightPrefix) summaryBits.unshift(flightPrefix);
-  const summaryLabel = document.createElement('span');
-  summaryLabel.style.cssText = 'min-width:0;line-height:1.5;';
-  summaryLabel.textContent = summaryBits.filter(Boolean).join('  ·  ');
-  summary.appendChild(summaryLabel);
-  if(seqData.active){
-    const dot = document.createElement('span');
-    dot.className = 'trip-active-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    summary.prepend(dot);
-  }
-  body.appendChild(summary);
+  ].filter(Boolean).join('  ·  ');
   const workspace = document.createElement('div'); workspace.className = 'trip-workspace';
   const sidebar = document.createElement('aside'); sidebar.className = 'trip-sidebar';
   const content = document.createElement('div'); content.className = 'trip-content';
   workspace.append(sidebar, content); body.appendChild(workspace);
-  renderTripNavigator(sidebar, seqData, position);
 
-  // Pick Up (trip check-in) and generating legs to SimBrief are
-  // independent actions now, usable in either order — Pick Up is a plain
-  // one-tap check-in (no signature; that requirement was cut), and
-  // Generate & Cache is always available whether or not the trip has
-  // been picked up yet.
-  const pickupWrap = document.createElement('div');
-  pickupWrap.className = 'trip-actions';
-  const pickupBtn = document.createElement('button');
-  // "Pick Up" alone is what pilots couldn't find when looking for where to
-  // sign in to a trip — it's the company word for it, but nothing on screen
-  // said "sign in". Both words now, and a line under the button saying what
-  // tapping it actually does.
-  const pickupNote = document.createElement('div');
-  pickupNote.className = 'trip-action-note';
-  if(seqData.active){
-    pickupBtn.textContent = 'Close Trip';
-    pickupBtn.className = 'trip-action-secondary';
-    pickupBtn.onclick = () => closeTrip(seqData.seq);
-    pickupNote.textContent = 'Checked in · SEQ ' + seqData.seq + (seqData.checked_in_at ? ' · ' + new Date(seqData.checked_in_at).toLocaleString() : '');
-  } else {
-    pickupBtn.textContent = 'Check In to Trip';
-    pickupBtn.className = 'trip-action-primary';
-    pickupBtn.onclick = async () => {
-      pickupBtn.disabled = true;
-      pickupBtn.textContent = 'Checking in…';
+  const actionRow = (label, cls, onclick) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'trip-row' + (cls ? ' ' + cls : '');
+    row.textContent = label;
+    row.onclick = () => onclick(row);
+    return row;
+  };
+  const tripCard = document.createElement('section'); tripCard.className = 'trip-card';
+  const tripHdr = document.createElement('div'); tripHdr.className = 'panel-card-hdr';
+  const tripName = document.createElement('span'); tripName.textContent = 'SEQ ' + seqData.seq;
+  const tripState = document.createElement('span'); tripState.className = 'val';
+  tripState.textContent = !seqData.active ? '' : seqData.checked_in_at
+    ? 'In ' + new Date(seqData.checked_in_at).toISOString().slice(11, 16) + 'Z' : 'Active';
+  tripHdr.append(tripName, tripState);
+  const tripFacts = document.createElement('div'); tripFacts.className = 'trip-facts'; tripFacts.textContent = facts;
+  tripCard.append(tripHdr, tripFacts);
+  // Check-in and preparing flights are independent, usable in either order.
+  if(!seqData.active){
+    tripCard.appendChild(actionRow('Check In to Trip', 'act', async row => {
+      row.disabled = true;
       try { await pickUpTrip(seqData.seq); }
-      finally { pickupBtn.disabled = false; pickupBtn.textContent = 'Check In to Trip'; }
-    };
-    pickupNote.textContent = 'SEQ ' + seqData.seq + ' · Not checked in';
-    const checkSummary = document.createElement('div');
-    checkSummary.className = 'trip-check-summary';
-    checkSummary.textContent = 'SEQ ' + seqData.seq + ' · ' + tripDays + ' days · ' + totalLegs + ' flights'
-      + (firstLeg ? ' · First flight ' + firstLeg.flight_number + ' ' + firstLeg.origin + ' → ' + firstLeg.destination
-        + ' · Report ' + (dutyDays[0].report_local || dutyDays[0].report || 'See duty day below') : '');
-    pickupWrap.appendChild(checkSummary);
+      finally { row.disabled = false; }
+    }));
+  } else if(firstLeg){
+    tripCard.appendChild(actionRow('Go to Flight', 'act',
+      () => generatePairingLeg(seqData.seq, dutyDays[0].duty_day, 0, position)));
   }
-  pickupWrap.appendChild(pickupBtn);
-  pickupWrap.appendChild(pickupNote);
-  if(seqData.active && firstLeg){
-    // The one clear path from "picked up" to the actual flight page —
-    // previously there was no obvious way to get from a checked-in trip
-    // in Schedule to that trip's real /fos/<id> Overview.
-    const goBtn = document.createElement('button');
-    goBtn.textContent = 'Go to Flight';
-    goBtn.className = 'trip-action-primary';
-    goBtn.onclick = () => generatePairingLeg(seqData.seq, dutyDays[0].duty_day, 0, position);
-    pickupWrap.appendChild(goBtn);
-  }
-  content.appendChild(pickupWrap);
-
-  const cacheWrap = document.createElement('div');
-  cacheWrap.className = 'trip-prepare';
-  const cacheBtn = document.createElement('button');
-  cacheBtn.textContent = 'Prepare Upcoming Flights';
-  cacheBtn.className = 'trip-action-secondary';
-  const cacheMsg = document.createElement('div');
-  cacheMsg.style.cssText = 'margin-top:8px;font-size:12.5px;color:var(--label);';
-  cacheBtn.onclick = () => cacheAllPairingLegs(seqData, position, cacheMsg);
-  cacheWrap.appendChild(cacheBtn);
-  cacheWrap.appendChild(cacheMsg);
-  content.appendChild(cacheWrap);
+  const cacheMsg = document.createElement('div'); cacheMsg.className = 'trip-msg';
+  tripCard.appendChild(actionRow('Prepare Upcoming Flights', 'act',
+    () => cacheAllPairingLegs(seqData, position, cacheMsg)));
+  tripCard.appendChild(cacheMsg);
+  sidebar.appendChild(tripCard);
+  renderTripNavigator(sidebar, seqData, position);
 
   const cardsWrap = document.createElement('div');
   cardsWrap.className = 'trip-duty-cards';
@@ -13150,41 +13293,19 @@ function renderPairing(seqData){
   });
   content.appendChild(cardsWrap);
 
-  const recWrap = document.createElement('div');
-  recWrap.className = 'trip-secondary-actions';
-  const recBtn = document.createElement('button');
-  recBtn.type = 'button';
-  recBtn.className = 'docs-btn';
-  recBtn.textContent = 'Report a Disruption';
+  const more = document.createElement('section'); more.className = 'trip-card';
   // The long-press is the fast path; this is the discoverable one. It asks
   // which leg, because nothing about the button says which one you meant.
-  recBtn.onclick = () => openRecovery(seqData, null, null, null);
-  recWrap.appendChild(recBtn);
-  content.appendChild(recWrap);
-
+  more.appendChild(actionRow('Report a Disruption', 'act', () => openRecovery(seqData, null, null, null)));
   // A repaired trip wears a trailing asterisk, and the pairing as
   // published is still in the list beside it — so reverting is offered on
   // the repair rather than buried as an undo.
   if(String(seqData.seq || '').endsWith('*')){
-    const revWrap = document.createElement('div');
-    revWrap.className = 'trip-secondary-actions';
-    const revBtn = document.createElement('button');
-    revBtn.type = 'button';
-    revBtn.className = 'docs-btn';
-    revBtn.textContent = 'Revert to the Published Pairing';
-    revBtn.onclick = () => revertTrip(seqData.seq);
-    revWrap.appendChild(revBtn);
-    content.appendChild(revWrap);
+    more.appendChild(actionRow('Revert to the Published Pairing', 'act', () => revertTrip(seqData.seq)));
   }
-
-  const dropWrap = document.createElement('div');
-  dropWrap.className = 'trip-secondary-actions';
-  const dropBtn = document.createElement('button');
-  dropBtn.textContent = 'Drop Trip';
-  dropBtn.className = 'trip-destructive-action';
-  dropBtn.onclick = () => dropTrip(seqData.seq);
-  dropWrap.appendChild(dropBtn);
-  content.appendChild(dropWrap);
+  if(seqData.active) more.appendChild(actionRow('Close Trip', 'act', () => closeTrip(seqData.seq)));
+  more.appendChild(actionRow('Drop Trip', 'destructive', () => dropTrip(seqData.seq)));
+  content.appendChild(more);
 }
 async function dropTrip(seq){
   if(!confirm('Drop SEQ ' + seq + ' from My Trips? Any flights you already generated from it stay in your archive — this only removes it from the active list.')) return;
@@ -13205,7 +13326,7 @@ async function revertTrip(seq){
     if(!r.ok){ showToast(data.error || 'Could not revert'); return; }
     showToast(data.restored_from_pack ? ('SEQ ' + base + ' restored from the pack')
                                       : ('Reverted to SEQ ' + base));
-    myTripShowDetail(base, true);
+    myTripShowDetail(base);
   } catch(e) { showToast(e.message); }
 }
 
@@ -13217,7 +13338,7 @@ async function pickUpTrip(seq){
     const data = await r.json();
     if(!r.ok){ showToast(data.error || 'Could not sign in to this trip'); return; }
     showToast('Signed in to SEQ ' + seq);
-    myTripShowDetail(seq, true);
+    myTripShowDetail(seq);
   } catch(e) { showToast('Request failed: ' + e); }
 }
 async function closeTrip(seq){
@@ -13227,7 +13348,7 @@ async function closeTrip(seq){
     const data = await r.json();
     if(!r.ok){ showToast(data.error || 'Could not close this trip'); return; }
     showToast('Trip closed');
-    myTripShowDetail(seq, true);
+    myTripShowDetail(seq);
   } catch(e) { showToast('Request failed: ' + e); }
 }
 
@@ -14730,7 +14851,7 @@ async function resolveLegEdit(seq, action, previewId){
   }
   if(_legEditFormOpen){ _legEditFormOpen.remove(); _legEditFormOpen = null; }
   showToast(action === 'confirm' ? 'Pairing updated · recorded flights retained' : 'Edit discarded');
-  await myTripShowDetail(seq, true);
+  await myTripShowDetail(seq);
   return true;
 }
 
@@ -14811,7 +14932,7 @@ function closeRecovery(){
   if(recoveryAccepting) return;
   invalidateRecovery();
   showView('pairing');
-  if(_recSeq) myTripShowDetail(_recSeq.seq, true);
+  if(_recSeq) myTripShowDetail(_recSeq.seq);
 }
 
 function _recLeg(){
@@ -16362,6 +16483,7 @@ function renderWeather(stations){
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view') || "$default_view";
   paintDocAckBanner();
+  paintMessageBadge(parseInt("$unacked_messages", 10) || 0);
   if(!LEG_ID){
     // /schedule — the leg-independent root. Nothing here is scoped to a
     // real leg, so there's no Overview to default to and no per-leg sync
