@@ -6911,23 +6911,6 @@ def fleet_root():
 # ---------------------------------------------------------------------------
 # Rendering — string.Template so the CSS's { } never fights Python's
 # ---------------------------------------------------------------------------
-_HOME_TILE_ICONS = {
-    "current_flight": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2L16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-1 .1-1.3.5l-.7.9c-.4.4-.2 1.1.3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 2.8 5.8c.3.5.9.7 1.4.3l.9-.7c.3-.3.5-.8.4-1.2z"/></svg>',
-    "request_data": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 3v6h-6"/></svg>',
-}
-
-
-def _home_tile(icon_key, title, sub, href, enabled):
-    onclick = f"window.location.href='{href}'" if enabled else ""
-    disabled = "" if enabled else " disabled"
-    return (
-        f'<button class="home-tile" onclick="{onclick}"{disabled}>'
-        f'{_HOME_TILE_ICONS[icon_key]}'
-        f'<div><div class="tile-title">{html.escape(title)}</div><div class="tile-sub">{html.escape(sub)}</div></div>'
-        f'</button>'
-    )
-
-
 _TRASH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>'
 
 
@@ -6966,22 +6949,102 @@ def _trip_signin_banner():
 
 
 def _home_flight_summary(leg):
-    """Home uses actual flight data; unknown values stay visibly blank."""
+    """The current flight on Overview: the sequence page's own flight card.
+
+    Uses the same time/date/gate renderers as that page, so an estimate or a
+    recorded OUT reads the same in both places."""
     if not leg:
-        return '<p class="home-empty">No current flight. Select a trip in Schedule or open Flight planning.</p>'
-    def value(key):
-        return html.escape(str(leg.get(key) or "—"))
+        return ('<section class="home-card"><h2>Current flight</h2>'
+                '<a class="home-row" href="/schedule"><span>Choose a trip</span>'
+                '<span class="home-chevron" aria-hidden="true">›</span></a></section>')
+
+    def esc(value):
+        return html.escape(str(value or ""))
+
+    def station(cls, date, code, time_html, gate):
+        return (f'<div class="station{cls}"><div class="station-date">{esc(_fmt_display_date(date))}</div>'
+                f'<div class="station-code">{esc(_airport_iata(code or ""))}</div>'
+                f'<div>{time_html}</div><div class="station-gate">{esc(gate)}</div></div>')
+
+    prefix = _display_airline_iata(leg.get("airline_iata") or leg.get("airline_icao") or "")
+    designator = f'{prefix} {leg.get("flight_number") or ""}'.strip()
+    seq = f'<span>SEQ {esc(leg["seq"])}</span>' if leg.get("seq") else ""
     return (
-        '<div class="home-flight-summary">'
-        f'<div class="home-flight-meta"><span class="home-flight-pill">{value("flight_number")}</span>'
-        f'<span>{html.escape(str(leg.get("dep_date") or ""))}</span></div>'
-        '<div class="home-route">'
-        f'<div><strong>{value("origin")}</strong><span>{value("sched_out")}</span>'
-        f'<small>{html.escape(str(leg.get("dep_gate") or ""))}</small></div>'
-        '<span class="home-route-arrow" aria-hidden="true">→</span>'
-        f'<div><strong>{value("destination")}</strong><span>{value("sched_in")}</span>'
-        f'<small>{html.escape(str(leg.get("arr_gate") or ""))}</small></div>'
-        '</div><div class="home-flight-caption">Scheduled departure / arrival</div></div>'
+        f'<a class="home-card ov-flight" href="/fos/{int(leg["id"])}" aria-label="Open flight {esc(designator)}">'
+        f'<div class="ov-flight-hd"><strong>{esc(designator)}</strong>{seq}</div>'
+        '<div class="flight-card">'
+        + station("", leg.get("dep_date"), leg.get("origin"), _departure_time_html(leg), leg.get("dep_gate"))
+        + f'<div class="flight-card-dur">{esc(_fmt_duration_hm(leg.get("flight_time")))}</div>'
+        + station(" dest", _arrival_card_date(leg), leg.get("destination"), _arrival_time_html(leg), leg.get("arr_gate"))
+        + '</div><div class="ov-flight-open">Open flight</div></a>'
+    )
+
+
+def _home_trip(current_leg):
+    """The signed-in trip on Overview: one tab per duty day, one row per leg.
+
+    A leg is addressed by duty day + index, never by flight number: the same
+    number is flown out and back within a day."""
+    seq = next((s for s in _pbs_sequences() if s["seq"] == current_user.active_seq), None)
+    if not seq or not seq.get("duty_days"):
+        return ""
+
+    def esc(value):
+        return html.escape(str(value or ""))
+
+    # Legs already opened carry live estimates and gates; the rest show the
+    # published pairing.
+    records = {}
+    for row in Leg.query.filter_by(user_id=current_user.id).order_by(Leg.id):
+        data = row.data or {}
+        if data.get("seq") == seq["seq"] and data.get("pbs_leg_index") is not None:
+            records[(data.get("pbs_duty_day"), data["pbs_leg_index"])] = {**data, "dep_date": row.dep_date}
+
+    current = None
+    if current_leg and current_leg.get("seq") == seq["seq"]:
+        current = (current_leg.get("pbs_duty_day"), current_leg.get("pbs_leg_index"))
+    days = seq["duty_days"]
+    selected = current[0] if current and any(d["duty_day"] == current[0] for d in days) else days[0]["duty_day"]
+    start = datetime.strptime(seq["start_date"], "%Y-%m-%d").date() if seq.get("start_date") else None
+    tabs, panels = [], []
+    for day in days:
+        number, legs = day["duty_day"], day.get("legs") or []
+        calendar_day = _trip_calendar_day(day)
+        date = f"{start + timedelta(days=calendar_day - 1):%a %-d}" if start else ""
+        on = number == selected
+        tabs.append(f'<button type="button" role="tab" id="ov-day-tab-{number}" aria-controls="ov-day-{number}" '
+                    f'aria-selected="{str(on).lower()}" data-ov-day="{number}">'
+                    f'<strong>Day {calendar_day}</strong><span>{date}</span></button>')
+        rows = []
+        for index, leg in enumerate(legs):
+            record = records.get((number, index)) or {
+                "sched_out": leg.get("dep_local"), "sched_in": leg.get("arr_local"),
+                "origin": leg.get("origin"), "destination": leg.get("destination"),
+            }
+            is_current = (number, index) == current
+            rows.append(
+                f'<button type="button" class="ov-leg"{" aria-current=true" if is_current else ""} '
+                f'data-ov-leg="{index}" data-day="{number}">'
+                f'<span class="ov-leg-no">{esc(leg.get("flight_number"))}<small>{esc(leg.get("equipment"))}</small></span>'
+                f'<span class="ov-leg-sta"><b>{esc(leg.get("origin"))}</b><i>{esc(record.get("dep_gate"))}</i></span>'
+                f'<span class="ov-leg-time">{_departure_time_html({**record, "auto_turn": None})}</span>'
+                f'<span class="ov-leg-dur">{esc(_fmt_duration_hm(leg.get("block")))}</span>'
+                f'<span class="ov-leg-time">{_arrival_time_html(record)}</span>'
+                f'<span class="ov-leg-sta"><b>{esc(leg.get("destination"))}</b><i>{esc(record.get("arr_gate"))}</i></span>'
+                '<span class="home-chevron" aria-hidden="true">›</span></button>')
+        facts = [("Report", _clock_12h(day.get("report"))), ("Release", _clock_12h(day.get("release"))),
+                 ("Block", _fmt_duration_hm(day.get("block"))), ("Duty", _fmt_duration_hm(day.get("duty"))),
+                 ("Layover", str(day.get("hotel") or "").split(" ")[0])]
+        panels.append(
+            f'<div role="tabpanel" id="ov-day-{number}" aria-labelledby="ov-day-tab-{number}"{"" if on else " hidden"}>'
+            '<dl class="ov-facts">'
+            + "".join(f"<div><dt>{k}</dt><dd>{esc(v)}</dd></div>" for k, v in facts if v)
+            + f'</dl>{"".join(rows)}</div>')
+    return (
+        f'<section class="home-card ov-trip" data-seq="{esc(seq["seq"])}" '
+        f'data-position="{esc((seq.get("positions") or [""])[0])}" aria-labelledby="ov-trip-heading">'
+        f'<h2 id="ov-trip-heading">SEQ {esc(seq["seq"])}<a href="/schedule">Schedule</a></h2>'
+        f'<div class="ov-days" role="tablist">{"".join(tabs)}</div>{"".join(panels)}</section>'
     )
 
 
@@ -7001,17 +7064,14 @@ def render_launcher_html():
     clear_flights_link = '<button class="clear-all-link" onclick="clearAllFlights()">Clear All</button>' if archive_rows else ''
 
     current_leg = _get_leg(current_user.current_leg_id) if current_user.current_leg_id else None
-    if current_leg:
-        desc = f'{current_leg.get("flight_number","")} {current_leg.get("origin","")}\u2192{current_leg.get("destination","")}'.strip()
-        current_flight_button = _home_tile("current_flight", "Current Flight", desc, f'/fos/{current_leg["id"]}', True)
-        request_data_button = _home_tile("request_data", "Request Flight Plan", 'Open SimBrief dispatch', f'/fos/{current_leg["id"]}?view=release', True)
-    else:
-        current_flight_button = _home_tile("current_flight", "Current Flight", "No active flight yet", "", False)
-        request_data_button = _home_tile("request_data", "Request Flight Plan", "Select a flight first", "", False)
+    request_data_button = (
+        f'<a class="home-row" href="/fos/{current_leg["id"]}?view=release"><span>Send to SimBrief</span>'
+        '<span class="home-chevron" aria-hidden="true">›</span></a>') if current_leg else ""
 
     return Template(LAUNCHER_TEMPLATE).safe_substitute(
-        rows=rows, current_flight_button=current_flight_button, request_data_button=request_data_button,
+        rows=rows, request_data_button=request_data_button,
         home_flight_summary=_home_flight_summary(current_leg),
+        home_trip=_home_trip(current_leg),
         username=html.escape(current_user.username), clear_flights_link=clear_flights_link,
         default_simbrief_user=_js_str(current_user.default_simbrief_user),
         current_leg_id=str(current_leg["id"]) if current_leg else "",
@@ -7620,7 +7680,7 @@ if (window.matchMedia) {
   .trip-signin-banner{max-width:640px;background:var(--blue);color:#fff;border-radius:10px;padding:14px 16px;margin:0 0 14px;cursor:pointer;}
   .trip-signin-banner .tsb-title{font-size:15px;font-weight:700;}
   .trip-signin-banner .tsb-sub{font-size:12.5px;opacity:.9;margin-top:3px;}
-</style><link rel="stylesheet" href="/static/overview.css?v=17"></head><body class="launcher">
+</style><link rel="stylesheet" href="/static/overview.css?v=17"><link rel="stylesheet" href="/static/cci-shell.css?v=1"></head><body class="launcher">
 <!-- Styled inline rather than via .ffd-banner: that class lives only in
      FOS_TEMPLATE's stylesheet, and this template has its own. -->
 <div id="doc-lock" hidden role="alertdialog" aria-labelledby="doc-lock-title-home">
@@ -7641,50 +7701,35 @@ if (window.matchMedia) {
   </button>
 </div>
 <div id="home-view" class="sub-view active">
-  <header class="home-header topbar"><span class="home-brand">MobileCCI</span><h1>Overview</h1></header>
+  <header class="home-header topbar"><span class="home-brand"><img src="/static/nac-bear.png" alt=""><span>Northern Airways</span></span><h1>Overview</h1></header>
   <main class="home-layout">
     <div class="home-column">
-      <section class="home-card" aria-labelledby="current-flight-heading">
-        <h2 id="current-flight-heading">Current flight</h2>
-        $home_flight_summary
-        $current_flight_button
-      </section>
-      $trip_signin_banner
-      <section class="home-card" aria-labelledby="documents-heading">
-        <h2 id="documents-heading">Documents</h2>
-        <a class="home-row" href="/docs"><span>Company documents</span><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="home-row" href="/fleet"><span>Fleet directory</span><span class="home-chevron" aria-hidden="true">›</span></a>
-      </section>
-    </div>
-    <div class="home-column">
-      <section class="home-card" aria-labelledby="schedule-heading">
-        <h2 id="schedule-heading">Schedule</h2>
-        <a class="home-row" href="/schedule"><span>My trip</span><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="home-row" href="/schedule?tab=library"><span>Pairing library</span><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="home-row" href="/schedule?tab=layers"><span>Bid layers</span><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="home-row" href="/schedule?tab=network"><span>Network search</span><span class="home-chevron" aria-hidden="true">›</span></a>
-        <a class="home-row" href="/schedule?view=station-clocks"><span>Station clocks</span><span class="home-chevron" aria-hidden="true">›</span></a>
-      </section>
-      <section class="home-card" aria-labelledby="recent-heading">
-        <h2 id="recent-heading">Recent flights $clear_flights_link</h2>
-        <button class="home-tile" type="button" onclick="openStandaloneFlight()">
-          <div><div class="tile-title">Create flight</div></div>
-        </button>
-        <div id="archive-list">$rows</div>
-      </section>
-      <details class="home-card home-planning">
-        <summary>Flight planning<span class="home-chevron" aria-hidden="true">›</span></summary>
-        <button class="home-tile" onclick="showHomeView('load-sequence');showTab('pbs');">
-          <div><div class="tile-title">Import or restore trip</div></div>
-        </button>
-        <button class="home-tile" onclick="showHomeView('import-simbrief')">
-          <div><div class="tile-title">Import flight plan</div></div>
-        </button>
+      $home_flight_summary
+      <section class="home-card" aria-labelledby="planning-heading">
+        <h2 id="planning-heading">Flight planning</h2>
         $request_data_button
-      </details>
+        <button class="home-row" type="button" onclick="openStandaloneFlight()"><span>Create flight</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button class="home-row" type="button" onclick="showHomeView('import-simbrief')"><span>Import flight plan</span><span class="home-chevron" aria-hidden="true">›</span></button>
+        <button class="home-row" type="button" onclick="showHomeView('load-sequence');showTab('pbs');"><span>Import or restore trip</span><span class="home-chevron" aria-hidden="true">›</span></button>
+      </section>
       <form method="POST" action="/logout" class="home-account">
         <span>$username</span><button type="submit">Sign out</button>
       </form>
+    </div>
+    <div class="home-column">
+      $trip_signin_banner
+      $home_trip
+      <nav class="ov-tools" aria-label="Tools">
+        <a class="ov-tool" href="/schedule?tab=library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13"/><path d="M9 7.5h6"/></svg><span>Pairing library</span></a>
+        <a class="ov-tool" href="/schedule?tab=layers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg><span>Bid layers</span></a>
+        <a class="ov-tool" href="/schedule?tab=network"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="6" r="2.2"/><path d="M6.2 16C8 9.500 12 6.500 16.700 6"/></svg><span>Network</span></a>
+        <a class="ov-tool" href="/schedule?view=station-clocks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></svg><span>Station clocks</span></a>
+        <a class="ov-tool" href="/fleet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.8 19.2L16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.800 6.200c-.5-.1-1 .1-1.300.5l-.7.9c-.4.4-.2 1.100.3 1.300L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 2.800 5.800c.3.5.9.7 1.400.3l.9-.7c.3-.3.5-.8.4-1.200z"/></svg><span>Fleet</span></a>
+      </nav>
+      <section class="home-card" aria-labelledby="recent-heading">
+        <h2 id="recent-heading">Recent flights $clear_flights_link</h2>
+        <div id="archive-list">$rows</div>
+      </section>
     </div>
   </main>
 </div>
@@ -7803,11 +7848,11 @@ if (window.matchMedia) {
     <span>Overview</span>
   </button>
   <button class="navtab" id="tab-schedule" onclick="window.location.href='/schedule'">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M8 3v4M16 3v4"/></svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16.5" rx="3"/><path d="M3 7.2h18" stroke-width="4"/><path d="M7.5 12.6h.01M12 12.6h.01M16.5 12.6h.01M7.5 16.6h.01M12 16.6h.01M16.5 16.6h.01"/></svg>
     <span>Schedule</span>
   </button>
   <button class="navtab"$current_leg_disabled id="tab-messages" onclick="homeNavTab('messages')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2h-8l-4 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M7.5 8h9M7.5 12h6"/></svg>
     <span>Messages</span>
   </button>
   <button class="navtab" id="tab-docs" onclick="window.location.href='/docs'">
@@ -7858,6 +7903,29 @@ function _positionDocLock(){
   window.addEventListener('resize', _positionDocLock);
   window.addEventListener('scroll', _positionDocLock, {passive: true});
 })();
+// Which root the pilot opened a sequence from; its back arrow returns there.
+sessionStorage.setItem('cci_root', '/');
+document.querySelectorAll('[data-ov-day]').forEach(tab => tab.onclick = () => {
+  document.querySelectorAll('[data-ov-day]').forEach(other => {
+    const on = other === tab;
+    other.setAttribute('aria-selected', String(on));
+    document.getElementById('ov-day-' + other.dataset.ovDay).hidden = !on;
+  });
+});
+document.querySelectorAll('[data-ov-leg]').forEach(row => row.onclick = async () => {
+  const trip = row.closest('.ov-trip');
+  row.setAttribute('aria-busy', 'true');
+  try {
+    const r = await fetch('/pbs/sequences/' + encodeURIComponent(trip.dataset.seq) + '/generate', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({duty_day:Number(row.dataset.day), leg_index:Number(row.dataset.ovLeg), position:trip.dataset.position}),
+    });
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error || 'Could not open flight');
+    window.location.href = data.fos_url;
+  } catch(e) { alert(e.message || e); }
+  finally { row.removeAttribute('aria-busy'); }
+});
 function showHomeView(view){
   document.getElementById('home-view').classList.toggle('active', view==='home');
   document.getElementById('standalone-flight-view').classList.toggle('active', view==='standalone-flight');
@@ -8963,7 +9031,7 @@ if (window.matchMedia) {
     .split-right{margin-left:0;margin-right:0;margin-top:2px;width:100%;}
   }
 </style>
-<link rel="stylesheet" href="/static/overview.css?v=17">
+<link rel="stylesheet" href="/static/overview.css?v=17"><link rel="stylesheet" href="/static/cci-shell.css?v=1">
 <link rel="stylesheet" href="/static/flight_log.css?v=4">
 <script src="/static/flight_log.js?v=4" defer></script>
 <link rel="stylesheet" href="/static/network-map.css?v=3">
@@ -9007,7 +9075,7 @@ if (window.matchMedia) {
   <main class="main">
     <section id="overview-view" class="view active">
       <div class="topbar">
-        <a class="back-link" href="/" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></a>
+        <a class="back-link" id="seq-back" href="/" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:20px;"><path d="M15 18l-6-6 6-6"/></svg></a>
         <div class="topbar-actions">
         </div>
         <div class="topbar-title">
@@ -9059,25 +9127,25 @@ if (window.matchMedia) {
           </div>
           <div class="panel-card">
             <div class="panel-card-hdr" style="cursor:pointer;" onclick="showMotLog()"><span>Mandatory off time</span><span class="mot-time" id="overview-mot-time">$mot_display</span></div>
-            <div class="mot-scorecard"><div><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
+            <div class="mot-scorecard"><svg class="lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h8"/></svg><div class="mot-scorecard-text"><div class="code">HI117</div><div class="desc">FAR 117 scorecard</div></div><button class="back-link" onclick="showMotLog()">View</button></div>
           </div>
           <div class="panel-card" id="ov-ext-card">
             <div class="panel-card-hdr">External Apps</div>
             <div class="doc-row" style="cursor:pointer;" onclick="showView('release')">
-              <div><div class="code">SimBrief</div><div class="desc">Send to Dispatch</div></div>
-              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg></div>
+              <div><div class="code">SimBrief</div></div>
+              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></div>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="exportToForeFlight()">
-              <div><div class="code">ForeFlight</div><div class="desc">Export Route</div></div>
-              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg></div>
+              <div><div class="code">ForeFlight</div></div>
+              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></div>
             </div>
             <div class="doc-row" style="cursor:pointer;" onclick="prefileVatsim()">
-              <div><div class="code">VATSIM</div><div class="desc">Pre-file Flight Plan</div></div>
-              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg></div>
+              <div><div class="code">VATSIM</div></div>
+              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></div>
             </div>
             <div class="doc-row" style="border-bottom:none;cursor:pointer;" onclick="prefileIvao()">
-              <div><div class="code">IVAO</div><div class="desc">Pre-file Flight Plan</div></div>
-              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg></div>
+              <div><div class="code">IVAO</div></div>
+              <div class="actions"><svg class="ext-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.500" y="3.500" width="17" height="17" rx="2"/><path d="M9.500 8.500h6v6"/><path d="M8.500 15.500l7-7"/></svg></div>
             </div>
           </div>
         </div>
@@ -9599,11 +9667,11 @@ if (window.matchMedia) {
       <span>Overview</span>
     </button>
     <button class="navtab" id="tab-schedule" onclick="navTab('pairing')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M8 3v4M16 3v4"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16.5" rx="3"/><path d="M3 7.2h18" stroke-width="4"/><path d="M7.5 12.6h.01M12 12.6h.01M16.5 12.6h.01M7.5 16.6h.01M12 16.6h.01M16.5 16.6h.01"/></svg>
       <span>Schedule</span>
     </button>
     <button class="navtab" id="tab-messages" onclick="navTab('messages')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2h-8l-4 4v-4H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M7.5 8h9M7.5 12h6"/></svg>
       <span>Messages</span>
     </button>
     <button class="navtab" id="tab-docs" onclick="navTab('doclocker')">
@@ -9697,12 +9765,19 @@ function placeExtApps(){
   if(!c) return;
   c.style.marginTop = '';
   if(!c.offsetParent || !matchMedia('(orientation: landscape) and (min-width: 900px)').matches) return;
-  const main = document.querySelector('.main');
+  const pane = c.closest('.split-left');
   const tab = document.querySelector('.tabbar');
   const fold = tab ? tab.getBoundingClientRect().top : window.innerHeight;
   const top = c.getBoundingClientRect().top;
-  const gap = fold + 8 - top - (main ? main.scrollTop : 0);
+  const gap = fold + 8 - top - pane.scrollTop;
   if(gap > 0) c.style.marginTop = gap + 'px';
+}
+// Back from a sequence returns to whichever root opened it.
+if(!LEG_ID) sessionStorage.setItem('cci_root', '/schedule');
+document.getElementById('seq-back').href = sessionStorage.getItem('cci_root') || '/';
+if(LEG_ID && document.getElementById('overview-view').classList.contains('active')){
+  document.getElementById('tab-overview').classList.remove('active');
+  document.getElementById('tab-schedule').classList.add('active');
 }
 window.addEventListener('resize', placeExtApps);
 window.addEventListener('load', placeExtApps);
@@ -9739,8 +9814,10 @@ function showView(view){
   if(view === 'overview') requestAnimationFrame(placeExtApps);
   document.getElementById('aircraft-view').classList.toggle('active', view==='aircraft');
   document.getElementById('decs-view').classList.toggle('active', view==='decs');
-  document.getElementById('tab-overview').classList.toggle('active', view==='overview');
-  document.getElementById('tab-schedule').classList.toggle('active', view==='pairing');
+  // An open sequence, and everything reached from it, belongs to Schedule.
+  document.getElementById('tab-overview').classList.remove('active');
+  document.getElementById('tab-schedule').classList.toggle('active', view==='pairing' || view==='recovery' ||
+    (!!LEG_ID && ['overview','allcommands','saveddocs','weather','motlog','sign','decs','pdf'].includes(view)));
   document.getElementById('tab-docs').classList.toggle('active', view==='doclocker');
   document.getElementById('tab-messages').classList.toggle('active', view==='messages');
   // Release/Confirm are still only reached through the More tab; Settings
@@ -9786,6 +9863,7 @@ function showView(view){
 // Overview/Messages/Docs to show without a leg.
 function navTab(view){
   if(view === 'pairing'){ window.location.href = '/schedule'; return; }
+  if(view === 'overview'){ window.location.href = '/'; return; }
   // Company docs aren't scoped to a leg — Docs has its own root, so this
   // tab works with no leg loaded instead of bouncing to Home like the
   // genuinely leg-scoped tabs do.
