@@ -416,6 +416,7 @@ body .lo-spinner{border-color:rgba(255,255,255,.45);border-top-color:#fff;}
   :root{--cci-inset:16px;}
   body .navtab{flex:1 1 0;}
   body #overview-view > .topbar .topbar-title{flex:1 1 0!important;min-width:0;text-align:center;}
+  body #overview-view > .topbar .topbar-actions:not(:has(*)){display:none;}
   body .navtab.active::before{inset:0 2px;}
   body.launcher .home-layout{grid-template-columns:minmax(0,1fr);min-height:0;}
   body.launcher .home-column:first-child{border-right:0;padding-bottom:0;}
