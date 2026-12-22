@@ -1,3 +1,11 @@
+## 2026-12-22 — MobileCCI shell, Overview and open sequence (proposed, not deployed)
+
+- server.py, new static/cci-shell.css: one centred header, tab bar and page gutter on every signed-in screen. Overview now shows the current flight card, the signed-in trip by duty day with a row per leg, tool tiles and planning actions. The open sequence is two independently scrolling panes from 768px, sits under Schedule, and its back arrow returns to the root it was opened from. The Overview tab now leaves an open sequence for the main Overview.
+- New tests/test_overview_trip.py covers per-leg rows with repeated flight numbers, current-leg marking, estimates and escaping.
+- Validation: 133 test files run; 20 fail, and the same 20 fail on main a10a0ae. Clicked through Overview, leg open, pill switch, commands and back at 1194x834 and 393x852 with a synthetic account; screenshots checked in light and dark. Not checked on a real iPad.
+- Not redesigned beyond the shared header: Schedule body, Docs, commands, Messages, More, Settings.
+- Backups of server.py, CHANGELOG.md and static/overview.css in .backups/20261222T083911/ (overview.css unchanged). Roll back by reverting the commit.
+
 ## 2026-12-20 — FlightKeys oceanic fixes and ORV
 
 - MASTERLOG.py shares one inbound ORV grid across ETOPS and standalone routes, uses packet headers and corrects absolute index links. NW oceanic labels now use paired names and short identifiers, with aligned FPR and wind rows. Long names wrap and LEBL uses EL PRAT. README.md documents display scope. Updated tests/test_release_reference_layout.py.
