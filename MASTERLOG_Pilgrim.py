@@ -158,10 +158,10 @@ class PilgrimRelease:
                  f"-{self.origin} {self.destination} {self.alt}".rstrip(),
                  f"RELEASE FLIGHT {rule} {self.date}",
                  "",
-                 "TAIL    TYP   FLT      ORG  DST  TOA  AL1  AL2",
+                 f"{'TAIL':<8}{'TYP':<6}{'FLT':<9}{'ORG':<5}{'DST':<5}{'TOA':<5}{'AL1':<5}AL2",
                  f"{self.ship:<8}{self.aircraft:<6}{self.flight:<9}{self.origin:<5}{self.destination:<5}{self.to_alt:<5}{self.alt:<5}{self.alt2}",
                  f"AC REG {self.reg}                    WEIGHTS {self.units}",
-                 "PAYLOAD    PAX    BAGS          T/O FUEL       RAMP",
+                 f"{'PAYLOAD':>7} {'PAX':>6} {'BAGS':>10} {'T/O FUEL':>14} {'RAMP':>10}",
                  f"{self.mass('weights/payload'):>7} {str(pax):>6} {self.mass('weights/bag_count'):>10} {self.mass('fuel/plan_takeoff'):>14} {self.mass('fuel/plan_ramp'):>10}",
                  "", f"DISPATCH RELEASE {self.revision}  GENERATED {self.issue}",
                  "", "SUBJECT TO THE FOLLOWING CONDITIONS"]
@@ -177,11 +177,12 @@ class PilgrimRelease:
         for path in ("general/remarks", "general/dispatcher_remarks", "crew/remarks"):
             if self.get(path):
                 lines.extend(wrap(self.get(path).upper(), indent="  "))
-        lines.extend([RULE, f"ETD-{clock(self.get('times/est_out', self.get('times/sched_out')))}Z ETA-{clock(self.get('times/est_in', self.get('times/sched_in')))}Z",
+        lines.extend([RULE, f"ETD-{clock(self.get('times/est_out', self.get('times/sched_out'))) or '----'}Z ETA-{clock(self.get('times/est_in', self.get('times/sched_in'))) or '----'}Z",
                       *wrap("DISPATCHER " + (self.get("crew/dx") or "NOT PROVIDED").upper()),
                       "DISPATCH SIGNATURE ............................................",
                       RULE, *crew, RULE,
                       "DISPATCH RELEASE ACCEPTANCE",
+                      "REVIEW RELEASE, WEATHER, PERFORMANCE AND CREW REQUIREMENTS.",
                       "CAPTAIN SIGNATURE .............................................",
                       "FIRST OFFICER SIGNATURE .......................................",
                       f"PAX BOOKED {pax}"])
@@ -261,9 +262,8 @@ class PilgrimRelease:
             track = integer(field(fix, "track_mag"))
             temp = number(field(fix, "oat"))
             tmp = ("M" if temp < 0 else "P") + f"{abs(round(temp)):02d}" if temp is not None else ""
-            group = [*labels[:-1],
-                     f"{labels[-1]:<12} {lat:<9} {lon:<10} {elapsed:>17} {onboard:>7}",
-                     f"{field(fix,'frequency')[:6]:<6} {fl:>3} {wind(fix):>6} {tmp:>3} {heading:>3} {track:>3} {integer(field(fix,'distance')):>4} {integer(field(fix,'groundspeed')):>3} {duration(field(fix,'time_leg')):>5} {elapsed:>5} {integer(field(fix,'fuel_leg')):>8}"]
+            group = [f"{labels[0]:<12} {lat:<9} {lon:<10} {elapsed:>17} {onboard:>7}",
+                     f"{field(fix,'frequency')[:6]:<6} {fl:>3} {wind(fix):>6} {tmp:>3} {heading:>3} {track:>3} {integer(field(fix,'distance')):>4} {integer(field(fix,'groundspeed')):>3} {duration(field(fix,'time_leg')):>5} {elapsed:>5} {integer(field(fix,'fuel_leg')):>8}", *labels[1:]]
             rows.append(group)
         if not self.fixes:
             rows.append(["NAVLOG NOT AVAILABLE"])
@@ -292,8 +292,9 @@ class PilgrimRelease:
             profile = [higher, center, *(lower+[None,None])[:2]]
             cells = [f"{a//100:03d} {wind(levels[a])}" if a in levels else "--- ------" for a in profile]
             name = flightkeys._fky_ident(fix) or field(fix, "ident")
-            lines.extend(wrap(name, 10)[:-1])
-            lines.append(f"{wrap(name,10)[-1]:<10} " + " ".join(cells) + " " + (wind(levels[10000]) if 10000 in levels else "------"))
+            name_lines = wrap(name, 10)
+            lines.append(f"{name_lines[0]:<10} " + " ".join(cells) + " " + (wind(levels[10000]) if 10000 in levels else "------"))
+            lines.extend(name_lines[1:])
         if len(lines) == 3:
             lines.append("SPOT WINDS NOT PROVIDED")
         return lines
