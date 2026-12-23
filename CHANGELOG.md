@@ -1,3 +1,10 @@
+## 2026-12-23 — Pilgrim release matched to a real regional OFP
+
+- MASTERLOG_Pilgrim.py now follows the layout of the PSA 5634 CLT–TYS release (NTSB docket DCA20CA071, Meteorology Attachment 2): release header and certification text, fuel and weight table, navlog columns, spot winds, TLR column order, WXM message, NOTAMs by category with validity and number on one line, and field conditions. Text is 12-point Courier at 65 columns. Spot winds at a planned level between two forecast levels are vector-blended. Station ATIS and en route center NOTAMs are not printed, as on the reference. Updated tests/test_pilgrim_release.py.
+- Validation: the Pilgrim tests passed, and a PHL–SYR E145 SimBrief OFP rendered through release_engine to 16 pages with weather, NOTAM and field report extraction working. All pages inspected. TPS mode, a takeoff alternate, SIGMETs, PIREPs and other fleets were not rendered.
+- Limits: SimBrief has no OP INDEX, dispatch desk or phone, map features, deicing report or placard list, so those are omitted (placards print NONE). The message address lines are the reference's.
+- No local backup: edited in a separate clone, with dba7563 in git as the prior version. Not deployed. Revert this commit to roll back.
+
 ## 2026-12-20 — FlightKeys oceanic fixes and ORV
 
 - MASTERLOG.py shares one inbound ORV grid across ETOPS and standalone routes, uses packet headers and corrects absolute index links. NW oceanic labels now use paired names and short identifiers, with aligned FPR and wind rows. Long names wrap and LEBL uses EL PRAT. README.md documents display scope. Updated tests/test_release_reference_layout.py.

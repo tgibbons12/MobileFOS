@@ -12,7 +12,8 @@ M = load_format("pilgrim")
 
 XML = """<OFP><params><time_generated>1797973200</time_generated><units>lbs</units></params>
 <general><icao_airline>PGM</icao_airline><flight_number>4512</flight_number><initial_altitude>22000</initial_altitude><costindex>20</costindex><route_distance>209</route_distance><passengers>45</passengers></general>
-<origin><icao_code>KRDU</icao_code><iata_code>RDU</iata_code></origin>
+<origin><icao_code>KRDU</icao_code><iata_code>RDU</iata_code><metar>KRDU 221900Z 24005KT</metar><taf>KRDU 221720Z 2218/2318 24005KT
+FM230000 VRB03KT</taf><notam><notam_id>A0001/26</notam_id><notam_text>TWY A CLSD</notam_text><date_effective>2026-12-20T12:00:00Z</date_effective><date_expire/><notam_qcode_category>Airport</notam_qcode_category></notam></origin>
 <destination><icao_code>KPHL</icao_code><iata_code>PHL</iata_code></destination>
 <alternate><icao_code>KBWI</icao_code><iata_code>BWI</iata_code><ete>1200</ete></alternate>
 <aircraft><fin>745</fin><reg>N745PG</reg><icaocode>E145</icaocode><engines>AE3007A1</engines></aircraft>
@@ -66,18 +67,42 @@ class PilgrimTests(unittest.TestCase):
         self.assertEqual(list(sections), ["Dispatch release", "Flight plan", "Spot winds",
                                           "Takeoff and landing report", "Weather briefing", "NOTAMs", "Field reports"])
         def txt(section):
-            return "\n".join(line for page in sections[section] for line in page)
-        self.assertIn("PILGRIM AIRWAYS", txt("Dispatch release"))
+            return "\n".join(line for page in sections[section] if page is not M.CONTINUE for line in page)
+        self.assertIn("RELEASE FLIGHT IFR", txt("Dispatch release"))
+        self.assertIn("CAPT CAPTAIN TEST             F/O  FIRST OFFICER TEST", txt("Dispatch release"))
         self.assertIn("N745PG", txt("Dispatch release"))
         self.assertIn("6100", txt("Flight plan"))
         self.assertIn("N37 30.0", txt("Flight plan"))
         self.assertIn("LONGFIX", txt("Flight plan"))
         self.assertIn("270080", txt("Spot winds"))
         self.assertIn("05R  7500  111 116 121", txt("Takeoff and landing report"))
-        self.assertIn("KRDU METAR TEST", txt("Weather briefing"))
-        self.assertIn("A0001/26", txt("NOTAMs"))
+        self.assertIn("RDU\n221900Z 24005KT", txt("Weather briefing"))
+        self.assertIn("TAF RDU 221720Z 2218/2318 24005KT\n     FM230000 VRB03KT", txt("Weather briefing"))
+        self.assertIn("--------- TAXIWAY ---------\n-TWY A CLSD\n", txt("NOTAMs"))
+        self.assertIn("20DEC26/1200 UFN                        KRDU A0001/26", txt("NOTAMs"))
         self.assertIn("RDU FIELD REPORT", txt("Field reports"))
         self.assertNotIn("TPS ROW", txt("Takeoff and landing report"))
+
+    def test_wind_between_forecast_levels_is_blended(self):
+        fix = ET.fromstring("<fix>" + "".join(
+            f"<level><altitude>{a}</altitude><wind_dir>{d}</wind_dir><wind_spd>{v}</wind_spd></level>"
+            for a, d, v in ((24000, 350, 60), (30000, 10, 60))) + "</fix>")
+        levels = {int(n.findtext("altitude")): n for n in fix}
+        self.assertEqual(M.level_wind(levels, 24000), "350060")
+        self.assertEqual(M.level_wind(levels, 27000), "000059")
+        self.assertEqual(M.level_wind(levels, 33000), "------")
+
+    def test_pages_fit_and_sections_are_bookmarked(self):
+        release = self.release()
+        pages = M.paginate(release.sections(SHARED))
+        self.assertTrue(all(len(rows) <= M.PAGE_LINES for rows, _ in pages))
+        self.assertTrue(all(len(row) <= M.WIDTH for rows, _ in pages for row in rows))
+        self.assertEqual([t for _, titles in pages for t in titles],
+                         [title for title, _ in release.sections(SHARED)])
+
+    def test_navlog_columns_do_not_touch(self):
+        for group in self.release().navigation_groups()[1:]:
+            self.assertRegex(group[1] if len(group) > 1 else group[0], r"\d\d\.\d\d +\d{5}$|\d\d\.\d\d *$")
 
     def test_pioneer_generation_and_companions_reused(self):
         with tempfile.TemporaryDirectory() as folder:
