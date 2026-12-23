@@ -5997,12 +5997,13 @@ OPERATOR_RELEASE_DEFAULTS = {
     "RBD": ("jetplan", "TLR"),
     "CRD": ("delta", "TLR"),
     "PFT": ("jetplan", "TLR"),
+    "PGM": ("pilgrim", "TLR"),
 }
 _RELEASE_FALLBACK = ("masterlog", "TPS")
 # The sheet a format is built around, used when the pilot picks a format but
 # leaves the sheet on "follow the operator". MASTERLOG renders either, so it
 # keeps whatever the operator asked for.
-FORMAT_REPORT_TYPES = {"jetplan": "TLR", "fos": "TPS", "hawaiian": "TPS", "northjet": "TLR", "midwestern": "TPS", "delta": "TLR"}
+FORMAT_REPORT_TYPES = {"jetplan": "TLR", "fos": "TPS", "hawaiian": "TPS", "northjet": "TLR", "midwestern": "TPS", "delta": "TLR", "pilgrim": "TLR"}
 
 
 def _fil_schedule(record):
@@ -6039,7 +6040,7 @@ def _release_choice(record):
     # which can be stored as the explicit ICAO code on imported OFPs.
     code = (record.get("airline_iata") or "").strip().upper()
     icao = (record.get("airline_icao") or "").strip().upper()
-    if icao == "CRD":
+    if icao in {"CRD", "PGM"}:
         code = icao
     opr = code if code in OPERATOR_RELEASE_DEFAULTS else _IATA_TO_ICAO.get(code, code)
     fmt, rpt = OPERATOR_RELEASE_DEFAULTS.get(opr, _RELEASE_FALLBACK)
