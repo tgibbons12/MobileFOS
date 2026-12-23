@@ -82,6 +82,30 @@ class FieldReportTests(unittest.TestCase):
         for key in ("ops_phone", "maint_phone", "patch_phone", "atis_phone"):
             self.assertRegex(first[key], r"^555-01\d\d$")
 
+    def test_update_time_follows_the_newest_quoted_item(self):
+        # The plan is generated at 1643 local; the ATIS is from 1554 local.
+        atis = "<atis><type>ARR</type><letter>G</letter><issued>2026-12-22T20:54:00Z</issued><message>VISUAL APCHS IN USE.</message></atis>"
+        station = self.syr(atis=atis)
+        updated = station.field_lines()[-1]
+        self.assertRegex(updated, r"^UPDATED 1[56]\d\d/22DEC \w \w+$")
+        self.assertTrue("1554" < updated.split()[1][:4] <= "1643")
+        self.assertIn("DATE 22DEC26  TIME 1643 LOCAL", station.field_lines())
+        self.assertNotIn("LAST UPDATED", "\n".join(station.field_lines()))
+
+    def test_older_reports_carry_the_last_updated_banner(self):
+        station = self.syr()
+        with patch.object(F.random.Random, "randrange", return_value=300):
+            self.assertRegex(station.field_lines()[1], r"^\* +REPORT LAST UPDATED AT 1143 LOCAL TIME +\*$")
+            self.assertRegex(station.deice_lines()[-1], r"^UPDATED 1143/22DEC ")
+
+    def test_updates_are_made_while_the_station_is_open(self):
+        station = self.syr()
+        station.issued = station.issued.replace(hour=5, minute=0)
+        for minutes in (30, 59, 200):
+            with patch.object(F.random.Random, "randrange", side_effect=[minutes, 10]):
+                when, _ = station._updated("DI")
+            self.assertFalse("0130" <= when.strftime("%H%M") < "0430", when)
+
     def test_station_notes_override_generated_details(self):
         config = {"SYR": {"comms": {"ops_freq": "130.375", "gpu": False}, "remarks": ["DOOR CODE 1704"],
                           "special_advisories": ["GATE 4 LEAD-IN LINE FADED"], "hours": "STATION OPENS 0500 CLOSES 2300",

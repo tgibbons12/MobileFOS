@@ -2,9 +2,10 @@
 
 - Purpose: fuller field and deicing reports in FlightKeys, FOS, JetPlan and Pilgrim, from one new module, field_report.py. The three separate copies in the generators are removed.
 - Behavior: adds a report for each alternate, runway condition codes, closures and outages with the NOTAM text, ATIS runway and approach lines, ramp and deice pad closures, station hours from the route network, and equipment status. JetPlan and Pilgrim gain company and approach frequencies and the deicing report. Expired and future NOTAMs are ignored. Company frequencies, 555-01xx phones, equipment and agent names are generated from the station code, so they stay the same for a station. `station_ops` in config.json still overrides them, by ICAO or IATA code.
+- Report times: DATE/TIME is when the release was generated, in station time. UPDATED is never earlier than the ATIS and NOTAMs the report quotes; otherwise it is generated within opening hours. Reports 3 or more hours old carry the REPORT LAST UPDATED banner from the regional reference. Deicing reports have their own UPDATED line.
 - Files: field_report.py (new), MASTERLOG.py, MASTERLOG_FOS.py, MASTERLOG_JetPlan.py, MASTERLOG_Pilgrim.py, release_engine.py (field and deicing pages stay together through END DATA), tests/test_field_report.py (new).
 - Backup: none kept locally (cloud session); 972bacd in git is the prior version. Revert this commit to roll back.
-- Validation: 10 new tests pass; the other release tests match the prior commit, including its existing failures. Generated PGM 6360 PHL-SYR in all four formats from a real SimBrief file. Not run through MobileCCI with a saved leg.
+- Validation: 13 new tests pass; the other release tests match the prior commit, including its existing failures. Generated PGM 6360 PHL-SYR in all four formats from a real SimBrief file. Not run through MobileCCI with a saved leg.
 - Not deployed, for the same reason as the entry below.
 
 ## 2026-12-23 — Pilgrim release matched to a real regional release

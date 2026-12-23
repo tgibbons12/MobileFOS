@@ -196,6 +196,7 @@ class Station:
         issued = _epoch(root, "params/time_generated") or event
         self.when = event + offset if event else None
         self.issued = issued + offset if issued else None
+        self.offset = offset
         # A plan can be issued after its schedule; use the later as "now".
         self.active = max(filter(None, (event, issued)), default=None)
         self.details = company_details(self.icao, config)
@@ -364,13 +365,48 @@ class Station:
     def frequency(self, *kinds):
         return next((str(f["freq"]) for kind in kinds for f in self.freqs if f["type"] == kind), "")
 
-    def _signature(self):
-        updated, initials = self.config.get("updated", ""), self.config.get("initials", "")
-        if not (updated or initials) and self.issued:
-            rng = random.Random(f"{self.icao}-{_stamp(self.issued)}")
-            when = min(self.issued, self.when or self.issued) - timedelta(minutes=rng.randrange(20, 240))
-            updated, initials = _stamp(when, "%H%M/%d%b"), rng.choice(_AGENTS)
-        return [f"UPDATED {updated} {initials}".rstrip()] if updated or initials else []
+    def _updated(self, kind):
+        """When the station last updated its field ("FC") or deicing ("DI") report.
+
+        A field report is never older than the ATIS and NOTAMs it quotes.
+        Otherwise it is a few hours old and written while the station is open.
+        """
+        rng = random.Random(f"{self.icao}-{_stamp(self.issued)}-{kind}")
+        when = self.issued - timedelta(minutes=rng.randrange(20, 480))
+        hours = re.search(r"OPENS (\d\d)(\d\d) CLOSES (\d\d)(\d\d)", self.hours)
+        if hours:
+            opens, closes = (int(hours[i]) * 60 + int(hours[i + 1]) for i in (1, 3))
+            closed_for = (when.hour * 60 + when.minute - closes) % 1440
+            if closed_for < (opens - closes) % 1440:
+                when -= timedelta(minutes=closed_for + rng.randrange(5, 60))
+        if kind == "FC":
+            quoted = [_moment(_text(n, "date_effective")) for n in self.notams if self.current(n)]
+            quoted.append(_moment(_text(self.atis, "issued")) if self.atis is not None else None)
+            newest = max(filter(None, quoted), default=None)
+            if newest and newest + self.offset > when:
+                when = min(self.issued, newest + self.offset + timedelta(minutes=rng.randrange(3, 16)))
+        return when, rng.choice(_AGENTS)
+
+    def _header(self, kind):
+        """The time the report was pulled, under a banner once it is hours old."""
+        lines = [SEP, f"DATE {_stamp(self.issued)}  TIME {_stamp(self.issued, '%H%M')} LOCAL", SEP]
+        if self.issued and not self._station_signature(kind):
+            when, _ = self._updated(kind)
+            if self.issued - when >= timedelta(hours=3):
+                text = f"REPORT LAST UPDATED AT {_stamp(when, '%H%M')} LOCAL TIME"
+                lines = ["*" * 55, f"*{text:^53}*", "*" * 55, *lines]
+        return lines
+
+    def _station_signature(self, kind):
+        config = self.config if kind == "FC" else self.config.get("deice") or {}
+        return f"{config.get('updated', '')} {config.get('initials', '')}".strip()
+
+    def _signature(self, kind):
+        signature = self._station_signature(kind)
+        if not signature and self.issued:
+            when, agent = self._updated(kind)
+            signature = f"{_stamp(when, '%H%M/%d%b')} {agent}"
+        return [f"UPDATED {signature}"] if signature else []
 
     def equipment(self):
         """Equipment on station, now and then with a unit down for the day."""
@@ -388,7 +424,7 @@ class Station:
     def field_lines(self):
         d = self.details
         equipment = self.equipment()
-        lines = [SEP, f"DATE {_stamp(self.when)}  TIME {_stamp(self.when, '%H%M')} LOCAL", SEP]
+        lines = self._header("FC")
         wx = [f"WIND {self.weather['wind']}KT" if "wind" in self.weather else "",
               f"ALT {self.weather['alt']}" if "alt" in self.weather else "",
               f"OAT {self.weather['oat']}C" if "oat" in self.weather else ""]
@@ -424,7 +460,7 @@ class Station:
                   for i in range(0, len(atc), 2)]
         gear = [f"{label:<12} {state}" for label, state in equipment.values()]
         lines += ["".join(f"{cell:<30}" for cell in gear[i:i + 2]).rstrip() for i in range(0, len(gear), 2)]
-        return lines + self._signature()
+        return lines + self._signature("FC")
 
     def deice_reasons(self):
         reasons = []
@@ -444,7 +480,7 @@ class Station:
         reasons = self.deice_reasons()
         if not reasons and not config.get("always"):
             return []
-        lines = [SEP, f"DATE {_stamp(self.when)}  TIME {_stamp(self.when, '%H%M')} LOCAL", SEP]
+        lines = self._header("DI")
         if config.get("lines"):
             lines += [line for note in config["lines"] for line in _wrap(str(note))] + [SEP]
         else:
@@ -469,10 +505,7 @@ class Station:
                 lines.append("  ACTIVE FROZEN PRECIPITATION REPORTED - EXPECT DELAYS.")
             if self.role != "DEP":
                 lines.append(f"  {'ARRIVAL' if self.role == 'ARR' else 'ALTERNATE'} STATION - INFORMATION ONLY.")
-        updated, initials = config.get("updated", ""), config.get("initials", "")
-        if updated or initials:
-            lines.append(f"UPDATED {updated} {initials}".rstrip())
-        return lines
+        return lines + self._signature("DI")
 
 
 def stations(root, config=None, frequencies=None, runways=None):
