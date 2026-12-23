@@ -433,12 +433,16 @@ def extract_named_pages(rls_bytes):
     if uses_outline:
         # Cardinal intentionally leaves page furniture blank. Its PDF outline
         # identifies each section and all continuation pages.
-        outline = [(item.title, reader.get_destination_page_number(item))
+        # Pilgrim sections can also start part way down a page, which then
+        # belongs to both sections.
+        shares_pages = reader.metadata.subject == "CCI Pilgrim release"
+        outline = [(item.title, reader.get_destination_page_number(item),
+                    shares_pages and item.top is not None and float(item.top) < 700)
                    for item in reader.outline]
         sections = {"Weather briefing": "weather", "NOTAMs": "notams", "Field reports": "field_report"}
-        for (title, start), (_, end) in zip(outline, outline[1:] + [("", len(reader.pages))]):
+        for (title, start, _), (_, end, shared) in zip(outline, outline[1:] + [("", len(reader.pages), False)]):
             if title in sections:
-                multi[sections[title]].extend(reader.pages[start:end])
+                multi[sections[title]].extend(reader.pages[start:end + shared])
     # Diagnostic only — this classification is inferred from MASTERLOG's
     # source, not verified against a real generated release (see docstring
     # above). Logging what every page actually matched (or didn't) means

@@ -1,3 +1,11 @@
+## 2026-12-23 — Pilgrim release matched to a real regional release
+- Purpose: Toby supplied a real regional dispatch release as the reference for the PGM format. MASTERLOG_Pilgrim.py now follows its layout: Courier New 12 on a 13.6 pt line, release and acceptance text, fuel/weight block, navlog and spot wind columns, station weather, and NOTAMs by station and subject. Sections run on instead of each starting a page.
+- Behavior: NOTAMs cover departure, destination and alternates only; en route center NOTAMs and ATIS text are no longer printed. T/OFUEL excludes extra fuel, which has its own row. Spot winds are for the planned level, +2000, -2000 and -4000 ft, interpolated by vector between SimBrief levels. The TLR keeps the shared Pioneer figures with Pilgrim headings and spacing. The telex address lines are fictional.
+- Files: MASTERLOG_Pilgrim.py, release_engine.py (a Pilgrim page shared by two sections goes to both extracted documents), tests/test_pilgrim_release.py.
+- Backup: none kept locally (cloud session); dba7563 in git is the prior version. Revert this commit to roll back.
+- Validation: 7 Pilgrim tests pass. Generated PGM 6360 PHL-SYR from a real SimBrief file, 18 pages (57 before), and inspected every page. Not run through MobileCCI with a saved leg.
+- Not deployed: production was uploaded from the Mac mini and is ahead of main, so deploying this branch would remove that work.
+
 ## 2026-12-20 — FlightKeys oceanic fixes and ORV
 
 - MASTERLOG.py shares one inbound ORV grid across ETOPS and standalone routes, uses packet headers and corrects absolute index links. NW oceanic labels now use paired names and short identifiers, with aligned FPR and wind rows. Long names wrap and LEBL uses EL PRAT. README.md documents display scope. Updated tests/test_release_reference_layout.py.
