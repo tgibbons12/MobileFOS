@@ -412,7 +412,6 @@ class Station:
                   f"{'ACARS FREQ':<16} {d['acars_freq']:<12} GROUND PWR {yes('gpu')}  GROUND AIR {yes('gnd_air')}",
                   SEP, "REMARKS"]
         lines += [line for note in self.config.get("remarks", []) for line in _wrap(str(note))]
-        lines.append(f"CALL {d['patch_freq']} TO CONNECT DIRECTLY TO DISPATCH")
         if self.hours:
             lines.append(self.hours)
         elif not self.config.get("remarks"):
