@@ -161,6 +161,7 @@ OFP_FORMATS = {
     "northjet": "MASTERLOG_NorthJet",
     "midwestern": "MASTERLOG_Midwestern",
     "delta": "MASTERLOG_Delta",
+    "pilgrim": "MASTERLOG_Pilgrim",
 }
 # What the pilot sees. The keys and module names stay as they are —
 # MASTERLOG is what the file is called and what the logs say — but the
@@ -173,6 +174,7 @@ OFP_FORMAT_LABELS = {
     "northjet": "North Jet",
     "midwestern": "Midwestern",
     "delta": "Cardinal",
+    "pilgrim": "Pilgrim",
 }
 _format_cache = {}
 
@@ -427,13 +429,13 @@ def extract_named_pages(rls_bytes):
     reader = PdfReader(io.BytesIO(rls_bytes))
     single = {"fi": None, "fil": None}
     multi = {"weather": [], "notams": [], "field_report": []}
-    is_cardinal = reader.metadata is not None and reader.metadata.subject == "CCI Cardinal release"
-    if is_cardinal:
+    uses_outline = reader.metadata is not None and reader.metadata.subject in {"CCI Cardinal release", "CCI Pilgrim release"}
+    if uses_outline:
         # Cardinal intentionally leaves page furniture blank. Its PDF outline
         # identifies each section and all continuation pages.
         outline = [(item.title, reader.get_destination_page_number(item))
                    for item in reader.outline]
-        sections = {"Weather briefing": "weather", "NOTAMs": "notams"}
+        sections = {"Weather briefing": "weather", "NOTAMs": "notams", "Field reports": "field_report"}
         for (title, start), (_, end) in zip(outline, outline[1:] + [("", len(reader.pages))]):
             if title in sections:
                 multi[sections[title]].extend(reader.pages[start:end])
@@ -443,7 +445,7 @@ def extract_named_pages(rls_bytes):
     # the next time a kind comes back empty/wrong, the real page text is
     # right there in the logs instead of needing another guess.
     page_log = []
-    for i, page in enumerate(() if is_cardinal else reader.pages):
+    for i, page in enumerate(() if uses_outline else reader.pages):
         # 1000 chars, not 600 — "CREATED:" (the notams marker below) can
         # sit past 600 on a page whose NOTAM number/date-range text runs
         # long before it.
