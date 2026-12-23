@@ -523,26 +523,21 @@ class PilgrimRelease:
                     yield head + lead + body + [""]
                     head = []
 
-    def field_reports(self, shared):
-        match = re.search(r"^\* .* FIELD REPORT \*", shared, re.M)
-        if not match:
-            return []
-        begin = max(shared.rfind("[PAGEBREAK]", 0, match.start()), 0)
-        end = re.search(r"\[(?:NOTAM_START|TPS_START|TLR_START)\]", shared[match.end():])
-        finish = match.end() + end.start() if end else len(shared)
-        reports = [["FIELD CONDITIONS"]]
-        for row in printable(shared[begin:finish]):
-            station = re.fullmatch(rf"(\w{{3,4}}) \w*{re.escape(self.flight)}", row.strip())
-            if station:
-                if len(reports[-1]) > 1:
-                    reports.append([])
-                row = f"{station[1]} {clock(self.issued, '%d%H%M')}"
-            elif "FIELD REPORT *" in row:
-                reports[-1].append("")
-                row = " " * 15 + row.strip()
-            if row.strip():
-                reports[-1].extend(wrap(row) if len(row) > WIDTH + 5 else [row])
-        return reports
+    def field_reports(self):
+        """Each station's report kept whole, then the deicing reports."""
+        stations = pioneer._field_stations(self.root)
+        stamp = clock(self.issued, "%d%H%M")
+        groups = []
+        for heading, code, title, lines in (
+                ("FIELD CONDITIONS", "FC", "FIELD REPORT", [(s, s.field_lines()) for s in stations]),
+                ("DEICING CONDITIONS", "DI", "DEICING REPORT", [(s, s.deice_lines()) for s in stations])):
+            section = [[f"{s.iata} {stamp}", f"/{code}", "", " " * 15 + f"* {s.iata} {title} *", *rows]
+                       for s, rows in lines if rows]
+            if section:
+                section[0].insert(0, heading)
+                section[-1].append("END DATA")
+                groups.extend(section)
+        return groups
 
     def sections(self, shared):
         """(title, starts a page, lines kept together, continuation heading)."""
@@ -567,7 +562,7 @@ class PilgrimRelease:
                     if not re.search(r"^[═= -]+(?:METAR|TAF|SIGMET)[═= -]+$", block, re.M) and "[NIL_WX " not in block
                     for row in printable(block) for part in (wrap(row) if len(row) > WIDTH else [row])]
             yield "NOTAMs", False, [["NOTAMS"], *blocks(rows or ["NOTAM DATA NOT PROVIDED"])], ()
-        reports = self.field_reports(shared)
+        reports = self.field_reports()
         if reports:
             yield "Field reports", False, reports, ()
 

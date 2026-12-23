@@ -449,12 +449,18 @@ def extract_named_pages(rls_bytes):
     # the next time a kind comes back empty/wrong, the real page text is
     # right there in the logs instead of needing another guess.
     page_log = []
+    in_report = False  # a field report runs on to the page with its END DATA
     for i, page in enumerate(() if uses_outline else reader.pages):
         # 1000 chars, not 600 — "CREATED:" (the notams marker below) can
         # sit past 600 on a page whose NOTAM number/date-range text runs
         # long before it.
-        text = (page.extract_text() or "")[:1000]
-        if re.search(r'\bFIL\d', text) and single["fil"] is None:
+        full_text = page.extract_text() or ""
+        text = full_text[:1000]
+        if in_report or re.search(r'\b(?:FIELD|DEICING) REPORT \*', text):
+            multi["field_report"].append(page)
+            page_log.append(f"page {i}: field_report")
+            in_report = "END DATA" not in full_text
+        elif re.search(r'\bFIL\d', text) and single["fil"] is None:
             single["fil"] = page
             page_log.append(f"page {i}: fil")
         elif re.search(r'\bFI\d', text) and single["fi"] is None:
@@ -466,9 +472,6 @@ def extract_named_pages(rls_bytes):
         elif re.search(r'\bCREATED:|\bUFN\b', text) or re.search(r'={20,}', text):
             multi["notams"].append(page)
             page_log.append(f"page {i}: notams")
-        elif re.search(r'FIELD REPORT', text):
-            multi["field_report"].append(page)
-            page_log.append(f"page {i}: field_report")
         else:
             page_log.append(f"page {i}: UNMATCHED — {text[:120]!r}")
     LOG.info("extract_named_pages: %d pages — %s", len(reader.pages), "; ".join(page_log))
