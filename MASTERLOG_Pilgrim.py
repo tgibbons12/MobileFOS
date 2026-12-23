@@ -18,7 +18,7 @@ from dispatch_tps_override import current_override
 fetch_simbrief_data = pioneer.fetch_simbrief_data
 WIDTH = 65
 TEXT_WIDTH = 61
-PAGE_LINES = 55
+PAGE_LINES = 49
 KEEP_LINES = 14  # Longer tables run across pages, as on the reference.
 RULE = "." * 61
 NAV_HEADER = (
@@ -616,7 +616,7 @@ def paginate(sections):
             groups.append(group)
             for group in groups:
                 space = PAGE_LINES - len(pages[-1][0])
-                if len(group) > space and len(group) <= KEEP_LINES and pages[-1][0]:
+                if len(group) > space and (len(group) <= KEEP_LINES or space < 6) and pages[-1][0]:
                     pages.append(([], []))
                 for row in group:
                     if len(pages[-1][0]) >= PAGE_LINES:
@@ -634,7 +634,8 @@ FIXED_SECTIONS = {"Takeoff and landing report", "Takeoff performance", "Flight p
 
 
 def write_pdf(path, release, sections):
-    """12-point Courier at ten characters per inch on US Letter, with section bookmarks."""
+    """12-point Courier New on 13.56-point lines, as on the reference, with section bookmarks."""
+    font = pioneer._fos_courier_new()
     pdf = canvas.Canvas(str(path), pagesize=letter, invariant=True)
     pdf.setTitle("Pilgrim Dispatch Release")
     pdf.setAuthor("MobileCCI")
@@ -645,12 +646,12 @@ def write_pdf(path, release, sections):
             pdf.addOutlineEntry(title, title)
         size = min(12, 468 / (max(map(len, rows), default=1) * .6))
         body = pdf.beginText(72, 726)
-        body.setFont("Courier", size)
-        body.setLeading(12)
+        body.setFont(font, size)
+        body.setLeading(13.56)
         for row in rows:
             body.textLine(row.encode("cp1252", errors="replace").decode("cp1252"))
         pdf.drawText(body)
-        pdf.setFont("Courier", 9)
+        pdf.setFont(font, 9)
         pdf.drawString(72, 40, f"PGM {release.flight}/{release.date}")
         pdf.drawRightString(540, 40, str(page))
         pdf.showPage()
