@@ -1,3 +1,13 @@
+## 2026-12-23 — Deicing report follows the weather
+
+- Purpose: the deicing report said ACTIVE at every station from October to April. Requested by Toby, along with leaving some stations out.
+- Behavior: new deicing.py reads the METAR, the TAF at departure time and runway condition reports, and gives ACTIVE, STANDBY or NOT REQUIRED with the reason, including overnight frost. Fluids match the reason and the Type I mix matches the temperature. Departure stations also get the location, frequency and deicing NOTAMs; arrival and alternate get the need only. In warm months the page is left out unless the weather calls for it.
+- Excluded stations: everything within 29 degrees of the equator, plus the list in `_WARM_STATIONS`. `station_ops` `deice.excluded` true or false overrides it. If one does get icing weather, its field report says deicing is not available. The `deice` keys type2 and type4 are no longer read.
+- Not included: holdover times and deice duration.
+- Files: deicing.py (new), field_report.py, tests/test_deicing.py (new), tests/test_field_report.py.
+- Backup: c1efbdf in git is the prior version. Revert this commit to roll back.
+- Validation: new and existing field report, Pilgrim, JetPlan, FOS and FlightKeys layout tests pass. Generated PHL-SYR in all four formats, plus snow, freezing rain and frost weather in JetPlan. Not run through MobileCCI with a saved leg. Not deployed.
+
 ## 2026-12-23 — One field report for every release format
 
 - Purpose: fuller field and deicing reports in FlightKeys, FOS, JetPlan and Pilgrim, from one new module, field_report.py. The three separate copies in the generators are removed.

@@ -96,14 +96,15 @@ class FieldReportTests(unittest.TestCase):
         station = self.syr()
         with patch.object(F.random.Random, "randrange", return_value=300):
             self.assertRegex(station.field_lines()[1], r"^\* +REPORT LAST UPDATED AT 1143 LOCAL TIME +\*$")
-            self.assertRegex(station.deice_lines()[-1], r"^UPDATED 1143/22DEC ")
+            # The deicing report is based on the 1554 local weather.
+            self.assertGreater(station.deice_lines()[-1], "UPDATED 1554/22DEC")
 
     def test_updates_are_made_while_the_station_is_open(self):
         station = self.syr()
         station.issued = station.issued.replace(hour=5, minute=0)
         for minutes in (30, 59, 200):
             with patch.object(F.random.Random, "randrange", side_effect=[minutes, 10]):
-                when, _ = station._updated("DI")
+                when, _ = station._updated("FC")
             self.assertFalse("0130" <= when.strftime("%H%M") < "0430", when)
 
     def test_station_notes_override_generated_details(self):
@@ -115,12 +116,40 @@ class FieldReportTests(unittest.TestCase):
                          "GATE 4 LEAD-IN LINE FADED", "STATION OPENS 0500 CLOSES 2300", "UPDATED 1755/22DEC TG"):
             self.assertIn(expected, text)
 
-    def test_deicing_follows_the_season_and_weather(self):
-        station = self.syr(metar="KSYR 222054Z 09008KT 2SM -SN OVC010 M02/M03 A3014")
-        self.assertEqual(station.deice_reasons(), ["SEASON", "OAT", "PRECIP"])
-        self.assertIn("  ARRIVAL STATION - INFORMATION ONLY.", station.deice_lines())
-        station.when, station.metar, station.weather = station.when.replace(month=7), "", {"oat": 25}
-        self.assertEqual(station.deice_lines(), [])
+    def test_deicing_report_covers_the_departure_in_full_and_others_briefly(self):
+        snow = "KSYR 222054Z 09008KT 2SM -SN OVC010 M02/M03 A3014"
+        root = plan(metar=snow)
+        ET.SubElement(root.find("origin"), "metar").text = snow.replace("KSYR", "KPHL")
+        departure, arrival, _ = F.stations(root)
+        for expected in ("DEICING          ACTIVE", "REASON           LIGHT SNOW AT 2054Z", "TYPE IV          ANTI-ICE   MIX 100/0"):
+            self.assertIn(expected, departure.deice_lines())
+            self.assertIn(expected, arrival.deice_lines())
+        self.assertIn("LOCATION", "\n".join(departure.deice_lines()))
+        self.assertNotIn("LOCATION", "\n".join(arrival.deice_lines()))
+
+    def test_mild_winter_day_needs_no_deicing(self):
+        text = "\n".join(self.syr().deice_lines())
+        self.assertIn("DEICING          NOT REQUIRED", text)
+        self.assertNotIn("TYPE I", text)
+
+    def test_no_report_in_warm_months_or_at_excluded_stations(self):
+        station = self.syr()
+        station.active = station.active.replace(month=7)
+        station.metar = "KSYR 222054Z 09008KT 10SM CLR 26/13 A3014"
+        self.assertIsNone(station._deicing())
+        excluded = self.syr({"SYR": {"deice": {"excluded": True}}}, metar="KSYR 222054Z 09008KT 2SM FZRA OVC010 M02/M03 A3014")
+        self.assertEqual(excluded.deice_lines(), [])
+        self.assertIn("DEICING NOT AVAILABLE AT THIS STATION", excluded.special())
+        self.assertNotIn("DEICE", "\n".join(excluded.field_lines()))
+
+    def test_closed_pad_moves_the_deicing_location(self):
+        root = plan()
+        for row in ET.fromstring("<n>" + notam("12/1", "APRON DEICE PAD CLSD") + "</n>"):
+            root.find("origin").append(row)
+        departure = F.stations(root, {"PHL": {"deice": {"location": "DEICE PAD 2"}}})[0]
+        text = "\n".join(departure.deice_lines())
+        self.assertIn("PAD CLOSED - CONFIRM LOCATION WITH OPS", text)
+        self.assertIn("APRON DEICE PAD CLSD  12/1", text)
 
     def test_lines_fit_and_avoid_the_weather_page_markers(self):
         for station in F.stations(plan(notams=notam("A4", "TWY B " + "BTN RWY 15/33 AND TWY M " * 9 + "CLSD", "QMXLC"))):

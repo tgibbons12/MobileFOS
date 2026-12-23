@@ -16,6 +16,8 @@ import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import deicing
+
 LOG = logging.getLogger(__name__)
 SEP = "-" * 62
 WIDTH = 62
@@ -206,6 +208,7 @@ class Station:
         self.weather = self._weather()
         self.conditions = self._conditions()
         self.closures = self._closures()
+        self.deicing = self._deicing()
 
     def _pick_atis(self, node):
         wanted = {"DEP": ("DEP", "DEP/ARR"), "ARR": ("ARR", "DEP/ARR")}.get(self.role, ("DEP/ARR", "ARR"))
@@ -358,6 +361,8 @@ class Station:
         lines = [line for note in self.config.get("special_advisories", []) for line in _wrap(str(note))]
         for end, codes, detail, observed in self.conditions.values():
             lines.extend(_wrap(f"RWY {end} {codes} {detail}" + (f" AT {observed}Z" if observed else "")))
+        if self.excluded and self._assess().status != deicing.NOT_REQUIRED:
+            lines.append("DEICING NOT AVAILABLE AT THIS STATION")
         lines.extend(self.ramps())
         lines.extend(self.atis_lines())
         return lines or ["NONE"]
@@ -368,7 +373,8 @@ class Station:
     def _updated(self, kind):
         """When the station last updated its field ("FC") or deicing ("DI") report.
 
-        A field report is never older than the ATIS and NOTAMs it quotes.
+        A field report is never older than the ATIS and NOTAMs it quotes, nor a
+        deicing report older than the weather it is based on.
         Otherwise it is a few hours old and written while the station is open.
         """
         rng = random.Random(f"{self.icao}-{_stamp(self.issued)}-{kind}")
@@ -382,9 +388,11 @@ class Station:
         if kind == "FC":
             quoted = [_moment(_text(n, "date_effective")) for n in self.notams if self.current(n)]
             quoted.append(_moment(_text(self.atis, "issued")) if self.atis is not None else None)
-            newest = max(filter(None, quoted), default=None)
-            if newest and newest + self.offset > when:
-                when = min(self.issued, newest + self.offset + timedelta(minutes=rng.randrange(3, 16)))
+        else:
+            quoted = [deicing.report_time(report, self.active) for report in (self.metar, self.taf)]
+        newest = max(filter(None, quoted), default=None)
+        if newest and newest + self.offset > when:
+            when = min(self.issued, newest + self.offset + timedelta(minutes=rng.randrange(3, 16)))
         return when, rng.choice(_AGENTS)
 
     def _header(self, kind):
@@ -414,10 +422,10 @@ class Station:
         status = {}
         for label, key in _EQUIPMENT:
             down = rng.random() < .04
-            if key == "deice_truck" and not self.deice_reasons():
+            if key == "deice_truck" and self.deicing is None:
                 continue
             fixed = key in (self.config.get("comms") or {})
-            status[key] = (label, "INOP" if down and not fixed and self.details[key]
+            status[key] = (label, "INOP" if down and key != "deice_truck" and not fixed and self.details[key]
                            else "OK" if self.details[key] else "NOT AVBL")
         return status
 
@@ -455,57 +463,78 @@ class Station:
         atc = [(label, self.frequency(*kinds)) for label, kinds in
                (("TOWER", ("TWR",)), ("GROUND", ("GND", "GROUND")), ("CLEARANCE", ("CLD",)),
                 ("APPROACH", ("APP", "A/D")), ("DEPARTURE", ("DEP", "A/D")), ("RAMP", ("RMP", "APRON")))]
-        atc = [(f"{label} FREQ", freq) for label, freq in atc if freq] + [("DEICE FREQ", d["deice_freq"])]
+        atc = [(f"{label} FREQ", freq) for label, freq in atc if freq]
+        if not self.excluded:
+            atc.append(("DEICE FREQ", d["deice_freq"]))
         lines += ["".join(f"{label:<16} {freq:<13}" for label, freq in atc[i:i + 2]).rstrip()
                   for i in range(0, len(atc), 2)]
         gear = [f"{label:<12} {state}" for label, state in equipment.values()]
         lines += ["".join(f"{cell:<30}" for cell in gear[i:i + 2]).rstrip() for i in range(0, len(gear), 2)]
         return lines + self._signature("FC")
 
-    def deice_reasons(self):
-        reasons = []
-        month = self.when.month if self.when else None
-        if month and (month >= 10 or month <= 4) and self.icao[:2] != "PH":
-            reasons.append("SEASON")
-        if self.weather.get("oat", 99) <= 5:
-            reasons.append("OAT")
-        groups = _WX_GROUP.findall(f"{self.metar} {self.taf}")
-        if any(re.search(r"FZ|SN|SG|PL|GS|GR|IC|UP", group) for group in groups):
-            reasons.append("PRECIP")
-        return reasons
+    @property
+    def excluded(self):
+        """No deicing here; station_ops deice.excluded decides either way."""
+        config = self.config.get("deice") or {}
+        return bool(config.get("excluded", deicing.excluded(self.iata)))
+
+    def _assess(self):
+        words = [self._word(detail) for _, _, detail, _ in self.conditions.values()]
+        contaminated = next((word for word in ("ICE", "SLUSH", "SNOW", "FROST") if word in words), "")
+        return deicing.assess(self.metar, self.taf, self.active or datetime.now(timezone.utc), self.offset,
+                              self.weather.get("oat"), contaminated)
+
+    def _deicing(self):
+        """The deicing need, or None where no report is due."""
+        if self.excluded or self.active is None:
+            return None
+        result = self._assess()
+        due = (result.status != deicing.NOT_REQUIRED and (self.metar or self.taf)
+               or deicing.in_season(self.iata, self.active) or (self.config.get("deice") or {}).get("always"))
+        return result if due else None
+
+    def _deice_notices(self):
+        return self._notices(lambda n, text: re.search(r"\bDE-?IC(E|ING)\b", text))
 
     def deice_lines(self):
-        """Empty when neither the season nor the weather calls for deicing."""
-        config = self.config.get("deice") or {}
-        reasons = self.deice_reasons()
-        if not reasons and not config.get("always"):
+        """Empty at stations that never deice, and in warm months without a need."""
+        need = self.deicing
+        if need is None:
             return []
+        config = self.config.get("deice") or {}
         lines = self._header("DI")
         if config.get("lines"):
             lines += [line for note in config["lines"] for line in _wrap(str(note))] + [SEP]
-        else:
-            rng = random.Random(sum(ord(c) * (i + 5) for i, c in enumerate(self.icao)))
-            location = config.get("location") or rng.choice([
-                "DEICE PAD - APPROACH END RWY IN USE",
-                "AT GATE - RAMP CONTROL COORDINATED",
-                "REMOTE DEICE PAD - CONTACT ICEMAN ON DEICE FREQ"])
-            oat = f"{self.weather['oat']}C" if "oat" in self.weather else "N/A"
-            lines += [f"DEICE OPS ACTIVE          TRIGGER {'/'.join(reasons) or 'SEASON'}",
-                      f"OAT {oat:<8}              DEICE FREQ  {config.get('freq') or self.details['deice_freq']}", SEP,
-                      "DEICE LOCATION", f"  {location}", SEP,
-                      "FLUID AVAILABILITY",
-                      f"  TYPE I    AVAILABLE      TYPE IV   {config.get('type4', 'AVAILABLE')}",
-                      f"  TYPE II   {config.get('type2', 'NOT AVAILABLE'):<14} BLEND     {config.get('blend', '55/45')}", SEP,
-                      "HOLDOVER TIMES",
-                      "  REF FOM HOT TABLES - CURRENT SEASON. HOT BEGINS AT START",
-                      "  OF FINAL FLUID APPLICATION. PRETAKEOFF CONTAMINATION CHECK",
-                      "  REQUIRED WITHIN 5 MIN OF TAKEOFF WHEN HOT EXCEEDED.", SEP,
-                      "REMARKS", "  ANTI-ICE CODE REQUIRED PRIOR TO PUSHBACK."]
-            if "PRECIP" in reasons:
-                lines.append("  ACTIVE FROZEN PRECIPITATION REPORTED - EXPECT DELAYS.")
-            if self.role != "DEP":
-                lines.append(f"  {'ARRIVAL' if self.role == 'ARR' else 'ALTERNATE'} STATION - INFORMATION ONLY.")
-        return lines + self._signature("DI")
+            return lines + self._signature("DI")
+
+        label, after = {"DEP": ("VALID FOR", ""), "ARR": ("NEXT DEPARTURE", "AFTER "),
+                        "ALT": ("IF DIVERTED", "AFTER ")}[self.role]
+        lines += [f"{'DEICING':<16} {need.status}", f"{label:<16} {after}{self.active:%H%MZ}"]
+        for i, reason in enumerate(need.reasons):
+            lines += [f"{'REASON' if not i else '':<16} {row}" for row in textwrap.wrap(reason, WIDTH - 17)]
+        lines.append(f"{'OAT':<16} {deicing.temperature(need.oat):<12} DEW POINT  {deicing.temperature(need.dewpoint)}")
+        fluids = [f"{name:<16} {use}" for name, use in need.fluids]
+        if fluids:
+            if config.get("blend"):
+                fluids[0] = f"{'TYPE I':<16} DEICE      MIX {config['blend']}"
+            lines += [SEP, "FLUIDS", *fluids]
+        if self.role == "DEP":
+            notices = self._deice_notices()
+            closed = any(re.search(r"\bPAD\b.*\bCLSD\b", row)
+                         for row in "\n".join(notices).replace("\n  ", " ").split("\n"))
+            location = config.get("location") or random.Random(f"{self.icao}-deice").choice(
+                ("AT GATE - COORDINATE WITH RAMP CONTROL", "DEICE PAD - CONTACT ICEMAN ON DEICE FREQ"))
+            if closed and "PAD" in location:
+                location = "PAD CLOSED - CONFIRM LOCATION WITH OPS"
+            lines += [SEP, f"{'LOCATION':<16} {location}",
+                      f"{'DEICE FREQ':<16} {config.get('freq') or self.details['deice_freq']}"]
+            if notices:
+                lines += [SEP, "DEICING ADVISORIES", *notices]
+            if fluids:
+                lines += [SEP, "REMARKS", "ANTI-ICE CODE REQUIRED PRIOR TO PUSHBACK"
+                          if location.startswith("AT GATE") else "ANTI-ICE CODE REQUIRED PRIOR TO LEAVING PAD",
+                          "HOLDOVER TIMES - REF FOM TABLES"]
+        return lines + [SEP] + self._signature("DI")
 
 
 def stations(root, config=None, frequencies=None, runways=None):
